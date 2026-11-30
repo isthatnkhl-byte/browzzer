@@ -1,0 +1,826 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import type {
+  BookmarkRecord,
+  BrowseTimeRecord,
+  BrowserSettings,
+  DownloadRecord,
+  HistoryRecord,
+  PersistedTabRecord,
+  Workspace,
+  WorkspaceFavorite,
+} from "../../../shared/types";
+
+export interface AgentVisitEntry {
+  url: string;
+  domain: string;
+  recordedAt: number;
+  encounteredCaptcha: boolean;
+  canonicalKey: string;
+  family: string | null;
+  countsTowardFamily: boolean;
+}
+
+export interface SpotifyStoredTokens {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  clientId: string;
+}
+
+export interface PersistedAppData {
+  settings: BrowserSettings;
+  workspaceSettings: Record<string, BrowserSettings>;
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  bookmarks: BookmarkRecord[];
+  workspaceBookmarks: Record<string, BookmarkRecord[]>;
+  history: HistoryRecord[];
+  workspaceHistory: Record<string, HistoryRecord[]>;
+  downloads: DownloadRecord[];
+  blockedTotal: number;
+  agentVisits: AgentVisitEntry[];
+  pendingRateAlerts: Array<{ text: string; timestamp: string }>;
+  browseTime: Record<string, BrowseTimeRecord>;
+  workspaceBrowseTime: Record<string, Record<string, BrowseTimeRecord>>;
+  persistedTabs: PersistedTabRecord[];
+  activeTabIndexByWorkspace: Record<string, number>;
+  workspaceFavorites: Record<string, WorkspaceFavorite[]>;
+  spotifyTokens?: SpotifyStoredTokens | null;
+}
+
+const DEFAULT_SETTINGS: BrowserSettings = {
+  theme: "dark",
+  accentPreset: "violet",
+  searchEngine: "google",
+  showBookmarksBar: false,
+  adblockEnabled: true,
+  adBlockExceptedSites: [],
+  websiteZoom: {},
+  mobileEmulation: "none",
+  hibernationTimeoutMinutes: 20,
+  ai: {
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    fastModel: "claude-haiku-4-5",
+    apiKey: "",
+    baseUrl: "",
+    claudeExecutablePath: "",
+    includeActiveTabScreenshot: true,
+    rateLimiterEnabled: true,
+  },
+};
+
+function cloneSettings(raw?: Partial<BrowserSettings>): BrowserSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw ?? {}),
+    adBlockExceptedSites: Array.isArray(raw?.adBlockExceptedSites)
+      ? [...raw.adBlockExceptedSites]
+      : [],
+    websiteZoom:
+      raw?.websiteZoom && typeof raw.websiteZoom === "object"
+        ? { ...raw.websiteZoom }
+        : {},
+    ai: {
+      ...DEFAULT_SETTINGS.ai,
+      ...(raw?.ai ?? {}),
+    },
+  };
+}
+
+function cloneBookmarks(items?: BookmarkRecord[]): BookmarkRecord[] {
+  return Array.isArray(items) ? items.map((b) => ({ ...b })) : [];
+}
+
+function cloneHistory(items?: HistoryRecord[]): HistoryRecord[] {
+  return Array.isArray(items) ? items.map((h) => ({ ...h })) : [];
+}
+
+function cloneBrowseTime(
+  raw?: Record<string, BrowseTimeRecord>,
+): Record<string, BrowseTimeRecord> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, BrowseTimeRecord> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v && typeof v === "object") {
+      out[k] = { ...v };
+    }
+  }
+  return out;
+}
+
+const DEFAULT_WORKSPACES: Workspace[] = [
+  {
+    id: "ws-general",
+    name: "General",
+    accentHex: "#8b5cf6",
+    isolatedSession: true,
+    setupCompleted: true,
+    sessionMode: "isolated",
+  },
+  {
+    id: "ws-research",
+    name: "Research",
+    accentHex: "#3b82f6",
+    isolatedSession: true,
+    setupCompleted: false,
+  },
+  {
+    id: "ws-work",
+    name: "Engineering",
+    accentHex: "#10b981",
+    isolatedSession: true,
+    setupCompleted: false,
+  },
+];
+
+export class AppStore {
+  private readonly filePath: string;
+  private data: PersistedAppData;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(dataDir: string) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    this.filePath = path.join(dataDir, "browzzer-store.json");
+    this.data = this.loadOrInit();
+  }
+
+  private loadOrInit(): PersistedAppData {
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedAppData>;
+        const legacySettings = cloneSettings(parsed.settings);
+        const persistedTabs: PersistedTabRecord[] = Array.isArray(parsed.persistedTabs)
+          ? parsed.persistedTabs.filter(
+              (t): t is PersistedTabRecord =>
+                Boolean(t && typeof t.url === "string" && typeof t.workspaceId === "string"),
+            )
+          : [];
+        const rawWorkspaces =
+          Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0
+            ? [...parsed.workspaces]
+            : DEFAULT_WORKSPACES.map((w) => ({ ...w }));
+        if (!rawWorkspaces.some((w) => w.id === "ws-general")) {
+          rawWorkspaces.unshift({ ...DEFAULT_WORKSPACES[0] });
+        }
+        const activeWorkspaceId =
+          parsed.activeWorkspaceId && rawWorkspaces.some((w) => w.id === parsed.activeWorkspaceId)
+            ? parsed.activeWorkspaceId
+            : rawWorkspaces[0].id;
+
+        const workspaces: Workspace[] = rawWorkspaces.map((w) => {
+          const isGeneral = w.id === "ws-general";
+          const hasTabs = persistedTabs.some((t) => t.workspaceId === w.id);
+          const setupCompleted = isGeneral
+            ? true
+            : typeof w.setupCompleted === "boolean"
+              ? w.setupCompleted
+              : w.id === activeWorkspaceId || hasTabs;
+          return {
+            ...w,
+            isolatedSession: w.isolatedSession !== false,
+            setupCompleted,
+            sessionMode: w.sessionMode ?? (setupCompleted ? "isolated" : undefined),
+          };
+        });
+
+        const workspaceSettings: Record<string, BrowserSettings> = {};
+        if (parsed.workspaceSettings && typeof parsed.workspaceSettings === "object") {
+          for (const [wsId, wsSet] of Object.entries(parsed.workspaceSettings)) {
+            workspaceSettings[wsId] = cloneSettings(wsSet);
+          }
+        }
+        if (!workspaceSettings[activeWorkspaceId]) {
+          workspaceSettings[activeWorkspaceId] = cloneSettings(legacySettings);
+        }
+
+        const legacyBookmarks = cloneBookmarks(parsed.bookmarks);
+        const workspaceBookmarks: Record<string, BookmarkRecord[]> = {};
+        if (parsed.workspaceBookmarks && typeof parsed.workspaceBookmarks === "object") {
+          for (const [wsId, list] of Object.entries(parsed.workspaceBookmarks)) {
+            workspaceBookmarks[wsId] = cloneBookmarks(list);
+          }
+        } else if (legacyBookmarks.length > 0) {
+          workspaceBookmarks[activeWorkspaceId] = legacyBookmarks;
+        }
+
+        const legacyHistory = cloneHistory(parsed.history);
+        const workspaceHistory: Record<string, HistoryRecord[]> = {};
+        if (parsed.workspaceHistory && typeof parsed.workspaceHistory === "object") {
+          for (const [wsId, list] of Object.entries(parsed.workspaceHistory)) {
+            workspaceHistory[wsId] = cloneHistory(list);
+          }
+        } else if (legacyHistory.length > 0) {
+          workspaceHistory[activeWorkspaceId] = legacyHistory;
+        }
+
+        const legacyBrowseTime = cloneBrowseTime(parsed.browseTime);
+        const workspaceBrowseTime: Record<string, Record<string, BrowseTimeRecord>> = {};
+        if (parsed.workspaceBrowseTime && typeof parsed.workspaceBrowseTime === "object") {
+          for (const [wsId, rec] of Object.entries(parsed.workspaceBrowseTime)) {
+            workspaceBrowseTime[wsId] = cloneBrowseTime(rec);
+          }
+        } else if (Object.keys(legacyBrowseTime).length > 0) {
+          workspaceBrowseTime[activeWorkspaceId] = legacyBrowseTime;
+        }
+
+        const activeTabIndexByWorkspace: Record<string, number> =
+          parsed.activeTabIndexByWorkspace && typeof parsed.activeTabIndexByWorkspace === "object"
+            ? { ...parsed.activeTabIndexByWorkspace }
+            : {};
+
+        return {
+          settings: workspaceSettings[activeWorkspaceId],
+          workspaceSettings,
+          workspaces,
+          activeWorkspaceId,
+          bookmarks: workspaceBookmarks[activeWorkspaceId] ?? [],
+          workspaceBookmarks,
+          history: workspaceHistory[activeWorkspaceId] ?? [],
+          workspaceHistory,
+          downloads: Array.isArray(parsed.downloads) ? parsed.downloads : [],
+          blockedTotal: typeof parsed.blockedTotal === "number" ? parsed.blockedTotal : 0,
+          agentVisits: Array.isArray(parsed.agentVisits) ? parsed.agentVisits : [],
+          pendingRateAlerts: Array.isArray(parsed.pendingRateAlerts)
+            ? parsed.pendingRateAlerts
+            : [],
+          browseTime: workspaceBrowseTime[activeWorkspaceId] ?? {},
+          workspaceBrowseTime,
+          persistedTabs,
+          activeTabIndexByWorkspace,
+          workspaceFavorites:
+            parsed.workspaceFavorites && typeof parsed.workspaceFavorites === "object"
+              ? parsed.workspaceFavorites
+              : {},
+          spotifyTokens: parsed.spotifyTokens ?? null,
+        };
+      }
+    } catch {
+      // Recover cleanly with defaults if store file is corrupted
+    }
+    const initialWsId = DEFAULT_WORKSPACES[0].id;
+    const initialSettings = cloneSettings();
+    return {
+      settings: initialSettings,
+      workspaceSettings: { [initialWsId]: cloneSettings(initialSettings) },
+      workspaces: DEFAULT_WORKSPACES.map((w) => ({ ...w })),
+      activeWorkspaceId: initialWsId,
+      bookmarks: [],
+      workspaceBookmarks: {},
+      history: [],
+      workspaceHistory: {},
+      downloads: [],
+      blockedTotal: 0,
+      agentVisits: [],
+      pendingRateAlerts: [],
+      browseTime: {},
+      workspaceBrowseTime: {},
+      persistedTabs: [],
+      activeTabIndexByWorkspace: {},
+      workspaceFavorites: {},
+      spotifyTokens: null,
+    };
+  }
+
+  private resolveWorkspaceId(workspaceId?: string): string {
+    return workspaceId || this.data.activeWorkspaceId;
+  }
+
+  private syncActiveMirrors(): void {
+    const activeId = this.data.activeWorkspaceId;
+    this.data.settings = this.getSettings(activeId);
+    this.data.bookmarks = this.getBookmarks(activeId);
+    this.data.history = this.getHistory(activeId);
+    this.data.browseTime = this.getBrowseTime(activeId);
+  }
+
+  getSettings(workspaceId?: string): BrowserSettings {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceSettings[wsId]) {
+      this.data.workspaceSettings[wsId] = cloneSettings();
+    }
+    return this.data.workspaceSettings[wsId];
+  }
+
+  updateSettings(patch: Partial<BrowserSettings>, workspaceId?: string): BrowserSettings {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const current = this.getSettings(wsId);
+    const updated: BrowserSettings = {
+      ...current,
+      ...patch,
+      adBlockExceptedSites: Array.isArray(patch.adBlockExceptedSites)
+        ? [...patch.adBlockExceptedSites]
+        : current.adBlockExceptedSites,
+      websiteZoom: patch.websiteZoom ? { ...patch.websiteZoom } : current.websiteZoom,
+      ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
+    };
+    this.data.workspaceSettings[wsId] = updated;
+    if (wsId === this.data.activeWorkspaceId) {
+      this.data.settings = updated;
+    }
+    this.scheduleFlush();
+    return updated;
+  }
+
+  getWorkspaces(): { workspaces: Workspace[]; activeWorkspaceId: string } {
+    return {
+      workspaces: this.data.workspaces,
+      activeWorkspaceId: this.data.activeWorkspaceId,
+    };
+  }
+
+  getWorkspace(workspaceId: string): Workspace | undefined {
+    return this.data.workspaces.find((w) => w.id === workspaceId);
+  }
+
+  createWorkspace(name: string, accentHex: string): Workspace {
+    const ws: Workspace = {
+      id: `ws-${crypto.randomUUID().slice(0, 8)}`,
+      name: name.trim() || "Workspace",
+      accentHex: accentHex || "#8b5cf6",
+      isolatedSession: true,
+      setupCompleted: false,
+    };
+    this.data.workspaces.push(ws);
+    this.data.activeWorkspaceId = ws.id;
+    this.syncActiveMirrors();
+    this.scheduleFlush();
+    return ws;
+  }
+
+  selectWorkspace(workspaceId: string): boolean {
+    if (!this.data.workspaces.some((w) => w.id === workspaceId)) return false;
+    this.data.activeWorkspaceId = workspaceId;
+    this.syncActiveMirrors();
+    this.scheduleFlush();
+    return true;
+  }
+
+  deleteWorkspace(workspaceId: string): { ok: boolean; newActiveId: string | null } {
+    const idx = this.data.workspaces.findIndex((w) => w.id === workspaceId);
+    if (idx < 0) return { ok: false, newActiveId: null };
+    // The General workspace is the permanent default and cannot be deleted
+    if (workspaceId === "ws-general") return { ok: false, newActiveId: null };
+    // Must have at least one workspace remaining
+    if (this.data.workspaces.length <= 1) return { ok: false, newActiveId: null };
+    this.data.workspaces.splice(idx, 1);
+    // If we deleted the active workspace, switch to the nearest remaining one
+    let newActiveId: string | null = null;
+    if (this.data.activeWorkspaceId === workspaceId) {
+      const next = this.data.workspaces[Math.min(idx, this.data.workspaces.length - 1)];
+      if (next) {
+        this.data.activeWorkspaceId = next.id;
+        newActiveId = next.id;
+      }
+    }
+    this.syncActiveMirrors();
+    this.scheduleFlush();
+    return { ok: true, newActiveId };
+  }
+
+  markWorkspaceIsolated(workspaceId: string, resetData = true): Workspace | null {
+    const idx = this.data.workspaces.findIndex((w) => w.id === workspaceId);
+    if (idx < 0) return null;
+    const updated: Workspace = {
+      ...this.data.workspaces[idx],
+      isolatedSession: true,
+      setupCompleted: true,
+      sessionMode: "isolated",
+      syncedFromWorkspaceId: undefined,
+    };
+    this.data.workspaces[idx] = updated;
+    if (resetData) {
+      this.data.workspaceSettings[workspaceId] = cloneSettings();
+      this.data.workspaceBookmarks[workspaceId] = [];
+      this.data.workspaceHistory[workspaceId] = [];
+      this.data.workspaceBrowseTime[workspaceId] = {};
+      this.data.workspaceFavorites[workspaceId] = [];
+    } else if (!this.data.workspaceSettings[workspaceId]) {
+      this.data.workspaceSettings[workspaceId] = cloneSettings();
+    }
+    if (workspaceId === this.data.activeWorkspaceId) {
+      this.syncActiveMirrors();
+    }
+    this.scheduleFlush();
+    return updated;
+  }
+
+  syncWorkspaceSettingsAndData(sourceWorkspaceId: string, targetWorkspaceId: string): Workspace | null {
+    const targetIdx = this.data.workspaces.findIndex((w) => w.id === targetWorkspaceId);
+    if (targetIdx < 0) return null;
+    if (!this.data.workspaces.some((w) => w.id === sourceWorkspaceId)) return null;
+
+    this.data.workspaceSettings[targetWorkspaceId] = cloneSettings(
+      this.getSettings(sourceWorkspaceId),
+    );
+    this.data.workspaceBookmarks[targetWorkspaceId] = cloneBookmarks(
+      this.getBookmarks(sourceWorkspaceId),
+    );
+    this.data.workspaceHistory[targetWorkspaceId] = cloneHistory(
+      this.getHistory(sourceWorkspaceId),
+    );
+    this.data.workspaceBrowseTime[targetWorkspaceId] = cloneBrowseTime(
+      this.getBrowseTime(sourceWorkspaceId),
+    );
+    this.data.workspaceFavorites[targetWorkspaceId] = this.getFavorites(sourceWorkspaceId).map(
+      (f) => ({ ...f, pinnedTabId: undefined }),
+    );
+
+    const updated: Workspace = {
+      ...this.data.workspaces[targetIdx],
+      isolatedSession: true,
+      setupCompleted: true,
+      sessionMode: "synced",
+      syncedFromWorkspaceId: sourceWorkspaceId,
+    };
+    this.data.workspaces[targetIdx] = updated;
+    if (targetWorkspaceId === this.data.activeWorkspaceId) {
+      this.syncActiveMirrors();
+    }
+    this.scheduleFlush();
+    return updated;
+  }
+
+  getPersistedTabs(): {
+    tabs: PersistedTabRecord[];
+    activeTabIndexByWorkspace: Record<string, number>;
+  } {
+    return {
+      tabs: this.data.persistedTabs ?? [],
+      activeTabIndexByWorkspace: this.data.activeTabIndexByWorkspace ?? {},
+    };
+  }
+
+  setPersistedTabs(
+    tabs: PersistedTabRecord[],
+    activeTabIndexByWorkspace: Record<string, number>,
+  ): void {
+    this.data.persistedTabs = tabs.map((t) => ({ ...t }));
+    this.data.activeTabIndexByWorkspace = { ...activeTabIndexByWorkspace };
+    this.scheduleFlush();
+  }
+
+  getBookmarks(workspaceId?: string): BookmarkRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceBookmarks[wsId]) {
+      this.data.workspaceBookmarks[wsId] = [];
+    }
+    return this.data.workspaceBookmarks[wsId];
+  }
+
+  toggleBookmark(
+    url: string,
+    title: string,
+    workspaceId?: string,
+  ): { added: boolean; bookmarks: BookmarkRecord[] } {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getBookmarks(wsId);
+    const existingIdx = list.findIndex((b) => b.url === url);
+    if (existingIdx >= 0) {
+      list.splice(existingIdx, 1);
+      if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
+      this.scheduleFlush();
+      return { added: false, bookmarks: list };
+    }
+    list.unshift({
+      id: crypto.randomUUID(),
+      url,
+      title: title || url,
+      createdAt: Date.now(),
+    });
+    if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
+    this.scheduleFlush();
+    return { added: true, bookmarks: list };
+  }
+
+  removeBookmark(url: string, workspaceId?: string): BookmarkRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const next = this.getBookmarks(wsId).filter((b) => b.url !== url);
+    this.data.workspaceBookmarks[wsId] = next;
+    if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = next;
+    this.scheduleFlush();
+    return next;
+  }
+
+  getHistory(workspaceId?: string): HistoryRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceHistory[wsId]) {
+      this.data.workspaceHistory[wsId] = [];
+    }
+    return this.data.workspaceHistory[wsId];
+  }
+
+  recordHistory(url: string, title: string, workspaceId?: string): HistoryRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getHistory(wsId);
+    if (!url || url.startsWith("browzzer://") || url === "about:blank") {
+      return list;
+    }
+    const now = Date.now();
+    const latest = list[0];
+    if (latest) {
+      const sameUrlQuick = latest.url === url && now - latest.visitedAt < 5000;
+      const sameRouteQuick = (() => {
+        if (now - latest.visitedAt >= 12000) return false;
+        try {
+          const prev = new URL(latest.url);
+          const next = new URL(url);
+          return (
+            prev.origin === next.origin &&
+            prev.pathname === next.pathname &&
+            (!title ||
+              !latest.title ||
+              title === latest.title ||
+              prev.searchParams.get("q") === next.searchParams.get("q"))
+          );
+        } catch {
+          return false;
+        }
+      })();
+      if (sameUrlQuick || sameRouteQuick) {
+        latest.url = url;
+        if (title && title !== url) {
+          latest.title = title;
+        }
+        latest.visitedAt = now;
+        if (wsId === this.data.activeWorkspaceId) this.data.history = list;
+        this.scheduleFlush();
+        return list;
+      }
+    }
+    list.unshift({
+      id: crypto.randomUUID(),
+      url,
+      title: title || url,
+      visitedAt: now,
+    });
+    if (list.length > 1000) {
+      list.length = 1000;
+    }
+    if (wsId === this.data.activeWorkspaceId) this.data.history = list;
+    this.scheduleFlush();
+    return list;
+  }
+
+  clearHistory(workspaceId?: string): HistoryRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    this.data.workspaceHistory[wsId] = [];
+    if (wsId === this.data.activeWorkspaceId) this.data.history = [];
+    this.scheduleFlush();
+    return [];
+  }
+
+  getDownloads(): DownloadRecord[] {
+    return this.data.downloads;
+  }
+
+  upsertDownload(record: DownloadRecord): DownloadRecord[] {
+    const idx = this.data.downloads.findIndex((d) => d.id === record.id);
+    if (idx >= 0) {
+      this.data.downloads[idx] = record;
+    } else {
+      this.data.downloads.unshift(record);
+    }
+    if (this.data.downloads.length > 200) {
+      this.data.downloads.length = 200;
+    }
+    this.scheduleFlush();
+    return this.data.downloads;
+  }
+
+  clearDownloads(): DownloadRecord[] {
+    this.data.downloads = this.data.downloads.filter((d) => d.state === "progressing");
+    this.scheduleFlush();
+    return this.data.downloads;
+  }
+
+  getBlockedTotal(): number {
+    return this.data.blockedTotal;
+  }
+
+  incrementBlockedTotal(delta = 1): number {
+    this.data.blockedTotal += delta;
+    this.scheduleFlush();
+    return this.data.blockedTotal;
+  }
+
+  getAgentVisits(): AgentVisitEntry[] {
+    return this.data.agentVisits;
+  }
+
+  pushAgentVisit(entry: AgentVisitEntry): void {
+    const cutoff = Date.now() - 35 * 24 * 60 * 60 * 1000;
+    this.data.agentVisits.push(entry);
+    if (this.data.agentVisits.length > 5000) {
+      this.data.agentVisits = this.data.agentVisits.filter((v) => v.recordedAt >= cutoff);
+    }
+    this.scheduleFlush();
+  }
+
+  getPendingRateAlerts(): Array<{ text: string; timestamp: string }> {
+    return this.data.pendingRateAlerts;
+  }
+
+  pushRateAlert(text: string): void {
+    this.data.pendingRateAlerts.push({
+      text,
+      timestamp: new Date().toLocaleTimeString(),
+    });
+    this.scheduleFlush();
+  }
+
+  consumeRateAlerts(): Array<{ text: string; timestamp: string }> {
+    const copy = [...this.data.pendingRateAlerts];
+    if (copy.length > 0) {
+      this.data.pendingRateAlerts = [];
+      this.scheduleFlush();
+    }
+    return copy;
+  }
+
+  // ── Browse Time ───────────────────────────────────────────────────────
+
+  private todayKey(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  getBrowseTime(workspaceId?: string): Record<string, BrowseTimeRecord> {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceBrowseTime[wsId]) {
+      this.data.workspaceBrowseTime[wsId] = {};
+    }
+    return this.data.workspaceBrowseTime[wsId];
+  }
+
+  getBrowseTimeList(workspaceId?: string): BrowseTimeRecord[] {
+    return Object.values(this.getBrowseTime(workspaceId)).sort((a, b) => b.todayMs - a.todayMs);
+  }
+
+  recordBrowseTime(
+    domain: string,
+    durationMs: number,
+    faviconUrl?: string,
+    workspaceId?: string,
+  ): void {
+    if (!domain || durationMs <= 0) return;
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const map = this.getBrowseTime(wsId);
+    const cleanFavicon = faviconUrl && faviconUrl.length < 2048 ? faviconUrl : undefined;
+    const today = this.todayKey();
+    const existing = map[domain];
+    const now = Date.now();
+
+    if (existing) {
+      const storedDate = existing.lastVisit
+        ? new Date(existing.lastVisit).toISOString().slice(0, 10)
+        : "";
+      const isNewDay = storedDate !== today;
+      map[domain] = {
+        ...existing,
+        todayMs: isNewDay ? durationMs : existing.todayMs + durationMs,
+        totalMs: existing.totalMs + durationMs,
+        lastVisit: now,
+        todayVisits: isNewDay ? 1 : existing.todayVisits,
+        totalVisits: existing.totalVisits,
+        faviconUrl: cleanFavicon || existing.faviconUrl,
+      };
+    } else {
+      map[domain] = {
+        domain,
+        faviconUrl: cleanFavicon,
+        todayMs: durationMs,
+        totalMs: durationMs,
+        lastVisit: now,
+        todayVisits: 1,
+        totalVisits: 1,
+      };
+    }
+    if (wsId === this.data.activeWorkspaceId) this.data.browseTime = map;
+    this.scheduleFlush();
+  }
+
+  recordBrowseVisit(domain: string, faviconUrl?: string, workspaceId?: string): void {
+    if (!domain) return;
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const map = this.getBrowseTime(wsId);
+    const cleanFavicon = faviconUrl && faviconUrl.length < 2048 ? faviconUrl : undefined;
+    const today = this.todayKey();
+    const existing = map[domain];
+    const now = Date.now();
+    if (existing) {
+      const storedDate = existing.lastVisit
+        ? new Date(existing.lastVisit).toISOString().slice(0, 10)
+        : "";
+      const isNewDay = storedDate !== today;
+      map[domain] = {
+        ...existing,
+        lastVisit: now,
+        todayVisits: isNewDay ? 1 : existing.todayVisits + 1,
+        totalVisits: existing.totalVisits + 1,
+        todayMs: isNewDay ? 0 : existing.todayMs,
+        faviconUrl: cleanFavicon || existing.faviconUrl,
+      };
+    } else {
+      map[domain] = {
+        domain,
+        faviconUrl: cleanFavicon,
+        todayMs: 0,
+        totalMs: 0,
+        lastVisit: now,
+        todayVisits: 1,
+        totalVisits: 1,
+      };
+    }
+    if (wsId === this.data.activeWorkspaceId) this.data.browseTime = map;
+    this.scheduleFlush();
+  }
+
+  resetBrowseTime(workspaceId?: string): void {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    this.data.workspaceBrowseTime[wsId] = {};
+    if (wsId === this.data.activeWorkspaceId) this.data.browseTime = {};
+    this.scheduleFlush();
+  }
+
+  getSpotifyTokens(): SpotifyStoredTokens | null {
+    return this.data.spotifyTokens ?? null;
+  }
+
+  getFavorites(workspaceId?: string): WorkspaceFavorite[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    return this.data.workspaceFavorites[wsId] ?? [];
+  }
+
+  addFavorite(
+    workspaceId: string,
+    fav: { url: string; title: string; faviconUrl?: string; pinnedTabId?: string },
+  ): WorkspaceFavorite[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = [...(this.data.workspaceFavorites[wsId] ?? [])];
+    const existing = list.find((f) => f.url === fav.url);
+    if (existing) {
+      existing.title = fav.title || existing.title;
+      existing.faviconUrl = fav.faviconUrl || existing.faviconUrl;
+      if (fav.pinnedTabId) existing.pinnedTabId = fav.pinnedTabId;
+    } else {
+      list.push({
+        id: `fav-${crypto.randomUUID().slice(0, 8)}`,
+        url: fav.url,
+        title: fav.title || fav.url,
+        faviconUrl: fav.faviconUrl,
+        pinnedTabId: fav.pinnedTabId,
+      });
+    }
+    this.data.workspaceFavorites[wsId] = list.slice(0, 12);
+    this.scheduleFlush();
+    return this.data.workspaceFavorites[wsId];
+  }
+
+  removeFavorite(workspaceId: string, favoriteId: string): WorkspaceFavorite[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = (this.data.workspaceFavorites[wsId] ?? []).filter((f) => f.id !== favoriteId);
+    this.data.workspaceFavorites[wsId] = list;
+    this.scheduleFlush();
+    return list;
+  }
+
+  linkFavoriteTab(workspaceId: string, favoriteId: string, tabId: string | undefined): void {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.data.workspaceFavorites[wsId];
+    if (!list) return;
+    const item = list.find((f) => f.id === favoriteId);
+    if (item) {
+      item.pinnedTabId = tabId;
+      this.scheduleFlush();
+    }
+  }
+
+  setSpotifyTokens(tokens: SpotifyStoredTokens | null): void {
+    this.data.spotifyTokens = tokens;
+    this.scheduleFlush();
+  }
+
+  flushSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    const tmp = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), "utf8");
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      try {
+        this.flushSync();
+      } catch {
+        // Non-fatal background flush error
+      }
+    }, 150);
+  }
+}

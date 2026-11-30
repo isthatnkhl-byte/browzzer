@@ -1,0 +1,264 @@
+import type { BrowserSettings } from "../../../shared/types";
+
+const PROTOCOL_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const HOST_PORT_REGEX =
+  /^(?:(?:https?|ftp):\/\/)?(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?::\d+)?(?:\/[^\s]*)?$/;
+const SENSITIVE_PARAM_REGEX =
+  /(token|auth|sess(?:ion)?|jwt|bearer|sig|signature|key|secret|password|otp|code|access|refresh|api[_-]?key|nonce)/i;
+
+export function buildSearchUrl(
+  query: string,
+  engine: BrowserSettings["searchEngine"],
+): string {
+  const q = encodeURIComponent(query.trim());
+  switch (engine) {
+    case "duckduckgo":
+      return `https://duckduckgo.com/?q=${q}`;
+    case "bing":
+      return `https://www.bing.com/search?q=${q}`;
+    case "google":
+    default:
+      return `https://www.google.com/search?q=${q}`;
+  }
+}
+
+const UNREACHABLE_DOMAIN_ERRORS = new Set([
+  "ERR_NAME_NOT_RESOLVED",
+  "ERR_NAME_RESOLUTION_FAILED",
+]);
+
+const SEARCH_ENGINE_HOSTS = new Set([
+  "www.google.com",
+  "google.com",
+  "duckduckgo.com",
+  "www.bing.com",
+  "bing.com",
+]);
+
+function isLocalOrLanHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "::1" ||
+    h === "0.0.0.0" ||
+    h.startsWith("127.") ||
+    h.startsWith("192.168.") ||
+    h.startsWith("10.")
+  );
+}
+
+/**
+ * Automatically converts unresolved domain failures for bare query inputs into a Google
+ * (or configured engine) search URL, but NEVER intercepts connection timeouts, network drops,
+ * explicit URLs with paths/schemes, or actual website connection errors.
+ */
+export function resolveUnreachableDomainSearchUrl(
+  errorDescription: string,
+  failedUrl: string,
+  rawInput?: string,
+  engine: BrowserSettings["searchEngine"] = "google",
+): string | null {
+  if (!errorDescription || !UNREACHABLE_DOMAIN_ERRORS.has(errorDescription)) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(failedUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+
+  // Never convert URLs with paths, queries, or fragments into search queries
+  if (parsed.pathname !== "/" && parsed.pathname !== "") {
+    return null;
+  }
+  if (parsed.search || parsed.hash) {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (!host || isLocalOrLanHost(host) || SEARCH_ENGINE_HOSTS.has(host)) {
+    return null;
+  }
+
+  const trimmedRaw = rawInput?.trim() ?? "";
+  // If the user typed an explicit scheme or path, they intended to visit a specific URL, not search
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmedRaw) || trimmedRaw.includes("/")) {
+    return null;
+  }
+
+  const query = trimmedRaw || host.replace(/^www\./, "");
+  return query ? buildSearchUrl(query, engine) : null;
+}
+
+/**
+ * URL & search normalizer.
+ */
+export function normalizeNavigationInput(
+  rawInput: string,
+  engine: BrowserSettings["searchEngine"] = "google",
+): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return "browzzer://newtab";
+  if (trimmed.toLowerCase().startsWith("browzzer://")) {
+    return trimmed.toLowerCase();
+  }
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("about:") ||
+    trimmed.startsWith("chrome-extension://") ||
+    /^file:/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (HOST_PORT_REGEX.test(trimmed)) {
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      return trimmed;
+    }
+    const host = trimmed.split(/[:/]/)[0].toLowerCase();
+    const scheme = isLocalOrLanHost(host) ? "http" : "https";
+    return `${scheme}://${trimmed}`;
+  }
+  if (PROTOCOL_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return buildSearchUrl(trimmed, engine);
+}
+
+const SAFE_NAVIGATION_SCHEMES = new Set([
+  "http",
+  "https",
+  "about",
+  "browzzer",
+  "blob",
+  "data",
+  "file",
+  "view-source",
+  "devtools",
+  "chrome-extension",
+]);
+
+const EXTERNAL_HANDOFF_SCHEMES = new Set([
+  "mailto",
+  "tel",
+  "sms",
+  "zoommtg",
+  "slack",
+  "discord",
+  "vscode",
+  "ms-settings",
+  "spotify",
+  "intent",
+  "fb",
+  "fb-messenger",
+  "twitter",
+  "tidal",
+  "soundcloud",
+  "deezer",
+  "apple-music",
+  "music",
+]);
+
+export function classifyProtocolNavigation(navUrl: string): "allow" | "external" | "block" {
+  let scheme: string;
+  try {
+    scheme = new URL(navUrl).protocol.replace(":", "").toLowerCase();
+  } catch {
+    return "allow";
+  }
+  if (SAFE_NAVIGATION_SCHEMES.has(scheme)) return "allow";
+  if (EXTERNAL_HANDOFF_SCHEMES.has(scheme)) return "external";
+  return "block";
+}
+
+/**
+ * Checks whether a tab URL is safe to expose to LLM prompts:
+ * Prevents file://, javascript:, or data: schemes from entering LLM prompts.
+ */
+export function assertSafeUrlForLLM(url: string): { ok: true; normalized: string } | { ok: false; reason: string } {
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "browzzer:" ||
+      parsed.protocol === "about:"
+    ) {
+      return { ok: true, normalized: parsed.toString() };
+    }
+    return {
+      ok: false,
+      reason: `Scheme "${parsed.protocol}" is restricted from agent inspection.`,
+    };
+  } catch {
+    return { ok: false, reason: "Invalid tab URL." };
+  }
+}
+
+/**
+ * Credential/token query parameter redactor.
+ */
+export function redactSensitiveUrlParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const cleaned = new URLSearchParams();
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (!SENSITIVE_PARAM_REGEX.test(k)) {
+        cleaned.append(k, v);
+      }
+    }
+    parsed.search = cleaned.toString() ? `?${cleaned.toString()}` : "";
+    if (parsed.hash && /(token|auth|jwt|bearer|access|refresh)/i.test(parsed.hash)) {
+      parsed.hash = "";
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export async function fetchSearchSuggestions(
+  query: string,
+  engine: BrowserSettings["searchEngine"],
+): Promise<string[]> {
+  const trimmed = query.trim();
+  if (!trimmed || trimmed.includes("://")) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      if (engine === "duckduckgo") {
+        const res = await fetch(
+          `https://duckduckgo.com/ac/?q=${encodeURIComponent(trimmed)}&type=list`,
+          { signal: controller.signal },
+        );
+        if (!res.ok) return [];
+        const data = (await res.json()) as unknown;
+        if (Array.isArray(data) && Array.isArray(data[1])) {
+          return data[1].filter((x): x is string => typeof x === "string").slice(0, 7);
+        }
+        return [];
+      }
+      const res = await fetch(
+        `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(trimmed)}`,
+        { signal: controller.signal },
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as unknown;
+      if (Array.isArray(data) && Array.isArray(data[1])) {
+        return data[1].filter((x): x is string => typeof x === "string").slice(0, 7);
+      }
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return [];
+  }
+}

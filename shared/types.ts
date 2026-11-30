@@ -1,0 +1,542 @@
+export type PageControl =
+  | { kind: "available" }
+  | { kind: "agent"; agentId: string }
+  | { kind: "paused"; agentId: string }
+  | { kind: "user"; agentId: string; requestId: string }
+  | { kind: "sign-in"; agentId: string; requestId: string };
+
+export interface TabDrive {
+  driver: string; // Root chat session ID owning the tab
+  control: Exclude<PageControl, { kind: "available" }>;
+}
+
+export type EffectiveControlMode = "agent" | "takeover" | "human";
+
+export type DriveEvent =
+  | { kind: "grant"; driver: string; agentId: string; member?: string }
+  | { kind: "pause" }
+  | { kind: "take-over"; requestId: string }
+  | { kind: "hand-back"; requestId?: string }
+  | { kind: "begin-sign-in"; requestId: string }
+  | { kind: "take-over-sign-in"; requestId: string }
+  | { kind: "finish-sign-in"; requestId: string };
+
+export type DriveRefusal =
+  | { kind: "held"; by: string }
+  | { kind: "protected" }
+  | { kind: "unknown-driver" }
+  | { kind: "not-allowed" };
+
+export type NextDriveResult =
+  | { ok: true; drive: TabDrive }
+  | { ok: false; refusal: DriveRefusal };
+
+export type PageMarker = { agentId: string; paused?: true } | null;
+
+export type InternalPageKind =
+  | "newtab"
+  | "settings"
+  | "history"
+  | "bookmarks"
+  | "downloads"
+  | "extensions"
+  | "browsetime"
+  | "passwords";
+
+export interface WorkspaceFavorite {
+  id: string;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  pinnedTabId?: string;
+}
+
+export interface VaultEntryView {
+  id: string;
+  workspaceId: string;
+  origin: string;
+  username: string;
+  updatedAt: number;
+}
+
+export interface PendingVaultSavePrompt {
+  id: string;
+  workspaceId: string;
+  origin: string;
+  username: string;
+  password: string;
+  tabId?: string;
+}
+
+export interface PeekState {
+  isOpen: boolean;
+  url: string;
+  title: string;
+  isLoading: boolean;
+  sourceTabId: string | null;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  accentHex: string;
+  isolatedSession?: boolean;
+  setupCompleted?: boolean;
+  sessionMode?: "isolated" | "synced";
+  syncedFromWorkspaceId?: string;
+}
+
+export interface PersistedTabRecord {
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  workspaceId: string;
+  isPinned?: boolean;
+}
+
+export interface AgentCursorState {
+  x: number;
+  y: number;
+  label: string;
+  clicking?: boolean;
+  visible: boolean;
+}
+
+export interface TabSnapshot {
+  id: string;
+  workspaceId: string;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  isAudioMuted: boolean;
+  isAudible?: boolean;
+  volume?: number;
+  isPinned: boolean;
+  isHibernated?: boolean;
+  lastActiveAt?: number;
+  pageControl: PageControl;
+  effectiveMode: EffectiveControlMode;
+  agentMarker: PageMarker;
+  targetFps: number;
+  isWaitingForCaptcha: boolean;
+  zoomFactor: number;
+  errorInfo: NavigationErrorInfo | null;
+  agentCursor: AgentCursorState | null;
+}
+
+export interface NavigationErrorInfo {
+  errorCode: string;
+  title: string;
+  description: string;
+  suggestions: string[];
+  failedUrl: string;
+}
+
+export interface FindInPageState {
+  activeTabId: string | null;
+  query: string;
+  activeMatch: number;
+  totalMatches: number;
+  visible: boolean;
+}
+
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  version: string;
+  path: string;
+  isAdblocker: boolean;
+}
+
+export interface BookmarkRecord {
+  id: string;
+  url: string;
+  title: string;
+  createdAt: number;
+}
+
+export interface HistoryRecord {
+  id: string;
+  url: string;
+  title: string;
+  visitedAt: number;
+}
+
+export interface DownloadRecord {
+  id: string;
+  filename: string;
+  url: string;
+  savePath: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: "progressing" | "completed" | "cancelled" | "interrupted";
+  startedAt: number;
+}
+
+/** Per-domain browse-time record. `date` is ISO date string "YYYY-MM-DD". */
+export interface BrowseTimeRecord {
+  domain: string;
+  /** favicon URL for the domain, if available */
+  faviconUrl?: string;
+  /** total milliseconds spent on this domain today (UTC date) */
+  todayMs: number;
+  /** total milliseconds spent on this domain all-time */
+  totalMs: number;
+  /** last time the user visited this domain (unix ms) */
+  lastVisit: number;
+  /** number of distinct visits today */
+  todayVisits: number;
+  /** number of distinct visits all-time */
+  totalVisits: number;
+}
+
+export interface AdblockStats {
+  enabled: boolean;
+  statusKind: "active" | "disabled" | "updating" | "stale";
+  blockedTotal: number;
+  blockedOnActiveTab: number;
+  blockedHostsOnActiveTab: string[];
+  exceptedSites: string[];
+  isActiveTabExcepted: boolean;
+  ruleCount: number;
+  cosmeticRulesCount: number;
+  scriptletsCount: number;
+  detectedAdblockExtensions: Array<{ id: string; name: string }>;
+  lastUpdated: string;
+}
+
+export type UserRequestPurpose = "handoff" | "sign-in" | "payment" | "question" | "captcha";
+
+export type UserRequestStage =
+  | { kind: "waiting" }
+  | { kind: "user"; returnBlocked?: boolean; signInHelp?: string }
+  | { kind: "signing-in" }
+  | { kind: "verifying" };
+
+export interface QuestionItem {
+  id: string;
+  prompt: string;
+  options: string[];
+  multiSelect?: boolean;
+}
+
+export interface UserRequestView {
+  id: string;
+  sessionId: string;
+  toolCallId?: string;
+  pageId?: string;
+  origin?: string;
+  purpose: UserRequestPurpose;
+  reason: string;
+  stage: UserRequestStage;
+  questions?: QuestionItem[];
+  screenshotDataUrl?: string;
+  createdAt: number;
+}
+
+export type UserRequestAnswer =
+  | { action: "take-over" }
+  | { action: "return" }
+  | { action: "failed" }
+  | { action: "cancel" }
+  | { action: "skip" }
+  | { action: "reply"; reply: string | string[] };
+
+export type AiProviderKind =
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "ollama"
+  | "claude-acp";
+
+export interface AiProviderConfig {
+  provider: AiProviderKind;
+  model: string;
+  fastModel?: string;
+  apiKey: string;
+  baseUrl?: string;
+  claudeExecutablePath?: string;
+  includeActiveTabScreenshot: boolean;
+  rateLimiterEnabled: boolean;
+}
+
+export interface ToolCallLog {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  status: "running" | "waiting_feedback" | "complete" | "error" | "stopped";
+  output?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export interface ChatMessageView {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  screenshotPreview?: string;
+  toolCalls?: ToolCallLog[];
+  timestamp: number;
+}
+
+export interface ChatLoopState {
+  sessionId: string;
+  status: "idle" | "running" | "waiting_user" | "error";
+  error?: string;
+  activeTabId: string | null;
+  messages: ChatMessageView[];
+  rateNotices: string[];
+}
+
+export interface BrowserSettings {
+  theme: "dark" | "light";
+  accentPreset: "violet" | "cobalt" | "emerald" | "indigo" | "amber" | "rose";
+  searchEngine: "google" | "duckduckgo" | "bing";
+  showBookmarksBar: boolean;
+  adblockEnabled: boolean;
+  adBlockExceptedSites: string[];
+  websiteZoom: Record<string, number>;
+  /** Mobile emulation UA — switches all tabs to Android or iOS user agent */
+  mobileEmulation: "none" | "android" | "ios";
+  /** Auto-sleep inactive background tabs after N minutes (0 = disabled) */
+  hibernationTimeoutMinutes: number;
+  ai: AiProviderConfig;
+}
+
+export interface SmtcState {
+  status: "Playing" | "Paused" | "Stopped" | "NoSession" | "Error" | string;
+  title: string;
+  artist: string;
+  album: string;
+  appId: string;
+  positionMs: number;
+  durationMs: number;
+}
+
+export interface SpotifyDevice {
+  id: string;
+  is_active: boolean;
+  name: string;
+  type: string;
+  volume_percent: number | null;
+}
+
+export interface SpotifyTrack {
+  id: string;
+  name: string;
+  artists: string[];
+  albumName: string;
+  albumArtUrl: string;
+  durationMs: number;
+  uri: string;
+}
+
+export interface SpotifyState {
+  isAuthenticated: boolean;
+  isPlaying: boolean;
+  progressMs: number;
+  track: SpotifyTrack | null;
+  device: SpotifyDevice | null;
+  devices: SpotifyDevice[];
+  shuffleState: boolean;
+  repeatState: "off" | "track" | "context";
+  clientIdConfigured: boolean;
+}
+
+export type GroupLayoutPreset =
+  | "auto"
+  | "columns"
+  | "rows"
+  | "grid-2x2"
+  | "focus-left"
+  | "focus-right"
+  | "focus-top";
+
+export interface GroupRatios {
+  col: number;
+  row: number;
+}
+
+export interface TabGroupRecord {
+  id: string;
+  tabIds: string[];
+  layout: GroupLayoutPreset;
+  ratios: GroupRatios;
+}
+
+export interface LayoutViewportRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface IPCStateSnapshotMap {
+  "tabs.state": {
+    tabs: TabSnapshot[];
+    activeTabId: string | null;
+    splitTabId: string | null;
+    groupedTabIds: string[];
+    groupLayout: GroupLayoutPreset;
+    groupRatios: GroupRatios;
+    tabGroups: TabGroupRecord[];
+    activeGroupId: string | null;
+    workspaces: Workspace[];
+    activeWorkspaceId: string;
+    favorites?: WorkspaceFavorite[];
+    pendingWorkspaceSetup?: {
+      workspaceId: string;
+      previousWorkspaceId: string;
+    } | null;
+  };
+  "peek.state": PeekState;
+  "vault.state": {
+    entries: VaultEntryView[];
+    pendingSave: PendingVaultSavePrompt | null;
+    encryptionAvailable: boolean;
+  };
+  "chat.state": ChatLoopState;
+  "chat.userRequests": { requests: UserRequestView[] };
+  "adblock.state": AdblockStats;
+  "find.state": FindInPageState;
+  "extensions.state": { extensions: ExtensionInfo[] };
+  "downloads.state": { downloads: DownloadRecord[] };
+  "bookmarks.state": { bookmarks: BookmarkRecord[] };
+  "history.state": { history: HistoryRecord[] };
+  "settings.state": BrowserSettings;
+  "window.state": { isFullscreen: boolean; isHtmlFullscreen: boolean; isMaximized: boolean };
+  "ui.command": { seq: number; kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" };
+  "browsetime.state": { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
+  "spotify.state": SpotifyState;
+  "smtc.state": SmtcState;
+  "ytmusic.state": { isOpen: boolean };
+}
+
+export type IPCStateTopic = keyof IPCStateSnapshotMap;
+
+export interface DendriteInvokeMap {
+  "tabs:create": { url?: string; workspaceId?: string; focus?: boolean; controlledByAgent?: boolean };
+  "tabs:close": { tabId: string };
+  "tabs:reopen-closed": Record<string, never>;
+  "tabs:duplicate": { tabId: string };
+  "tabs:close-others": { tabId: string };
+  "tabs:focus": { tabId: string };
+  "tabs:toggle-split": { tabId?: string };
+  "tabs:navigate": { tabId: string; input: string };
+  "tabs:back": { tabId: string };
+  "tabs:forward": { tabId: string };
+  "tabs:reload": { tabId: string };
+  "tabs:print": { tabId: string };
+  "tabs:take-over": { tabId: string };
+  "tabs:hand-back": { tabId: string };
+  "tabs:toggle-pin": { tabId: string };
+  "tabs:toggle-mute": { tabId: string };
+  "tabs:open-devtools": { tabId: string };
+  "tabs:find": { tabId: string; query: string; forward?: boolean; findNext?: boolean };
+  "tabs:find-stop": { tabId: string; visible?: boolean };
+  "tabs:zoom": { tabId: string; action: "in" | "out" | "reset" };
+  "tabs:copy-highlight-link": { tabId: string };
+  "tabs:read-markdown": { tabId: string };
+  "tabs:set-viewport": {
+    primary: LayoutViewportRect;
+    secondary?: LayoutViewportRect | null;
+    panes?: LayoutViewportRect[];
+  };
+  "tabs:group-add": {
+    tabId: string;
+    targetSlot?: number;
+    position?: "left" | "right" | "top" | "bottom";
+  };
+  "tabs:group-remove": { tabId: string };
+  "tabs:group-swap": { slotA: number; slotB: number };
+  "tabs:group-set-layout": { layout: GroupLayoutPreset };
+  "tabs:group-resize": { col?: number; row?: number };
+  "tabs:group-focus": { groupId: string };
+  "tabs:group-close": { groupId: string };
+  "tabs:drag-preview-start": Record<string, never>;
+  "tabs:drag-preview-end": Record<string, never>;
+  "tabs:hibernate": { tabId: string };
+  "tabs:wake": { tabId: string };
+  "tabs:set-volume": { tabId: string; volume: number };
+  "favorites:pin-tab": { tabId: string };
+  "favorites:add": { url: string; title: string; faviconUrl?: string; workspaceId?: string };
+  "favorites:remove": { favoriteId: string; workspaceId?: string };
+  "favorites:open": { favoriteId: string };
+  "peek:set-bounds": { rect: LayoutViewportRect };
+  "peek:close": Record<string, never>;
+  "peek:promote": Record<string, never>;
+  "vault:save-pending": { promptId: string };
+  "vault:dismiss-pending": { promptId: string };
+  "vault:delete": { entryId: string };
+  "vault:copy-password": { entryId: string };
+  "vault:fill-active": { entryId: string };
+  "workspaces:create": { name: string; accentHex: string };
+  "workspaces:select": { workspaceId: string };
+  "workspaces:complete-setup": {
+    workspaceId: string;
+    mode: "isolated" | "sync";
+    sourceWorkspaceId?: string;
+  };
+  "workspaces:cancel-setup": { workspaceId: string; previousWorkspaceId: string };
+  "workspaces:clear-data": { workspaceId: string };
+  "workspaces:delete": { workspaceId: string };
+  "search:suggest": { query: string; engine: BrowserSettings["searchEngine"] };
+  "bookmarks:toggle": { url: string; title: string };
+  "bookmarks:remove": { url: string };
+  "history:clear": Record<string, never>;
+  "downloads:clear": Record<string, never>;
+  "downloads:cancel": { id: string };
+  "downloads:open-file": { savePath: string };
+  "downloads:open-folder": { savePath: string };
+  "adblock:toggle": { enabled?: boolean };
+  "adblock:toggle-site": { url: string; blocked?: boolean };
+  "adblock:update-lists": Record<string, never>;
+  "extensions:load-unpacked": Record<string, never>;
+  "extensions:remove": { extensionId: string };
+  "settings:update": Partial<BrowserSettings>;
+  "chat:send": { prompt: string; tabId?: string | null };
+  "chat:steer": { instruction: string };
+  "chat:stop": Record<string, never>;
+  "chat:clear": Record<string, never>;
+  "userRequests:answer": { requestId: string; answer: UserRequestAnswer };
+  "browsetime:reset": Record<string, never>;
+  "window:minimize": Record<string, never>;
+  "window:maximize-toggle": Record<string, never>;
+  "window:toggle-fullscreen": Record<string, never>;
+  "window:close": Record<string, never>;
+  "spotify:login": { clientId?: string };
+  "spotify:logout": Record<string, never>;
+  "spotify:set-client-id": { clientId: string };
+  "spotify:play-pause": Record<string, never>;
+  "spotify:next": Record<string, never>;
+  "spotify:prev": Record<string, never>;
+  "spotify:seek": { positionMs: number };
+  "spotify:set-volume": { volumePercent: number };
+  "spotify:transfer-playback": { deviceId: string };
+  "spotify:get-state": Record<string, never>;
+  "smtc:play-pause": Record<string, never>;
+  "smtc:next": Record<string, never>;
+  "smtc:prev": Record<string, never>;
+  "smtc:stop": Record<string, never>;
+  "ytmusic:toggle": Record<string, never>;
+  "ytmusic:open": Record<string, never>;
+  "ytmusic:close": Record<string, never>;
+}
+
+export type DendriteInvokeChannel = keyof DendriteInvokeMap;
+
+export interface PreloadBridgeAPI {
+  invoke<K extends DendriteInvokeChannel>(
+    channel: K,
+    payload: DendriteInvokeMap[K],
+  ): Promise<unknown>;
+  subscribeState<T extends IPCStateTopic>(
+    topic: T,
+    callback: (state: IPCStateSnapshotMap[T]) => void,
+  ): () => void;
+  getStateSnapshot<T extends IPCStateTopic>(topic: T): Promise<IPCStateSnapshotMap[T]>;
+  platform: string;
+}
