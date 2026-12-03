@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit",
     "test": "vitest run",
     "start": "npm run build && electron .",
-    "package:exe": "npm run build && node scripts/generate-icon.mjs && node scripts/package-win.mjs"
+    "package:exe": "npm run build && node scripts/generate-icon.mjs && node scripts/package-win.mjs",
+    "package:installer": "npm run package:exe && node scripts/build-installer.mjs"
   },
   "dependencies": {
     "@ghostery/adblocker": "^2.20.3",

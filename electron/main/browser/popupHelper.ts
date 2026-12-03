@@ -1,4 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Session } from "electron";
+
+function resolveAppIconPath(): string | undefined {
+  const candidate = path.resolve(__dirname, "../../../assets/browzzer.ico");
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
 
 const AUTH_OR_PAYMENT_URL_RE =
   /\/(login|signin|sign-in|auth|oauth|oauth2|sso|accounts|connect|authorize|checkout|pay|popout)\b/i;
@@ -55,12 +62,14 @@ export function buildPopupBrowserWindowOptions(opts: {
   height: number;
   session?: Session;
 }): BrowserWindowConstructorOptions {
+  const icon = resolveAppIconPath();
   return {
     width: opts.width,
     height: opts.height,
     minWidth: 340,
     minHeight: 360,
     autoHideMenuBar: true,
+    ...(icon ? { icon } : {}),
     backgroundColor: "#14151c",
     webPreferences: {
       contextIsolation: true,

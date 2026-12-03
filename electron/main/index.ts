@@ -3032,6 +3032,11 @@ if (!singleLock) {
 
   void app.whenReady().then(async () => {
     try {
+      app.setAppUserModelId("com.browzzer.browser");
+    } catch {
+      // Optional on non-Windows platforms
+    }
+    try {
       const wvc = (electron as unknown as { components?: { whenReady(): Promise<void> } })
         .components;
       if (wvc && typeof wvc.whenReady === "function") {

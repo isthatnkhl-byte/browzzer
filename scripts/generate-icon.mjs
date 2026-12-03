@@ -63,14 +63,15 @@ function blendPixel(rgba, width, height, x, y, r, g, b, a) {
 
 // Crisp ASCII block matrix: uppercase black "B" with smaller lowercase "z" beside its baseline.
 const BZ_ASCII_ROWS = [
-  "#####.......",
-  "##..##......",
-  "##..##......",
-  "#####.......",
-  "##..##.#####",
-  "##..##....##",
-  "##..##...##.",
-  "#####..#####",
+  "######.......",
+  "##...##......",
+  "##...##......",
+  "##...##......",
+  "######..#####",
+  "##...##...##.",
+  "##...##..##..",
+  "##...##.##...",
+  "######..#####",
 ];
 
 /**
@@ -159,5 +160,5 @@ function buildMultiSizeIco(sizes) {
 const outDir = path.resolve(process.cwd(), "assets");
 fs.mkdirSync(outDir, { recursive: true });
 const icoPath = path.join(outDir, "browzzer.ico");
-fs.writeFileSync(icoPath, buildMultiSizeIco([256, 64, 48, 32, 16]));
+fs.writeFileSync(icoPath, buildMultiSizeIco([256, 128, 64, 48, 32, 16]));
 console.log("Generated icon:", icoPath);

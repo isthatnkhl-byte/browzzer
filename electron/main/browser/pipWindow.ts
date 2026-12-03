@@ -1,3 +1,4 @@
+import path from "node:path";
 import { BrowserWindow, WebContentsView } from "electron";
 
 const PIP_BAR_HEIGHT = 28;
@@ -128,6 +129,7 @@ export class PipWindowController {
         alwaysOnTop: true,
         resizable: true,
         skipTaskbar: false,
+        icon: path.join(__dirname, "../../../assets/browzzer.ico"),
         backgroundColor: "#101116",
         title: "Browzzer Picture-in-Picture",
       });

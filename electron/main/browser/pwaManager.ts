@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import path from "node:path";
 import { BrowserWindow, type Session, type WebContents } from "electron";
 import type { InstalledWebApp, PwaCandidate } from "../../../shared/types";
 import {
@@ -207,6 +208,7 @@ export class PwaWindowManager {
       minWidth: 480,
       minHeight: 400,
       autoHideMenuBar: true,
+      icon: path.join(__dirname, "../../../assets/browzzer.ico"),
       title: appRecord.name,
       backgroundColor: appRecord.themeColor || "#101116",
       webPreferences: {

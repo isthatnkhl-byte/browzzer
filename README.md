@@ -26,13 +26,17 @@ npm install
 npm start
 ```
 
-### Build Windows Standalone Executable
+### Build Windows Standalone Executable & One-Click Setup Installer
 
 ```bash
+# Build portable app folder (release/Browzzer-win32-x64/Browzzer.exe)
 npm run package:exe
+
+# Build redistributable archive + tiny GUI web installer (release/BrowzzerSetup.exe + release/Browzzer-win32-x64.zip)
+npm run package:installer
 ```
 
-Packaged output is generated locally in `release/Browzzer-win32-x64/Browzzer.exe`. All browser profile data, history, bookmarks, and settings are stored strictly locally in your OS Electron `userData` directory.
+End users can download **`BrowzzerSetup.exe`** directly from [GitHub Releases](https://github.com/isthatnkhl-byte/browzzer/releases) to choose an installation folder, configure shortcuts & default browser link/file permissions, view live installation logs, and launch Browzzer automatically. All browser profile data, history, bookmarks, and settings remain stored strictly locally in your OS Electron `userData` directory.
 
 ## Scripts
 
