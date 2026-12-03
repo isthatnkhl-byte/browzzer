@@ -54,6 +54,11 @@ import {
   normalizeNavigationInput,
   resolveUnreachableDomainSearchUrl,
 } from "./urlUtils";
+import {
+  attachPopupWindowHandlers,
+  buildPopupBrowserWindowOptions,
+  classifyWindowOpenRequest,
+} from "./popupHelper";
 
 function popupTabContextMenu(opts: {
   wc: WebContents;
@@ -1645,31 +1650,18 @@ export class TabPoolManager {
       onDomReady: this.onDomReady,
       onSetupView: (rt, view) => {
         view.webContents.setWindowOpenHandler(({ url, features, disposition }) => {
-          if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+          const decision = classifyWindowOpenRequest({ url, features, disposition });
+          if (!decision.allowed) {
             return { action: "deny" };
           }
-          const isAuthOrSizedPopup =
-            /\bwidth=\d+/i.test(features) ||
-            /\bheight=\d+/i.test(features) ||
-            /\/(login|signin|sign-in|auth|oauth|oauth2|accounts|connect|authorize|checkout|pay)\b/i.test(url) ||
-            /^https:\/\/(accounts\.(google|spotify)|login\.(microsoftonline|live)|appleid\.apple)\./i.test(url);
-
-          if (isAuthOrSizedPopup) {
+          if (decision.openAsPopup) {
             return {
               action: "allow",
-              overrideBrowserWindowOptions: {
-                width: 520,
-                height: 700,
-                autoHideMenuBar: true,
-                backgroundColor: "#14151c",
-                webPreferences: {
-                  contextIsolation: true,
-                  nodeIntegration: false,
-                  sandbox: true,
-                  spellcheck: true,
-                  ...(rt.view?.webContents.session ? { session: rt.view.webContents.session } : {}),
-                },
-              },
+              overrideBrowserWindowOptions: buildPopupBrowserWindowOptions({
+                width: decision.width,
+                height: decision.height,
+                session: rt.view?.webContents.session,
+              }),
             };
           }
 
@@ -1679,8 +1671,13 @@ export class TabPoolManager {
         });
 
         view.webContents.on("did-create-window", (childWindow) => {
-          childWindow.setMenuBarVisibility(false);
-          childWindow.webContents.setUserAgent(rt.userAgent);
+          attachPopupWindowHandlers(childWindow, {
+            userAgent: rt.userAgent,
+            session: rt.view?.webContents.session,
+            onOpenInTab: (targetUrl, background) => {
+              this.createTab({ url: targetUrl, workspaceId: rt.workspaceId, focus: !background });
+            },
+          });
         });
 
         // If a page closes itself via window.close() or crashes, evict it from the pool cleanly

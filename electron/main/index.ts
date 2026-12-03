@@ -31,6 +31,7 @@ import { UserRequestsManager } from "./agent/userRequests";
 import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine";
 import { AutofillPopoverController, generateStrongPassword } from "./browser/autofillPopover";
 import { CommandPaletteController, type PaletteItem } from "./browser/commandPalette";
+import { DisplayMediaPickerController } from "./browser/displayMediaPicker";
 import {
   downloadWebStoreCrx,
   ExtensionPopupController,
@@ -143,6 +144,8 @@ function createAppWindow(): void {
   const autofillPopover = new AutofillPopoverController(mainWindow, popoverPreloadPath);
   const commandPalette = new CommandPaletteController(mainWindow, popoverPreloadPath);
   const extensionPopup = new ExtensionPopupController(mainWindow);
+  const displayMediaPicker = new DisplayMediaPickerController(mainWindow, popoverPreloadPath);
+  const activeDisplayPickers = new Set<DisplayMediaPickerController>([displayMediaPicker]);
 
   let lastUiWidth = 0;
   let lastUiHeight = 0;
@@ -421,7 +424,7 @@ function createAppWindow(): void {
     return store.getSitePermission(origin, permission, wsId);
   };
 
-  const requestSitePermission = ({
+  const requestSitePermission = async ({
     webContents,
     origin,
     permission,
@@ -433,8 +436,30 @@ function createAppWindow(): void {
     const sourceTab = tabPool?.findTabByWebContents(webContents);
     const wsId = sourceTab?.workspaceId || store.getWorkspaces().activeWorkspaceId;
     const stored = store.getSitePermission(origin, permission, wsId);
-    if (stored === "allow") return Promise.resolve(true);
-    if (stored === "block") return Promise.resolve(false);
+    if (stored === "allow") return true;
+    if (stored === "block") return false;
+
+    if (!sourceTab) {
+      const ownerWin = BrowserWindow.fromWebContents(webContents) ?? BrowserWindow.getFocusedWindow();
+      if (ownerWin && !ownerWin.isDestroyed() && ownerWin !== mainWindow) {
+        const result = await dialog.showMessageBox(ownerWin, {
+          type: "question",
+          buttons: ["Allow", "Block"],
+          defaultId: 0,
+          cancelId: 1,
+          title: "Site Permission",
+          message: `${origin} requests access to ${permission}`,
+          checkboxLabel: "Remember for this site",
+          checkboxChecked: true,
+        });
+        const allow = result.response === 0;
+        if (result.checkboxChecked) {
+          store.setSitePermission(origin, permission, allow ? "allow" : "block", wsId);
+          publishPermissionsState();
+        }
+        return allow;
+      }
+    }
 
     if (pendingPermission) {
       clearTimeout(pendingPermission.timer);
@@ -461,6 +486,67 @@ function createAppWindow(): void {
       publishPermissionsState();
     });
   };
+
+  const handleDisplayMediaRequest = async (
+    request: electron.DisplayMediaRequestHandlerHandlerRequest,
+  ): Promise<electron.Streams> => {
+    const curSettings = store.getSettings();
+    const accentHex = ACCENT_HEX_MAP[curSettings.accentPreset] || "#10b981";
+    const theme = curSettings.theme === "light" ? "light" : "dark";
+    let hostLabel = "This site";
+    try {
+      if (request.securityOrigin) {
+        hostLabel = new URL(request.securityOrigin).hostname || request.securityOrigin;
+      }
+    } catch {
+      hostLabel = request.securityOrigin || "This site";
+    }
+
+    let targetWindow: BrowserWindow | null = mainWindow;
+    try {
+      const focused = BrowserWindow.getFocusedWindow();
+      if (focused && !focused.isDestroyed() && focused !== mainWindow) {
+        targetWindow = focused;
+      }
+    } catch {
+      // Fallback to mainWindow
+    }
+
+    if (!targetWindow || targetWindow.isDestroyed()) return {};
+
+    if (targetWindow === mainWindow) {
+      return displayMediaPicker.pickSource({
+        origin: hostLabel,
+        audioRequested: request.audioRequested,
+        theme,
+        accentHex,
+      });
+    }
+
+    const popupPicker = new DisplayMediaPickerController(targetWindow, popoverPreloadPath);
+    activeDisplayPickers.add(popupPicker);
+    try {
+      return await popupPicker.pickSource({
+        origin: hostLabel,
+        audioRequested: request.audioRequested,
+        theme,
+        accentHex,
+      });
+    } finally {
+      activeDisplayPickers.delete(popupPicker);
+      popupPicker.destroy();
+    }
+  };
+
+  const buildSessionHooks = () => ({
+    adblock,
+    uiShellWcId: uiView?.webContents && !uiView.webContents.isDestroyed() ? uiView.webContents.id : 0,
+    normalizeUserAgent: normalizeUserAgentHeader,
+    onDownload: handleWillDownload,
+    checkPermission: checkSitePermission,
+    onPermissionRequest: requestSitePermission,
+    onDisplayMediaRequest: handleDisplayMediaRequest,
+  });
 
   const loadedSessions = new Set<electron.Session>();
   const ensureExtensionOnSession = async (targetSes: electron.Session, dirPath: string) => {
@@ -534,18 +620,7 @@ function createAppWindow(): void {
       return session.defaultSession;
     }
     const wsSes = getWorkspaceSession(workspaceId);
-    ensureSessionHooks(
-      wsSes,
-      {
-        adblock,
-        uiShellWcId: uiView?.webContents && !uiView.webContents.isDestroyed() ? uiView.webContents.id : 0,
-        normalizeUserAgent: normalizeUserAgentHeader,
-        onDownload: handleWillDownload,
-        checkPermission: checkSitePermission,
-        onPermissionRequest: requestSitePermission,
-      },
-      `ws-${workspaceId}`,
-    );
+    ensureSessionHooks(wsSes, buildSessionHooks(), `ws-${workspaceId}`);
     syncExtensionsToSession(wsSes);
     return wsSes;
   };
@@ -972,31 +1047,9 @@ function createAppWindow(): void {
 
   // Attach Adblock, permissions, headers & downloads to shell session and default session
   const ses = uiView.webContents.session;
-  ensureSessionHooks(
-    ses,
-    {
-      adblock,
-      uiShellWcId: uiView.webContents.id,
-      normalizeUserAgent: normalizeUserAgentHeader,
-      onDownload: handleWillDownload,
-      checkPermission: checkSitePermission,
-      onPermissionRequest: requestSitePermission,
-    },
-    "shell-session",
-  );
+  ensureSessionHooks(ses, buildSessionHooks(), "shell-session");
   if (session.defaultSession !== ses) {
-    ensureSessionHooks(
-      session.defaultSession,
-      {
-        adblock,
-        uiShellWcId: uiView.webContents.id,
-        normalizeUserAgent: normalizeUserAgentHeader,
-        onDownload: handleWillDownload,
-        checkPermission: checkSitePermission,
-        onPermissionRequest: requestSitePermission,
-      },
-      "default-session",
-    );
+    ensureSessionHooks(session.defaultSession, buildSessionHooks(), "default-session");
   }
 
   const publishExtensions = () => {
@@ -1717,6 +1770,16 @@ function createAppWindow(): void {
     action: Record<string, unknown>,
   ) => {
     const senderId = event.sender.id;
+    if (action?.scope === "displaymedia") {
+      for (const picker of activeDisplayPickers) {
+        if (senderId === picker.webContentsId) {
+          picker.handleAction(action);
+          return;
+        }
+      }
+      return;
+    }
+
     if (senderId === siteInfoPopover.webContentsId && action?.scope === "siteinfo") {
       if (action.type === "close") {
         siteInfoPopover.hide();
@@ -2480,16 +2543,7 @@ function createAppWindow(): void {
   const ensureYtMusicView = () => {
     if (ytMusicView) return;
     const ytSession = session.fromPartition("persist:ytmusic");
-    ensureSessionHooks(
-      ytSession,
-      {
-        adblock,
-        uiShellWcId: uiView?.webContents && !uiView.webContents.isDestroyed() ? uiView.webContents.id : 0,
-        normalizeUserAgent: normalizeUserAgentHeader,
-        onDownload: handleWillDownload,
-      },
-      "ytmusic",
-    );
+    ensureSessionHooks(ytSession, buildSessionHooks(), "ytmusic");
     ytMusicView = new WebContentsView({
       webPreferences: {
         sandbox: true,
@@ -2667,6 +2721,10 @@ function createAppWindow(): void {
     }
     pipWindow.closeAndDetach();
     pwaManager.closeAll();
+    for (const picker of [...activeDisplayPickers]) {
+      picker.destroy();
+    }
+    activeDisplayPickers.clear();
     commandPalette.destroy();
     extensionPopup.destroy();
     tabHoverPreview.destroy();

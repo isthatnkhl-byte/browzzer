@@ -2,6 +2,11 @@ import http from "node:http";
 import https from "node:https";
 import { BrowserWindow, type Session, type WebContents } from "electron";
 import type { InstalledWebApp, PwaCandidate } from "../../../shared/types";
+import {
+  attachPopupWindowHandlers,
+  buildPopupBrowserWindowOptions,
+  classifyWindowOpenRequest,
+} from "./popupHelper";
 
 interface RawManifest {
   name?: unknown;
@@ -218,8 +223,9 @@ export class PwaWindowManager {
     }
 
     const wc = win.webContents;
+    let cleanUa = "";
     if (typeof wc.getUserAgent === "function" && typeof wc.setUserAgent === "function") {
-      const cleanUa = wc
+      cleanUa = wc
         .getUserAgent()
         .replace(/\s*Electron\/[\d.]+/, "")
         .replace(/\s*Browzzer\/[\d.]+/, "")
@@ -228,21 +234,46 @@ export class PwaWindowManager {
       wc.setUserAgent(cleanUa);
     }
 
-    wc.setWindowOpenHandler(({ url: nextUrl }) => {
-      if (!nextUrl || (!nextUrl.startsWith("http://") && !nextUrl.startsWith("https://"))) {
-        return { action: "deny" };
-      }
-      try {
-        if (new URL(nextUrl).origin === appRecord.scopeOrigin) {
-          void wc.loadURL(nextUrl).catch(() => {});
+    if (typeof wc.setWindowOpenHandler === "function") {
+      wc.setWindowOpenHandler(({ url: nextUrl, features, disposition }) => {
+        const decision = classifyWindowOpenRequest({ url: nextUrl, features, disposition });
+        if (!decision.allowed) {
           return { action: "deny" };
         }
-      } catch {
-        // Fall through
-      }
-      this.onOpenExternalUrl(nextUrl, appRecord.workspaceId);
-      return { action: "deny" };
-    });
+        if (decision.openAsPopup) {
+          return {
+            action: "allow",
+            overrideBrowserWindowOptions: buildPopupBrowserWindowOptions({
+              width: decision.width,
+              height: decision.height,
+              session: ses,
+            }),
+          };
+        }
+        try {
+          if (new URL(nextUrl).origin === appRecord.scopeOrigin) {
+            void wc.loadURL(nextUrl).catch(() => {});
+            return { action: "deny" };
+          }
+        } catch {
+          // Fall through
+        }
+        this.onOpenExternalUrl(nextUrl, appRecord.workspaceId);
+        return { action: "deny" };
+      });
+    }
+
+    if (typeof wc.on === "function") {
+      wc.on("did-create-window", (childWindow) => {
+        attachPopupWindowHandlers(childWindow, {
+          userAgent: cleanUa,
+          session: ses,
+          onOpenInTab: (targetUrl) => {
+            this.onOpenExternalUrl(targetUrl, appRecord.workspaceId);
+          },
+        });
+      });
+    }
 
     win.on("closed", () => {
       this.windows.delete(appRecord.id);

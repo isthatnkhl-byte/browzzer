@@ -1,6 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, desktopCapturer, session, type Session, type WebContents, type DownloadItem } from "electron";
+import {
+  app,
+  desktopCapturer,
+  session,
+  type DisplayMediaRequestHandlerHandlerRequest,
+  type DownloadItem,
+  type Session,
+  type Streams,
+  type WebContents,
+} from "electron";
 import type { DohPreset, PermissionDecision, SitePermissionKind, WorkspaceNetworkConfig } from "../../../shared/types";
 import type { AdblockEngine } from "./adblockEngine";
 
@@ -346,10 +355,14 @@ export const AUTO_ALLOWED_PERMISSIONS = new Set([
   "fullscreen",
   "openExternal",
   "clipboard-sanitized-write",
+  "speaker-selection",          // Audio output device switching in calls (Discord, Meet)
+  "window-management",          // Multi-screen popout placement
+  "screen-wake-lock",           // Prevent sleep during calls/screen share
+  "idle-detection",
 ]);
 
 export function mapSitePermissionKind(raw: string): SitePermissionKind | null {
-  if (raw === "media") return "media";
+  if (raw === "media" || raw === "audioCapture" || raw === "videoCapture") return "media";
   if (raw === "geolocation") return "geolocation";
   if (raw === "notifications") return "notifications";
   if (raw === "clipboard-read") return "clipboard-read";
@@ -361,6 +374,8 @@ export function mapSitePermissionKind(raw: string): SitePermissionKind | null {
 export const ALLOWED_PERMISSIONS = new Set([
   ...AUTO_ALLOWED_PERMISSIONS,
   "media",
+  "audioCapture",
+  "videoCapture",
   "geolocation",
   "notifications",
   "midi",
@@ -384,6 +399,7 @@ export interface SessionHookOptions {
     origin: string;
     permission: SitePermissionKind;
   }) => Promise<boolean>;
+  onDisplayMediaRequest?: (request: DisplayMediaRequestHandlerHandlerRequest) => Promise<Streams>;
 }
 
 function extractPermissionOrigin(webContents: WebContents | null, requestingUrl?: string): string {
@@ -424,10 +440,11 @@ export function ensureSessionHooks(
       callback(false);
       return;
     }
-    const reqUrl = (details as { requestingUrl?: string } | undefined)?.requestingUrl;
+    const detailObj = details as { requestingUrl?: string; securityOrigin?: string } | undefined;
+    const reqUrl = detailObj?.requestingUrl || detailObj?.securityOrigin;
     const origin = extractPermissionOrigin(webContents, reqUrl);
     if (origin === "unknown") {
-      callback(false);
+      callback(mapped === "display-capture");
       return;
     }
     const decision = opts.checkPermission
@@ -455,14 +472,22 @@ export function ensureSessionHooks(
     const mapped = mapSitePermissionKind(permission);
     if (!mapped) return false;
     const origin = extractPermissionOrigin(webContents, requestingOrigin);
-    if (origin === "unknown") return false;
+    if (origin === "unknown") {
+      // Allow interactive display-capture picker / call popout windows that open via about:blank.
+      return mapped === "display-capture";
+    }
     const decision = opts.checkPermission
       ? opts.checkPermission({ webContents, origin, permission: mapped })
       : "allow";
     return decision !== "block";
   });
-  targetSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+  targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
+      if (opts.onDisplayMediaRequest) {
+        const streams = await opts.onDisplayMediaRequest(request);
+        callback(streams ?? {});
+        return;
+      }
       const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
       const primary = sources[0];
       if (!primary) {
@@ -471,7 +496,7 @@ export function ensureSessionHooks(
       }
       callback({
         video: primary,
-        ...(process.platform === "win32" ? { audio: "loopback" as const } : {}),
+        ...(process.platform === "win32" && request.audioRequested ? { audio: "loopback" as const } : {}),
       });
     } catch {
       callback({});
