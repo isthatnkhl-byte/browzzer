@@ -7,6 +7,7 @@ export interface TabHoverPreviewPayload {
   faviconUrl?: string;
   imageDataUrl?: string;
   statusBadge?: string;
+  memoryLabel?: string;
   isInternal?: boolean;
   isHibernated?: boolean;
   isGroup?: boolean;
@@ -248,7 +249,7 @@ const PREVIEW_HTML = `<!doctype html>
 
       card.classList.toggle("light", data.theme === "light");
       titleEl.textContent = data.title || "Untitled";
-      urlEl.textContent = data.url || "";
+      urlEl.textContent = data.memoryLabel ? (data.url ? data.url + "  •  " + data.memoryLabel : data.memoryLabel) : (data.url || "");
 
       if (data.statusBadge) {
         badgeEl.textContent = data.statusBadge;

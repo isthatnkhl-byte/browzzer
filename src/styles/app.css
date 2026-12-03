@@ -4663,3 +4663,14 @@ body.is-resizing-panes * {
 .uxp-footer-hint span {
   color: var(--accent);
 }
+
+.settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}

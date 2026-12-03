@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import * as electron from "electron";
 import {
   app,
@@ -59,8 +60,9 @@ import {
   getWorkspaceSession,
 } from "./browser/sessionManager";
 import { SiteInfoPopoverController } from "./browser/siteInfoPopover";
-import { resolveTabPreloadPath, TabPoolManager, type TabRuntime } from "./browser/tabManager";
+import { TabPoolManager, resolveTabPreloadPath, type TabRuntime } from "./browser/tabManager";
 import { TabHoverPreviewController } from "./browser/tabHoverPreview";
+import { extractDeepLinkTargetFromArgv, normalizeNeverSleepHost } from "./browser/osIntegration";
 import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { SmtcService } from "./smtc/smtcService";
@@ -102,6 +104,8 @@ let mainWindow: BrowserWindow | null = null;
 let uiView: WebContentsView | null = null;
 let ytMusicView: WebContentsView | null = null;
 let ytMusicOpen = false;
+let pendingLaunchUrl: string | null = extractDeepLinkTargetFromArgv(process.argv);
+let openDeepLinkTarget: ((targetUrl: string) => void) | null = null;
 
 function createAppWindow(): void {
   const dataDir = path.join(app.getPath("userData"), "browzzer-data");
@@ -515,6 +519,8 @@ function createAppWindow(): void {
     if (!targetWindow || targetWindow.isDestroyed()) return {};
 
     if (targetWindow === mainWindow) {
+      const active = tabPool?.getActiveTab();
+      if (active) active.hasActiveCapture = true;
       return displayMediaPicker.pickSource({
         origin: hostLabel,
         audioRequested: request.audioRequested,
@@ -1337,12 +1343,23 @@ function createAppWindow(): void {
             ? "Audio"
             : undefined;
 
+    const memMb = tab.getMemoryMb();
+    const protectTag = snap.isPinned
+      ? "Pinned"
+      : snap.isAudible
+        ? "Audio"
+        : snap.isProtectedFromSleep
+          ? "Keep Awake"
+          : "";
+    const memoryLabel = [memMb ? `${memMb} MB` : "", protectTag].filter(Boolean).join(" • ") || undefined;
+
     await tabHoverPreview.show(seq, p.anchorRect, {
       title: snap.title || snap.url,
       url: displayUrl,
       faviconUrl: snap.faviconUrl,
       imageDataUrl,
       statusBadge,
+      memoryLabel,
       isInternal: tab.isInternalPage(),
       isHibernated: snap.isHibernated,
       theme,
@@ -1675,6 +1692,114 @@ function createAppWindow(): void {
   ipc.handle("vault:generate-password", () => ({
     password: generateStrongPassword(18),
   }));
+  ipc.handle("vault:set-totp", (p) => {
+    const ok = vault.setTotpSecret(p.entryId, p.totpSecretOrUri);
+    if (ok) publishVaultState();
+    return { ok };
+  });
+  ipc.handle("vault:copy-totp", (p) => {
+    const totp = vault.getTotpCode(p.entryId);
+    if (!totp) return { ok: false };
+    clipboard.writeText(totp.code);
+    setTimeout(() => {
+      try {
+        if (clipboard.readText() === totp.code) {
+          clipboard.clear();
+        }
+      } catch {
+        // Ignore clipboard check failures
+      }
+    }, 30_000);
+    return { ok: true, code: totp.code, remainingSec: totp.remainingSec };
+  });
+  ipc.handle("vault:export-encrypted", async (p) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, cancelled: true };
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: "Export Encrypted Vault Backup",
+      defaultPath: `browzzer-vault-${new Date().toISOString().slice(0, 10)}.browzzer-vault`,
+      filters: [{ name: "Browzzer Vault Backup", extensions: ["browzzer-vault", "json"] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+    try {
+      const payload = vault.exportEncryptedBackup(p.passphrase, wsId);
+      fs.writeFileSync(picked.filePath, payload, "utf8");
+      return { ok: true, filePath: picked.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipc.handle("vault:import-encrypted", async (p) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, cancelled: true };
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Restore Encrypted Vault Backup",
+      filters: [{ name: "Browzzer Vault Backup", extensions: ["browzzer-vault", "json"] }],
+      properties: ["openFile"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
+    try {
+      const raw = fs.readFileSync(picked.filePaths[0], "utf8");
+      const res = vault.importEncryptedBackup(raw, p.passphrase, wsId);
+      publishVaultState();
+      return { ok: true, added: res.added, updated: res.updated };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipc.handle("os:get-default-status", () => ({
+    isHttpDefault: app.isDefaultProtocolClient("http"),
+    isHttpsDefault: app.isDefaultProtocolClient("https"),
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+  }));
+  ipc.handle("os:set-default-browser", async () => {
+    let registeredHttp = false;
+    let registeredHttps = false;
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        const scriptArg = path.resolve(process.argv[1]);
+        registeredHttp = app.setAsDefaultProtocolClient("http", process.execPath, [scriptArg]);
+        registeredHttps = app.setAsDefaultProtocolClient("https", process.execPath, [scriptArg]);
+      } else {
+        registeredHttp = app.setAsDefaultProtocolClient("http");
+        registeredHttps = app.setAsDefaultProtocolClient("https");
+      }
+    } catch {
+      // Fall back to OS settings
+    }
+    const nowHttp = app.isDefaultProtocolClient("http");
+    const nowHttps = app.isDefaultProtocolClient("https");
+    if (process.platform === "win32" && (!nowHttp || !nowHttps)) {
+      await shell.openExternal("ms-settings:defaultapps").catch(() => {});
+    }
+    return {
+      isHttpDefault: nowHttp,
+      isHttpsDefault: nowHttps,
+      registeredHttp,
+      registeredHttps,
+      platform: process.platform,
+    };
+  });
+  ipc.handle("os:open-default-apps", async () => {
+    if (process.platform === "win32") {
+      await shell.openExternal("ms-settings:defaultapps").catch(() => {});
+    }
+    return { ok: true };
+  });
+  ipc.handle("os:open-local-file", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, cancelled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Open Local File in Browzzer",
+      filters: [{ name: "Web Documents & PDFs", extensions: ["pdf", "html", "htm", "svg", "txt", "md"] }],
+      properties: ["openFile"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
+    const fileUrl = pathToFileURL(picked.filePaths[0]).href;
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    tabPool.createTab({ url: fileUrl, workspaceId: wsId, focus: true });
+    return { ok: true, url: fileUrl };
+  });
 
   const pendingObservedUsernames = new Map<string, string>();
 
@@ -1723,7 +1848,7 @@ function createAppWindow(): void {
     event: Electron.IpcMainEvent,
     payload: {
       origin?: string;
-      inputKind?: "username" | "password" | "new-password";
+      inputKind?: "username" | "password" | "new-password" | "otp";
       rect?: { x: number; y: number; width: number; height: number };
     },
   ) => {
@@ -1732,7 +1857,14 @@ function createAppWindow(): void {
     if (!tabPool.isTabVisibleInStage(sourceTab.id)) return;
     const candidates = vault
       .findForOrigin(sourceTab.workspaceId, payload.origin)
-      .map((e) => ({ id: e.id, username: e.username, origin: payload.origin! }));
+      .map((e) => ({
+        id: e.id,
+        username: e.username,
+        origin: payload.origin!,
+        totpCode: e.totpCode,
+        totpRemainingSec: e.totpRemainingSec,
+      }));
+    const isOtpFocus = payload.inputKind === "otp";
     const showGenerator =
       payload.inputKind === "new-password" || payload.inputKind === "password";
     if (candidates.length === 0 && !showGenerator) {
@@ -1755,10 +1887,19 @@ function createAppWindow(): void {
         origin: payload.origin,
         candidates,
         showGenerator,
+        isOtpFocus,
         theme,
         accentHex,
       },
     );
+  };
+  const onFormDirtyFromTab = (
+    event: Electron.IpcMainEvent,
+    payload: { dirty?: boolean },
+  ) => {
+    const sourceTab = tabPool.findTabByWebContents(event.sender);
+    if (!sourceTab) return;
+    sourceTab.setDirtyForm(Boolean(payload?.dirty));
   };
   const onAutofillBlurFromTab = (event: Electron.IpcMainEvent) => {
     const sourceTab = tabPool.findTabByWebContents(event.sender);
@@ -1804,6 +1945,18 @@ function createAppWindow(): void {
         tabPool.getActiveTab()?.reload();
         return;
       }
+      if (action.type === "set-never-sleep" && typeof action.host === "string") {
+        const cleanHost = normalizeNeverSleepHost(action.host);
+        if (!cleanHost) return;
+        const curHosts = store.getSettings(wsId).neverSleepHosts ?? [];
+        const nextHosts = action.enabled
+          ? Array.from(new Set([...curHosts, cleanHost]))
+          : curHosts.filter((h) => h.toLowerCase() !== cleanHost);
+        store.updateSettings({ neverSleepHosts: nextHosts }, wsId);
+        publishActiveWorkspaceData();
+        tabPool.relayout();
+        return;
+      }
       return;
     }
 
@@ -1820,6 +1973,11 @@ function createAppWindow(): void {
           username: creds.username,
           password: creds.password,
         });
+      } else if (action.type === "fill-otp" && typeof action.entryId === "string") {
+        const totp = vault.getTotpCode(action.entryId);
+        if (!totp) return;
+        clipboard.writeText(totp.code);
+        wc.send("browzzer:otp-fill", { code: totp.code });
       } else if (action.type === "generate") {
         wc.send("browzzer:vault-fill-generated", {
           password: generateStrongPassword(18),
@@ -1941,6 +2099,7 @@ function createAppWindow(): void {
   ipcMain.on("browzzer:vault-capture", onVaultCaptureFromTab);
   ipcMain.on("browzzer:autofill-focus", onAutofillFocusFromTab);
   ipcMain.on("browzzer:autofill-blur", onAutofillBlurFromTab);
+  ipcMain.on("browzzer:form-dirty", onFormDirtyFromTab);
   ipcMain.on("browzzer:popover-action", onPopoverAction);
   mainWindow.once("closed", () => {
     ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
@@ -1948,6 +2107,7 @@ function createAppWindow(): void {
     ipcMain.removeListener("browzzer:vault-capture", onVaultCaptureFromTab);
     ipcMain.removeListener("browzzer:autofill-focus", onAutofillFocusFromTab);
     ipcMain.removeListener("browzzer:autofill-blur", onAutofillBlurFromTab);
+    ipcMain.removeListener("browzzer:form-dirty", onFormDirtyFromTab);
     ipcMain.removeListener("browzzer:popover-action", onPopoverAction);
   });
 
@@ -2225,11 +2385,15 @@ function createAppWindow(): void {
     }
 
     const perms = protocol === "internal" ? {} : store.getSitePermissions(wsId)[origin] ?? {};
+    const neverSleep =
+      protocol !== "internal" &&
+      (wsSettings.neverSleepHosts ?? []).some((h) => h.toLowerCase() === host.toLowerCase());
     const open = await siteInfoPopover.toggle(p.anchorRect, {
       origin,
       host,
       protocol,
       permissions: perms,
+      neverSleep,
       theme,
       accentHex,
     });
@@ -2639,6 +2803,18 @@ function createAppWindow(): void {
     tabPool.createTab({ url: "browzzer://newtab", workspaceId: activeWsAtBoot, focus: true });
   }
   tabsRestored = true;
+  openDeepLinkTarget = (targetUrl: string) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    tabPool.createTab({ url: targetUrl, workspaceId: wsId, focus: true });
+  };
+  if (pendingLaunchUrl) {
+    const initialTarget = pendingLaunchUrl;
+    pendingLaunchUrl = null;
+    openDeepLinkTarget(initialTarget);
+  }
   tabPool.switchWorkspace(activeWsAtBoot);
   tabPool.startHibernationSweep(() => store.getSettings().hibernationTimeoutMinutes * 60_000);
   publishActiveWorkspaceData();
@@ -2714,6 +2890,7 @@ function createAppWindow(): void {
   });
 
   mainWindow.on("closed", () => {
+    openDeepLinkTarget = null;
     if (pendingPermission) {
       clearTimeout(pendingPermission.timer);
       pendingPermission.resolve(false);
@@ -2808,10 +2985,39 @@ if (!singleLock) {
     ].join(","),
   );
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    const target = extractDeepLinkTargetFromArgv(argv);
+    if (target) {
+      if (openDeepLinkTarget) {
+        openDeepLinkTarget(target);
+      } else {
+        pendingLaunchUrl = target;
+      }
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    }
+  });
+
+  app.on("open-file", (event, filePath) => {
+    event.preventDefault();
+    const target = extractDeepLinkTargetFromArgv(["browzzer", filePath]);
+    if (!target) return;
+    if (openDeepLinkTarget) {
+      openDeepLinkTarget(target);
+    } else {
+      pendingLaunchUrl = target;
+    }
+  });
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    if (openDeepLinkTarget) {
+      openDeepLinkTarget(url);
+    } else {
+      pendingLaunchUrl = url;
     }
   });
 

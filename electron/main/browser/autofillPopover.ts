@@ -6,12 +6,15 @@ export interface AutofillCandidate {
   id: string;
   username: string;
   origin: string;
+  totpCode?: string;
+  totpRemainingSec?: number;
 }
 
 export interface AutofillPopoverPayload {
   origin: string;
   candidates: AutofillCandidate[];
   showGenerator: boolean;
+  isOtpFocus?: boolean;
   theme: "dark" | "light";
   accentHex: string;
 }
@@ -171,10 +174,35 @@ const AUTOFILL_HTML = `<!doctype html>
 
             btn.appendChild(icon);
             btn.appendChild(txt);
+            if (item.totpCode) {
+              var otpPill = document.createElement("span");
+              otpPill.style.fontFamily = "ui-monospace, Consolas, monospace";
+              otpPill.style.fontSize = "11px";
+              otpPill.style.fontWeight = "600";
+              otpPill.style.padding = "2px 6px";
+              otpPill.style.borderRadius = "6px";
+              otpPill.style.background = accent + "22";
+              otpPill.style.color = accent;
+              otpPill.style.flexShrink = "0";
+              otpPill.textContent = item.totpCode + (item.totpRemainingSec ? " (" + item.totpRemainingSec + "s)" : "");
+              otpPill.title = "Click to fill & copy 2FA code";
+              otpPill.addEventListener("mousedown", function(ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (window.__browzzerPopover) {
+                  window.__browzzerPopover.sendAction({ scope: "autofill", type: "fill-otp", entryId: item.id });
+                }
+              });
+              btn.appendChild(otpPill);
+            }
             btn.addEventListener("mousedown", function(e) {
               e.preventDefault();
               if (window.__browzzerPopover) {
-                window.__browzzerPopover.sendAction({ scope: "autofill", type: "fill", entryId: item.id });
+                window.__browzzerPopover.sendAction({
+                  scope: "autofill",
+                  type: data.isOtpFocus && item.totpCode ? "fill-otp" : "fill",
+                  entryId: item.id
+                });
               }
             });
             menu.appendChild(btn);

@@ -57,6 +57,11 @@ export interface VaultEntryView {
   origin: string;
   username: string;
   updatedAt: number;
+  hasTotp?: boolean;
+  totpCode?: string;
+  totpRemainingSec?: number;
+  health?: "strong" | "weak" | "reused" | "old";
+  healthReasons?: string[];
 }
 
 export interface PendingVaultSavePrompt {
@@ -172,6 +177,8 @@ export interface TabSnapshot {
   isPinned: boolean;
   isHibernated?: boolean;
   isInPip?: boolean;
+  memoryMb?: number;
+  isProtectedFromSleep?: boolean;
   lastActiveAt?: number;
   pageControl: PageControl;
   effectiveMode: EffectiveControlMode;
@@ -427,6 +434,8 @@ export interface BrowserSettings {
   networkConfig?: WorkspaceNetworkConfig;
   /** Hosts explicitly allowlisted in the Live Shield Inspector */
   adblockAllowedHosts?: string[];
+  /** Hostnames exempt from Smart Tab Hibernation ("Never Sleep") */
+  neverSleepHosts?: string[];
   ai: AiProviderConfig;
 }
 
@@ -630,6 +639,14 @@ export interface DendriteInvokeMap {
   "vault:delete": { entryId: string };
   "vault:copy-password": { entryId: string };
   "vault:fill-active": { entryId: string };
+  "vault:set-totp": { entryId: string; totpSecretOrUri: string };
+  "vault:copy-totp": { entryId: string };
+  "vault:export-encrypted": { passphrase: string };
+  "vault:import-encrypted": { passphrase: string };
+  "os:get-default-status": Record<string, never>;
+  "os:set-default-browser": Record<string, never>;
+  "os:open-default-apps": Record<string, never>;
+  "os:open-local-file": Record<string, never>;
   "workspaces:create": { name: string; accentHex: string };
   "workspaces:select": { workspaceId: string };
   "workspaces:complete-setup": {

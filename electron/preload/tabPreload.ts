@@ -35,16 +35,19 @@ function isUsernameCandidate(el: HTMLInputElement): boolean {
   return /email|user|login|account|identifier|handle|phone/.test(hint);
 }
 
-function classifyAutofillInput(el: HTMLInputElement): "username" | "password" | "new-password" | null {
+function classifyAutofillInput(el: HTMLInputElement): "username" | "password" | "new-password" | "otp" | null {
   if (el.disabled || el.readOnly || el.offsetParent === null) return null;
   const type = (el.type || "text").toLowerCase();
+  const ac = (el.autocomplete || "").toLowerCase();
+  const hint = `${el.name} ${el.id} ${el.placeholder}`.toLowerCase();
   if (type === "password") {
-    const ac = (el.autocomplete || "").toLowerCase();
-    const hint = `${el.name} ${el.id} ${el.placeholder}`.toLowerCase();
     if (ac === "new-password" || /new[-_]?pass|confirm|repeat|create|signup|register/.test(hint)) {
       return "new-password";
     }
     return "password";
+  }
+  if (ac === "one-time-code" || /\b(otp|totp|2fa|mfa|auth[_-]?code|token|passcode)\b/.test(hint)) {
+    return "otp";
   }
   if (isUsernameCandidate(el)) return "username";
   return null;
@@ -205,6 +208,45 @@ ipcRenderer.on("browzzer:vault-fill", (_event, payload: { username: string; pass
     setNativeInputValue(passInput, payload.password);
   }
 });
+
+ipcRenderer.on("browzzer:otp-fill", (_event, payload: { code: string }) => {
+  if (!payload?.code) return;
+  const target =
+    lastFocusedInput && document.contains(lastFocusedInput)
+      ? lastFocusedInput
+      : (document.activeElement as HTMLInputElement | null);
+  if (target && target.tagName === "INPUT" && !target.disabled && !target.readOnly) {
+    setNativeInputValue(target, payload.code);
+  }
+});
+
+// Lightweight form-dirty signal so Smart Memory Saver avoids hibernating active unsaved forms.
+let formDirtySent = false;
+window.addEventListener(
+  "input",
+  (e) => {
+    const el = e.target as HTMLElement | null;
+    if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
+    if (el.tagName === "INPUT" && (el as HTMLInputElement).type === "search") return;
+    const val = ((el as HTMLInputElement | HTMLTextAreaElement).value || "").trim();
+    if (val.length > 0 && !formDirtySent) {
+      formDirtySent = true;
+      ipcRenderer.send("browzzer:form-dirty", { dirty: true });
+    }
+  },
+  true,
+);
+
+window.addEventListener(
+  "submit",
+  () => {
+    if (formDirtySent) {
+      formDirtySent = false;
+      ipcRenderer.send("browzzer:form-dirty", { dirty: false });
+    }
+  },
+  true,
+);
 
 ipcRenderer.on("browzzer:vault-fill-generated", (_event, payload: { password: string }) => {
   if (!payload?.password) return;

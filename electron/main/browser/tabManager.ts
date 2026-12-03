@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import {
+  app,
   BrowserWindow,
   clipboard,
   dialog,
@@ -235,6 +236,8 @@ export class TabRuntime {
 
   isHibernated = false;
   isInPip = false;
+  hasDirtyForm = false;
+  hasActiveCapture = false;
   lastActiveAt = Date.now();
 
   private url = "browzzer://newtab";
@@ -405,15 +408,53 @@ export class TabRuntime {
     return view;
   }
 
-  hibernate(): void {
+  isProtectedFromSleep(): boolean {
     if (
-      this.isHibernated ||
-      !this.view ||
       this.isPinned ||
       this.isAudible ||
+      this.isInPip ||
+      this.hasDirtyForm ||
+      this.hasActiveCapture ||
       this.isInternalPage() ||
       resolveEffectiveControlMode(this.pageControl) !== "human"
     ) {
+      return true;
+    }
+    const neverSleep = this.getSettings().neverSleepHosts;
+    if (Array.isArray(neverSleep) && neverSleep.length > 0) {
+      try {
+        const host = new URL(this.url).hostname.toLowerCase();
+        if (host && neverSleep.some((h) => h.toLowerCase() === host)) {
+          return true;
+        }
+      } catch {
+        // Ignore unparseable URL
+      }
+    }
+    return false;
+  }
+
+  setDirtyForm(dirty: boolean): void {
+    this.hasDirtyForm = dirty;
+  }
+
+  getMemoryMb(): number | undefined {
+    const wc = this.getAliveWebContents();
+    if (!wc || typeof wc.getOSProcessId !== "function") return undefined;
+    try {
+      const pid = wc.getOSProcessId();
+      if (!pid || typeof app?.getAppMetrics !== "function") return undefined;
+      const metrics = app.getAppMetrics();
+      const match = metrics.find((m) => m.pid === pid);
+      if (!match?.memory?.workingSetSize) return undefined;
+      return Math.max(1, Math.round(match.memory.workingSetSize / 1024));
+    } catch {
+      return undefined;
+    }
+  }
+
+  hibernate(): void {
+    if (this.isHibernated || !this.view || this.isProtectedFromSleep()) {
       return;
     }
 
@@ -752,6 +793,8 @@ export class TabRuntime {
   }
 
   private applySavedSiteZoom(url: string): void {
+    this.hasDirtyForm = false;
+    this.hasActiveCapture = false;
     const site = extractSiteExceptionKey(url);
     const saved = site ? this.getSettings().websiteZoom[site] : undefined;
     this.zoomFactor = typeof saved === "number" && saved > 0 ? saved : 1.0;
@@ -1060,6 +1103,8 @@ export class TabRuntime {
       agentCursor: this.agentCursor,
       isHibernated: this.isHibernated,
       isInPip: this.isInPip,
+      memoryMb: this.getMemoryMb(),
+      isProtectedFromSleep: this.isProtectedFromSleep(),
       lastActiveAt: this.lastActiveAt,
     };
   }
@@ -1556,11 +1601,8 @@ export class TabPoolManager {
       );
       for (const tab of this.tabs.values()) {
         if (skipIds.has(tab.id)) continue;
-        if (tab.getSnapshot().isPinned) continue;
-        if (tab.getSnapshot().isAudible) continue;
-        if (resolveEffectiveControlMode(tab.pageControl) !== "human") continue;
         if (tab.isHibernated) continue;
-        if (tab.isInternalPage()) continue;
+        if (tab.isProtectedFromSleep()) continue;
         if (Date.now() - tab.lastActiveAt > timeoutMs) {
           tab.hibernate();
         }

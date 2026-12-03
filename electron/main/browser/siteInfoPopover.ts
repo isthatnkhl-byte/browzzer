@@ -10,6 +10,7 @@ export interface SiteInfoPopoverPayload {
   host: string;
   protocol: "https" | "http" | "internal";
   permissions: Partial<Record<SitePermissionKind, PermissionDecision>>;
+  neverSleep?: boolean;
   theme: "dark" | "light";
   accentHex: string;
 }
@@ -304,6 +305,34 @@ const SITE_INFO_HTML = `<!doctype html>
           permsSection.appendChild(row);
         })(PERM_LIST[i]);
       }
+
+      if (data.host) {
+        var sleepRow = document.createElement("div");
+        sleepRow.className = "perm-row";
+        sleepRow.style.marginTop = "4px";
+        sleepRow.style.paddingTop = "8px";
+        sleepRow.style.borderTop = "1px solid rgba(128,128,128,0.18)";
+        var sleepLbl = document.createElement("span");
+        sleepLbl.className = "perm-label";
+        sleepLbl.textContent = "Keep Awake (Never Sleep)";
+        var sleepChk = document.createElement("input");
+        sleepChk.type = "checkbox";
+        sleepChk.checked = !!data.neverSleep;
+        sleepChk.style.cursor = "pointer";
+        sleepChk.addEventListener("change", function() {
+          if (window.__browzzerPopover) {
+            window.__browzzerPopover.sendAction({
+              scope: "siteinfo",
+              type: "set-never-sleep",
+              host: data.host,
+              enabled: sleepChk.checked
+            });
+          }
+        });
+        sleepRow.appendChild(sleepLbl);
+        sleepRow.appendChild(sleepChk);
+        permsSection.appendChild(sleepRow);
+      }
     };
   </script>
 </body>
@@ -389,7 +418,7 @@ export class SiteInfoPopoverController {
 
     const { width: winW, height: winH } = this.window.getContentBounds();
     const cardW = 320;
-    const cardH = payload.protocol === "internal" ? 142 : 340;
+    const cardH = payload.protocol === "internal" ? 142 : 376;
     const x = Math.max(8, Math.min(Math.round(anchorRect.x), Math.max(8, winW - cardW - 12)));
     const y = Math.max(8, Math.min(Math.round(anchorRect.y + anchorRect.height + 6), Math.max(8, winH - cardH - 12)));
 

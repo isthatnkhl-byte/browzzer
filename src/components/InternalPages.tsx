@@ -193,6 +193,25 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [newtabPanel, setNewtabPanel] = useState<null | "pin" | "customize">(null);
   const [pinUrlInput, setPinUrlInput] = useState<string>("");
   const [pinTitleInput, setPinTitleInput] = useState<string>("");
+  const [settingsTab, setSettingsTab] = useState<"appearance" | "performance" | "system" | "ai">(
+    "appearance",
+  );
+  const [neverSleepDraft, setNeverSleepDraft] = useState<string>("");
+  const [defaultStatus, setDefaultStatus] = useState<{
+    isHttpDefault: boolean;
+    isHttpsDefault: boolean;
+    platform?: string;
+  } | null>(null);
+  const [vaultHealthFilter, setVaultHealthFilter] = useState<
+    "all" | "weak" | "reused" | "old" | "2fa"
+  >("all");
+  const [editingTotpId, setEditingTotpId] = useState<string | null>(null);
+  const [totpDraft, setTotpDraft] = useState<string>("");
+  const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
+  const [backupMode, setBackupMode] = useState<null | "export" | "import">(null);
+  const [backupPassphrase, setBackupPassphrase] = useState<string>("");
+  const [vaultStatusMsg, setVaultStatusMsg] = useState<string>("");
+  const [totpEpochSec, setTotpEpochSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const route = url.replace("browzzer://", "").toLowerCase();
   const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
 
@@ -201,7 +220,26 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     void api.invoke("import:detect-browsers", {}).then((res) => {
       if (Array.isArray(res)) setDetectedBrowsers(res as DetectedBrowserSource[]);
     });
+    void api.invoke("os:get-default-status", {}).then((res) => {
+      if (res && typeof res === "object") {
+        setDefaultStatus(
+          res as { isHttpDefault: boolean; isHttpsDefault: boolean; platform?: string },
+        );
+      }
+    });
   }, [route]);
+
+  useEffect(() => {
+    if (route !== "passwords") return;
+    const timer = setInterval(() => {
+      const nextSec = Math.floor(Date.now() / 1000);
+      setTotpEpochSec(nextSec);
+      if (api && nextSec % 30 === 0) {
+        void api.getStateSnapshot("vault.state").catch(() => {});
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [route, api]);
 
   useEffect(() => {
     setSelectedNewtabIdx(-1);
@@ -245,290 +283,486 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   };
 
   if (route === "settings") {
+    const neverSleepList = settings.neverSleepHosts ?? [];
+    const activeAccentObj = ACCENTS.find((a) => a.id === settings.accentPreset) ?? ACCENTS[0];
+    const isDefaultBrowser = Boolean(
+      defaultStatus?.isHttpDefault && defaultStatus?.isHttpsDefault,
+    );
+    const addNeverSleepHost = () => {
+      const cleaned = neverSleepDraft
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .split("/")[0]
+        .split(":")[0];
+      if (!cleaned) return;
+      onUpdateSettings({
+        neverSleepHosts: Array.from(new Set([...neverSleepList, cleaned])),
+      });
+      setNeverSleepDraft("");
+    };
+
     return (
       <div className="internal-page">
-        <h2>Browser &amp; AI Settings</h2>
-
-        <div className="card">
-          <strong>Appearance &amp; Search</strong>
-          <div className="row-between">
-            <span>Theme Mode</span>
-            <select
-              className="field-select"
-              style={{ width: 180 }}
-              value={settings.theme}
-              onChange={(e) => onUpdateSettings({ theme: e.target.value as "dark" | "light" })}
-            >
-              <option value="dark">Refined Graphite (Dark)</option>
-              <option value="light">Warm Porcelain (Light)</option>
-            </select>
+        <div className="row-between">
+          <div>
+            <h2>Browser &amp; System Settings</h2>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Workspace-scoped appearance, smart memory protection, default browser registration, and AI controls.
+            </div>
           </div>
-          <div className="row-between">
-            <span>Accent Color</span>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {ACCENTS.map((a) => {
-                const active = settings.accentPreset === a.id;
-                return (
-                  <button
-                    key={a.id}
+          <span
+            className="pill-btn"
+            style={{
+              borderColor: "var(--accent)",
+              background: "var(--accent-soft)",
+              color: "var(--accent)",
+              cursor: "default",
+            }}
+          >
+            {settings.theme === "light" ? "Light" : "Dark"} / {activeAccentObj.label}
+          </span>
+        </div>
+
+        <div className="settings-tabs" role="tablist" aria-label="Settings Sections">
+          {(
+            [
+              { id: "appearance", label: "Appearance" },
+              { id: "performance", label: "Memory & Sleep" },
+              { id: "system", label: "Privacy & Default" },
+              { id: "ai", label: "AI Engine" },
+            ] as const
+          ).map((sec) => (
+            <button
+              key={sec.id}
+              role="tab"
+              aria-selected={settingsTab === sec.id}
+              className={`pill-btn ${settingsTab === sec.id ? "primary" : ""}`}
+              onClick={() => setSettingsTab(sec.id)}
+            >
+              {sec.label}
+            </button>
+          ))}
+        </div>
+
+        {settingsTab === "appearance" && (
+          <div className="card">
+            <strong>Appearance &amp; Browsing Mode</strong>
+            <div className="row-between">
+              <span>Theme Mode</span>
+              <select
+                className="field-select"
+                style={{ width: 200 }}
+                value={settings.theme}
+                onChange={(e) => onUpdateSettings({ theme: e.target.value as "dark" | "light" })}
+              >
+                <option value="dark">Obsidian Neon (Dark)</option>
+                <option value="light">Frosted Porcelain (Light)</option>
+              </select>
+            </div>
+            <div className="row-between">
+              <span>Accent Palette</span>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {ACCENTS.map((a) => {
+                  const active = settings.accentPreset === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      className="pill-btn"
+                      style={{
+                        borderColor: active ? a.hex : undefined,
+                        background: active ? `${a.hex}26` : undefined,
+                      }}
+                      onClick={() => onUpdateSettings({ accentPreset: a.id })}
+                    >
+                      <span className="accent-swatch" style={{ background: a.hex }} />
+                      {a.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="row-between">
+              <span>Default Search Engine</span>
+              <select
+                className="field-select"
+                style={{ width: 200 }}
+                value={settings.searchEngine}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    searchEngine: e.target.value as BrowserSettings["searchEngine"],
+                  })
+                }
+              >
+                <option value="google">Google</option>
+                <option value="duckduckgo">DuckDuckGo</option>
+                <option value="bing">Bing</option>
+              </select>
+            </div>
+            <div className="row-between">
+              <span>Show Bookmarks Bar</span>
+              <input
+                type="checkbox"
+                checked={settings.showBookmarksBar}
+                onChange={(e) => onUpdateSettings({ showBookmarksBar: e.target.checked })}
+              />
+            </div>
+            <div className="row-between">
+              <div>
+                <span>Device Interface Mode</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Switch between Desktop, Android, and iOS web layouts.
+                </div>
+              </div>
+              <select
+                className="field-select"
+                style={{ width: 200 }}
+                value={settings.mobileEmulation || "none"}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    mobileEmulation: e.target.value as "none" | "android" | "ios",
+                  })
+                }
+              >
+                <option value="none">Desktop Mode (Default)</option>
+                <option value="android">Android Mode (Pixel Chrome)</option>
+                <option value="ios">iOS Mode (iPhone Safari)</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {settingsTab === "performance" && (
+          <>
+            <div className="card">
+              <strong>Smart Memory Saver</strong>
+              <div className="row-between">
+                <div>
+                  <span>Auto-Hibernate Inactive Tabs</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Automatically protects pinned tabs, active audio/calls/screen shares, and unsaved dirty forms.
+                  </div>
+                </div>
+                <select
+                  className="field-select"
+                  style={{ width: 200 }}
+                  value={settings.hibernationTimeoutMinutes ?? 20}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      hibernationTimeoutMinutes: Number(e.target.value),
+                    })
+                  }
+                >
+                  <option value={0}>Off (Never sleep)</option>
+                  <option value={5}>After 5 minutes</option>
+                  <option value={15}>After 15 minutes</option>
+                  <option value={20}>After 20 minutes (Default)</option>
+                  <option value={30}>After 30 minutes</option>
+                  <option value={60}>After 1 hour</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", paddingTop: 4 }}>
+                <span className="pill-btn" style={{ cursor: "default" }}>
+                  Pinned Tabs Protected
+                </span>
+                <span className="pill-btn" style={{ cursor: "default" }}>
+                  Audio &amp; Screen Shares Protected
+                </span>
+                <span className="pill-btn" style={{ cursor: "default" }}>
+                  Unsaved Forms Protected
+                </span>
+              </div>
+            </div>
+
+            <div className="card">
+              <strong>Keep Awake (Never Sleep) Sites</strong>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Add domains here (or toggle from any site&apos;s security badge) to exempt them from hibernation.
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  className="field-input"
+                  value={neverSleepDraft}
+                  onChange={(e) => setNeverSleepDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") addNeverSleepHost();
+                  }}
+                  placeholder="e.g. discord.com, localhost, meet.google.com"
+                />
+                <button className="pill-btn primary" onClick={addNeverSleepHost}>
+                  Keep Awake
+                </button>
+              </div>
+              {neverSleepList.length > 0 ? (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {neverSleepList.map((host) => (
+                    <button
+                      key={host}
+                      className="pill-btn"
+                      title="Remove Never Sleep exemption"
+                      onClick={() =>
+                        onUpdateSettings({
+                          neverSleepHosts: neverSleepList.filter((h) => h !== host),
+                        })
+                      }
+                    >
+                      {host} ×
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  No custom Never-Sleep domains in this workspace.
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {settingsTab === "system" && (
+          <>
+            <div className="card">
+              <strong>Default Browser &amp; Local File Handling</strong>
+              <div className="row-between">
+                <div>
+                  <span>Default Browser Status</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Open external links from Discord, Slack, emails, and local .html / .pdf files in your active workspace.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span
                     className="pill-btn"
                     style={{
-                      borderColor: active ? a.hex : undefined,
-                      background: active ? `${a.hex}24` : undefined,
+                      cursor: "default",
+                      color: isDefaultBrowser ? "var(--ok)" : "var(--text-secondary)",
+                      borderColor: isDefaultBrowser ? "rgba(52,211,153,0.4)" : undefined,
                     }}
-                    onClick={() => onUpdateSettings({ accentPreset: a.id })}
                   >
-                    <span className="accent-swatch" style={{ background: a.hex }} />
-                    {a.label}
+                    {isDefaultBrowser ? "Default Browser Active" : "Not Set as Default"}
+                  </span>
+                  <button
+                    className="pill-btn primary"
+                    onClick={async () => {
+                      if (!api) return;
+                      const next = (await api.invoke("os:set-default-browser", {})) as {
+                        isHttpDefault: boolean;
+                        isHttpsDefault: boolean;
+                        platform?: string;
+                      };
+                      setDefaultStatus(next);
+                    }}
+                  >
+                    Set as Default Browser
                   </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="row-between">
-            <span>Default Search Engine</span>
-            <select
-              className="field-select"
-              style={{ width: 180 }}
-              value={settings.searchEngine}
-              onChange={(e) =>
-                onUpdateSettings({
-                  searchEngine: e.target.value as BrowserSettings["searchEngine"],
-                })
-              }
-            >
-              <option value="google">Google</option>
-              <option value="duckduckgo">DuckDuckGo</option>
-              <option value="bing">Bing</option>
-            </select>
-          </div>
-          <div className="row-between">
-            <span>Show Bookmarks Bar</span>
-            <input
-              type="checkbox"
-              checked={settings.showBookmarksBar}
-              onChange={(e) => onUpdateSettings({ showBookmarksBar: e.target.checked })}
-            />
-          </div>
-          <div className="row-between">
-            <div>
-              <span>Device Interface Mode</span>
-              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                Switch between Desktop, Android, and iOS web layouts. Websites serve real mobile layouts and features instead of just stretching.
+                  {defaultStatus?.platform === "win32" && (
+                    <button
+                      className="pill-btn"
+                      onClick={() => api && void api.invoke("os:open-default-apps", {})}
+                    >
+                      Windows Default Apps
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="row-between">
+                <div>
+                  <span>Open Local Document</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Launch local .pdf, .html, .svg, .md, or text files inside Browzzer.
+                  </div>
+                </div>
+                <button
+                  className="pill-btn"
+                  onClick={() => api && void api.invoke("os:open-local-file", {})}
+                >
+                  Open .pdf / .html File...
+                </button>
               </div>
             </div>
-            <select
-              className="field-select"
-              style={{ width: 180 }}
-              value={settings.mobileEmulation || "none"}
-              onChange={(e) =>
-                onUpdateSettings({
-                  mobileEmulation: e.target.value as "none" | "android" | "ios",
-                })
-              }
-            >
-              <option value="none">Desktop Mode (Default)</option>
-              <option value="android">Android Mode (Pixel Chrome)</option>
-              <option value="ios">iOS Mode (iPhone Safari)</option>
-            </select>
-          </div>
-          <div className="row-between">
-            <div>
-              <span>Smart Tab Hibernation</span>
-              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                Unloads inactive background tabs to reclaim memory while preserving tabs, titles, and state.
-              </div>
-            </div>
-            <select
-              className="field-select"
-              style={{ width: 180 }}
-              value={settings.hibernationTimeoutMinutes ?? 20}
-              onChange={(e) =>
-                onUpdateSettings({
-                  hibernationTimeoutMinutes: Number(e.target.value),
-                })
-              }
-            >
-              <option value={0}>Off (Never sleep)</option>
-              <option value={5}>After 5 minutes</option>
-              <option value={15}>After 15 minutes</option>
-              <option value={20}>After 20 minutes (Default)</option>
-              <option value={30}>After 30 minutes</option>
-              <option value={60}>After 1 hour</option>
-            </select>
-          </div>
-          <div className="row-between">
-            <span>Privacy Adblock Shield ({adblock.ruleCount} tracker rules)</span>
-            <input
-              type="checkbox"
-              checked={settings.adblockEnabled}
-              onChange={(e) => onUpdateSettings({ adblockEnabled: e.target.checked })}
-            />
-          </div>
-          <div className="row-between">
-            <div>
-              <span>Ask where to save each file before downloading</span>
-              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                Prompts a save dialog before starting downloads instead of saving automatically to Downloads.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={Boolean(settings.askDownloadLocation)}
-              onChange={(e) => onUpdateSettings({ askDownloadLocation: e.target.checked })}
-            />
-          </div>
-          <div className="row-between">
-            <div>
-              <span>Standalone Web Apps ({installedApps.length} installed)</span>
-              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                Run web apps in dedicated chromeless windows with workspace session isolation.
-              </div>
-            </div>
-            <button className="pill-btn" onClick={() => onNavigate("browzzer://apps")}>
-              Manage Apps
-            </button>
-          </div>
-        </div>
 
-        <div className="card">
-          <strong>AI Engine &amp; Agent Controls</strong>
-          <div className="row-between">
-            <span>Provider</span>
-            <select
-              className="field-select"
-              style={{ width: 220 }}
-              value={settings.ai.provider}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ai: {
-                    ...settings.ai,
-                    provider: e.target.value as BrowserSettings["ai"]["provider"],
-                  },
-                })
-              }
-            >
-              <option value="anthropic">Anthropic Messages API</option>
-              <option value="openai">OpenAI Chat Completions</option>
-              <option value="gemini">Google Gemini API</option>
-              <option value="ollama">Ollama Local (OpenAI-Compatible)</option>
-              <option value="claude-acp">Local Claude CLI Subprocess</option>
-            </select>
-          </div>
-          <div className="row-between">
-            <span>Model</span>
-            <input
-              className="field-input"
-              style={{ width: 260 }}
-              value={settings.ai.model}
-              onChange={(e) =>
-                onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })
-              }
-            />
-          </div>
-          <div className="row-between">
-            <span>API Key (stored locally)</span>
-            <input
-              type="password"
-              className="field-input"
-              style={{ width: 260 }}
-              placeholder={settings.ai.provider === "ollama" ? "Optional for local Ollama" : "Paste provider API key"}
-              value={settings.ai.apiKey}
-              onChange={(e) =>
-                onUpdateSettings({ ai: { ...settings.ai, apiKey: e.target.value } })
-              }
-            />
-          </div>
-          <div className="row-between">
-            <span>Attach Active-Tab Screenshot to AI Turns</span>
-            <input
-              type="checkbox"
-              checked={settings.ai.includeActiveTabScreenshot}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ai: { ...settings.ai, includeActiveTabScreenshot: e.target.checked },
-                })
-              }
-            />
-          </div>
-          <div className="row-between">
-            <span>Adaptive Per-Domain Navigation Rate Limiter</span>
-            <input
-              type="checkbox"
-              checked={settings.ai.rateLimiterEnabled}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ai: { ...settings.ai, rateLimiterEnabled: e.target.checked },
-                })
-              }
-            />
-          </div>
-        </div>
+            <div className="card">
+              <strong>Privacy, Downloads &amp; Web Apps</strong>
+              <div className="row-between">
+                <span>Privacy Adblock Shield ({adblock.ruleCount} tracker rules)</span>
+                <input
+                  type="checkbox"
+                  checked={settings.adblockEnabled}
+                  onChange={(e) => onUpdateSettings({ adblockEnabled: e.target.checked })}
+                />
+              </div>
+              <div className="row-between">
+                <div>
+                  <span>Ask where to save each file before downloading</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Prompts a save dialog instead of saving automatically to Downloads.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.askDownloadLocation)}
+                  onChange={(e) => onUpdateSettings({ askDownloadLocation: e.target.checked })}
+                />
+              </div>
+              <div className="row-between">
+                <div>
+                  <span>Standalone Web Apps ({installedApps.length} installed)</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Run web apps in dedicated chromeless windows with workspace session isolation.
+                  </div>
+                </div>
+                <button className="pill-btn" onClick={() => onNavigate("browzzer://apps")}>
+                  Manage Apps
+                </button>
+              </div>
+            </div>
 
-        <div className="card">
-          <strong>Import Bookmarks &amp; Passwords</strong>
-          <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            Migrate your bookmarks and saved logins into the active workspace in one click.
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {detectedBrowsers.map((src) => (
-              <button
-                key={src.id}
-                className="pill-btn primary"
-                onClick={async () => {
-                  if (!api) return;
-                  const res = (await api.invoke("import:from-browser", {
-                    sourceId: src.id,
-                  })) as ImportResult;
-                  if (res?.error) {
-                    setImportStatus(`Import failed: ${res.error}`);
-                  } else {
-                    setImportStatus(
-                      `Imported ${res?.bookmarksAdded ?? 0} new bookmarks from ${res?.sourceName ?? src.name}.`,
-                    );
-                  }
-                }}
+            <div className="card">
+              <strong>Import Bookmarks &amp; Passwords</strong>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Migrate your bookmarks and saved logins into the active workspace in one click.
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {detectedBrowsers.map((src) => (
+                  <button
+                    key={src.id}
+                    className="pill-btn primary"
+                    onClick={async () => {
+                      if (!api) return;
+                      const res = (await api.invoke("import:from-browser", {
+                        sourceId: src.id,
+                      })) as ImportResult;
+                      if (res?.error) {
+                        setImportStatus(`Import failed: ${res.error}`);
+                      } else {
+                        setImportStatus(
+                          `Imported ${res?.bookmarksAdded ?? 0} new bookmarks from ${res?.sourceName ?? src.name}.`,
+                        );
+                      }
+                    }}
+                  >
+                    Import from {src.name} ({src.bookmarkCount})
+                  </button>
+                ))}
+                <button
+                  className="pill-btn"
+                  onClick={async () => {
+                    if (!api) return;
+                    const res = (await api.invoke("import:bookmarks-html", {})) as ImportResult;
+                    if (res?.cancelled) return;
+                    if (res?.error) setImportStatus(`Import failed: ${res.error}`);
+                    else {
+                      setImportStatus(
+                        `Imported ${res?.bookmarksAdded ?? 0} bookmarks from ${res?.sourceName ?? "HTML"}.`,
+                      );
+                    }
+                  }}
+                >
+                  Import Bookmarks HTML...
+                </button>
+                <button
+                  className="pill-btn"
+                  onClick={async () => {
+                    if (!api) return;
+                    const res = (await api.invoke("import:passwords-csv", {})) as ImportResult;
+                    if (res?.cancelled) return;
+                    if (res?.error) setImportStatus(`Import failed: ${res.error}`);
+                    else {
+                      setImportStatus(
+                        `Imported ${res?.passwordsAdded ?? 0} passwords from ${res?.sourceName ?? "CSV"}.`,
+                      );
+                    }
+                  }}
+                >
+                  Import Passwords CSV...
+                </button>
+              </div>
+              {importStatus && (
+                <div style={{ fontSize: 12, color: "var(--ok)" }}>{importStatus}</div>
+              )}
+            </div>
+          </>
+        )}
+
+        {settingsTab === "ai" && (
+          <div className="card">
+            <strong>AI Engine &amp; Agent Controls</strong>
+            <div className="row-between">
+              <span>Provider</span>
+              <select
+                className="field-select"
+                style={{ width: 240 }}
+                value={settings.ai.provider}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ai: {
+                      ...settings.ai,
+                      provider: e.target.value as BrowserSettings["ai"]["provider"],
+                    },
+                  })
+                }
               >
-                Import from {src.name} ({src.bookmarkCount})
-              </button>
-            ))}
-            <button
-              className="pill-btn"
-              onClick={async () => {
-                if (!api) return;
-                const res = (await api.invoke("import:bookmarks-html", {})) as ImportResult;
-                if (res?.cancelled) return;
-                if (res?.error) setImportStatus(`Import failed: ${res.error}`);
-                else {
-                  setImportStatus(
-                    `Imported ${res?.bookmarksAdded ?? 0} bookmarks from ${res?.sourceName ?? "HTML"}.`,
-                  );
+                <option value="anthropic">Anthropic Messages API</option>
+                <option value="openai">OpenAI Chat Completions</option>
+                <option value="gemini">Google Gemini API</option>
+                <option value="ollama">Ollama Local (OpenAI-Compatible)</option>
+                <option value="claude-acp">Local Claude CLI Subprocess</option>
+              </select>
+            </div>
+            <div className="row-between">
+              <span>Model</span>
+              <input
+                className="field-input"
+                style={{ width: 260 }}
+                value={settings.ai.model}
+                onChange={(e) =>
+                  onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })
                 }
-              }}
-            >
-              Import Bookmarks HTML...
-            </button>
-            <button
-              className="pill-btn"
-              onClick={async () => {
-                if (!api) return;
-                const res = (await api.invoke("import:passwords-csv", {})) as ImportResult;
-                if (res?.cancelled) return;
-                if (res?.error) setImportStatus(`Import failed: ${res.error}`);
-                else {
-                  setImportStatus(
-                    `Imported ${res?.passwordsAdded ?? 0} passwords from ${res?.sourceName ?? "CSV"}.`,
-                  );
+              />
+            </div>
+            <div className="row-between">
+              <span>API Key (stored locally)</span>
+              <input
+                type="password"
+                className="field-input"
+                style={{ width: 260 }}
+                placeholder={
+                  settings.ai.provider === "ollama"
+                    ? "Optional for local Ollama"
+                    : "Paste provider API key"
                 }
-              }}
-            >
-              Import Passwords CSV...
-            </button>
+                value={settings.ai.apiKey}
+                onChange={(e) =>
+                  onUpdateSettings({ ai: { ...settings.ai, apiKey: e.target.value } })
+                }
+              />
+            </div>
+            <div className="row-between">
+              <span>Attach Active-Tab Screenshot to AI Turns</span>
+              <input
+                type="checkbox"
+                checked={settings.ai.includeActiveTabScreenshot}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ai: { ...settings.ai, includeActiveTabScreenshot: e.target.checked },
+                  })
+                }
+              />
+            </div>
+            <div className="row-between">
+              <span>Adaptive Per-Domain Navigation Rate Limiter</span>
+              <input
+                type="checkbox"
+                checked={settings.ai.rateLimiterEnabled}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ai: { ...settings.ai, rateLimiterEnabled: e.target.checked },
+                  })
+                }
+              />
+            </div>
           </div>
-          {importStatus && (
-            <div style={{ fontSize: 12, color: "var(--ok)" }}>{importStatus}</div>
-          )}
-        </div>
+        )}
       </div>
     );
   }
@@ -1367,7 +1601,17 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   }
 
   if (route === "passwords") {
+    const weakCount = vaultEntries.filter((e) => e.health === "weak").length;
+    const reusedCount = vaultEntries.filter((e) => e.health === "reused").length;
+    const oldCount = vaultEntries.filter((e) => e.health === "old").length;
+    const totpCount = vaultEntries.filter((e) => e.hasTotp).length;
+    const remainingWindowSec = 30 - (totpEpochSec % 30);
+
     const filteredVault = vaultEntries.filter((e) => {
+      if (vaultHealthFilter === "weak" && e.health !== "weak") return false;
+      if (vaultHealthFilter === "reused" && e.health !== "reused") return false;
+      if (vaultHealthFilter === "old" && e.health !== "old") return false;
+      if (vaultHealthFilter === "2fa" && !e.hasTotp) return false;
       const q = vaultQuery.trim().toLowerCase();
       if (!q) return true;
       return e.origin.toLowerCase().includes(q) || e.username.toLowerCase().includes(q);
@@ -1376,14 +1620,14 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
       <div className="internal-page">
         <div className="row-between">
           <div>
-            <h2>Workspace Password Vault</h2>
+            <h2>Workspace Password &amp; 2FA Vault</h2>
             <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {vaultEncryptionAvailable
                 ? "Encrypted locally using your OS keychain (safeStorage). Scoped per workspace."
                 : "Stored locally per workspace."}
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <button
               className="pill-btn"
               onClick={async () => {
@@ -1399,9 +1643,100 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             >
               Generate Strong Password
             </button>
+            <button
+              className={`pill-btn ${backupMode === "export" ? "primary" : ""}`}
+              onClick={() => {
+                setBackupMode((cur) => (cur === "export" ? null : "export"));
+                setVaultStatusMsg("");
+              }}
+            >
+              Export Backup
+            </button>
+            <button
+              className={`pill-btn ${backupMode === "import" ? "primary" : ""}`}
+              onClick={() => {
+                setBackupMode((cur) => (cur === "import" ? null : "import"));
+                setVaultStatusMsg("");
+              }}
+            >
+              Restore Backup
+            </button>
             <span className="pill-btn">{vaultEntries.length} saved</span>
           </div>
         </div>
+
+        {backupMode && (
+          <div className="card" style={{ gap: 8 }}>
+            <div className="row-between">
+              <strong style={{ fontSize: 13 }}>
+                {backupMode === "export"
+                  ? "Export AES-256 Encrypted Vault Backup"
+                  : "Restore Encrypted Vault Backup"}
+              </strong>
+              <button className="pill-btn" onClick={() => setBackupMode(null)}>
+                Cancel
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="password"
+                className="field-input"
+                value={backupPassphrase}
+                onChange={(e) => setBackupPassphrase(e.target.value)}
+                placeholder="Enter backup passphrase (min 4 characters)..."
+              />
+              <button
+                className="pill-btn primary"
+                disabled={backupPassphrase.length < 4}
+                onClick={async () => {
+                  if (!api) return;
+                  if (backupMode === "export") {
+                    const res = (await api.invoke("vault:export-encrypted", {
+                      passphrase: backupPassphrase,
+                    })) as { ok?: boolean; cancelled?: boolean; error?: string };
+                    if (res?.cancelled) return;
+                    if (res?.ok) {
+                      setVaultStatusMsg("Encrypted vault backup saved.");
+                      setBackupPassphrase("");
+                      setBackupMode(null);
+                    } else if (res?.error) {
+                      setVaultStatusMsg(`Export failed: ${res.error}`);
+                    }
+                  } else {
+                    const res = (await api.invoke("vault:import-encrypted", {
+                      passphrase: backupPassphrase,
+                    })) as {
+                      ok?: boolean;
+                      cancelled?: boolean;
+                      added?: number;
+                      updated?: number;
+                      error?: string;
+                    };
+                    if (res?.cancelled) return;
+                    if (res?.ok) {
+                      setVaultStatusMsg(
+                        `Restored vault: ${res.added ?? 0} added, ${res.updated ?? 0} updated.`,
+                      );
+                      setBackupPassphrase("");
+                      setBackupMode(null);
+                    } else if (res?.error) {
+                      setVaultStatusMsg(`Restore failed: ${res.error}`);
+                    }
+                  }
+                }}
+              >
+                {backupMode === "export" ? "Save Backup..." : "Choose Backup File..."}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {vaultStatusMsg && (
+          <div className="card" style={{ padding: "8px 12px", fontSize: 12, color: "var(--accent)" }}>
+            {vaultStatusMsg}
+          </div>
+        )}
+
         {generatedPassword && (
           <div className="card" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: "10px 14px" }}>
             <span style={{ fontSize: 12 }}>
@@ -1412,6 +1747,44 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             </button>
           </div>
         )}
+
+        {vaultEntries.length > 0 && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              className={`pill-btn ${vaultHealthFilter === "all" ? "primary" : ""}`}
+              onClick={() => setVaultHealthFilter("all")}
+            >
+              All ({vaultEntries.length})
+            </button>
+            <button
+              className={`pill-btn ${vaultHealthFilter === "2fa" ? "primary" : ""}`}
+              onClick={() => setVaultHealthFilter("2fa")}
+            >
+              2FA Enabled ({totpCount})
+            </button>
+            <button
+              className={`pill-btn ${vaultHealthFilter === "weak" ? "primary" : ""}`}
+              style={weakCount > 0 ? { color: "var(--danger)" } : undefined}
+              onClick={() => setVaultHealthFilter("weak")}
+            >
+              Weak ({weakCount})
+            </button>
+            <button
+              className={`pill-btn ${vaultHealthFilter === "reused" ? "primary" : ""}`}
+              style={reusedCount > 0 ? { color: "var(--warn)" } : undefined}
+              onClick={() => setVaultHealthFilter("reused")}
+            >
+              Reused ({reusedCount})
+            </button>
+            <button
+              className={`pill-btn ${vaultHealthFilter === "old" ? "primary" : ""}`}
+              onClick={() => setVaultHealthFilter("old")}
+            >
+              Aged ({oldCount})
+            </button>
+          </div>
+        )}
+
         {vaultEntries.length > 0 && (
           <input
             className="text-input"
@@ -1429,50 +1802,159 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {filteredVault.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="row-between"
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 10,
-                    background: "rgba(255,255,255,0.03)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <strong style={{ fontSize: 13 }}>{entry.origin}</strong>
-                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      {entry.username} • Updated {new Date(entry.updatedAt).toLocaleDateString()}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {onCopyVaultPassword && (
-                      <button
-                        className="pill-btn"
-                        onClick={() => {
-                          onCopyVaultPassword(entry.id);
-                          setCopiedVaultId(entry.id);
-                          setTimeout(() => {
-                            setCopiedVaultId((cur) => (cur === entry.id ? null : cur));
-                          }, 2000);
-                        }}
-                      >
-                        {copiedVaultId === entry.id ? "Copied! (30s auto-clear)" : "Copy Password"}
-                      </button>
+              {filteredVault.map((entry) => {
+                const healthColor =
+                  entry.health === "weak"
+                    ? "var(--danger)"
+                    : entry.health === "reused" || entry.health === "old"
+                      ? "var(--warn)"
+                      : "var(--ok)";
+                const healthLabel =
+                  entry.health === "weak"
+                    ? "Weak"
+                    : entry.health === "reused"
+                      ? "Reused"
+                      : entry.health === "old"
+                        ? "Old"
+                        : "Strong";
+                return (
+                  <div
+                    key={entry.id}
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "rgba(255,255,255,0.03)",
+                      border: "1px solid var(--border-subtle)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div className="row-between">
+                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: 13 }}>{entry.origin}</strong>
+                          {entry.health && (
+                            <span
+                              className="pill-btn"
+                              title={entry.healthReasons?.join(", ") || "Strong password"}
+                              style={{
+                                fontSize: 10.5,
+                                padding: "1px 7px",
+                                color: healthColor,
+                                borderColor: healthColor,
+                                cursor: "default",
+                              }}
+                            >
+                              {healthLabel}
+                            </span>
+                          )}
+                          {entry.hasTotp && entry.totpCode && (
+                            <span
+                              className="pill-btn"
+                              style={{
+                                fontFamily: "ui-monospace, Consolas, monospace",
+                                fontSize: 11.5,
+                                padding: "2px 8px",
+                                borderColor: "var(--accent)",
+                                color: "var(--accent)",
+                                cursor: "default",
+                              }}
+                            >
+                              2FA: {entry.totpCode} ({remainingWindowSec}s)
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                          {entry.username} • Updated {new Date(entry.updatedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {entry.hasTotp && api && (
+                          <button
+                            className="pill-btn primary"
+                            onClick={async () => {
+                              await api.invoke("vault:copy-totp", { entryId: entry.id });
+                              setCopiedTotpId(entry.id);
+                              setTimeout(() => {
+                                setCopiedTotpId((cur) => (cur === entry.id ? null : cur));
+                              }, 2000);
+                            }}
+                          >
+                            {copiedTotpId === entry.id ? "2FA Copied" : "Copy 2FA"}
+                          </button>
+                        )}
+                        <button
+                          className="pill-btn"
+                          onClick={() => {
+                            if (editingTotpId === entry.id) {
+                              setEditingTotpId(null);
+                              setTotpDraft("");
+                            } else {
+                              setEditingTotpId(entry.id);
+                              setTotpDraft("");
+                            }
+                          }}
+                        >
+                          {entry.hasTotp ? "Edit 2FA" : "Add 2FA"}
+                        </button>
+                        {onCopyVaultPassword && (
+                          <button
+                            className="pill-btn"
+                            onClick={() => {
+                              onCopyVaultPassword(entry.id);
+                              setCopiedVaultId(entry.id);
+                              setTimeout(() => {
+                                setCopiedVaultId((cur) => (cur === entry.id ? null : cur));
+                              }, 2000);
+                            }}
+                          >
+                            {copiedVaultId === entry.id ? "Copied! (30s)" : "Copy Password"}
+                          </button>
+                        )}
+                        {onDeleteVaultEntry && (
+                          <button
+                            className="pill-btn"
+                            style={{ color: "var(--danger)" }}
+                            onClick={() => onDeleteVaultEntry(entry.id)}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {editingTotpId === entry.id && (
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <input
+                          className="field-input"
+                          value={totpDraft}
+                          onChange={(e) => setTotpDraft(e.target.value)}
+                          placeholder="Paste otpauth://totp/... URI or Base32 secret (leave empty to remove)"
+                        />
+                        <button
+                          className="pill-btn primary"
+                          onClick={async () => {
+                            if (!api) return;
+                            const res = (await api.invoke("vault:set-totp", {
+                              entryId: entry.id,
+                              totpSecretOrUri: totpDraft,
+                            })) as { ok?: boolean };
+                            if (res?.ok) {
+                              setEditingTotpId(null);
+                              setTotpDraft("");
+                              setVaultStatusMsg("Updated 2FA authenticator secret.");
+                            } else {
+                              setVaultStatusMsg("Invalid TOTP secret or otpauth:// URI.");
+                            }
+                          }}
+                        >
+                          Save 2FA
+                        </button>
+                      </div>
                     )}
-                    {onDeleteVaultEntry && (
-                      <button
-                        className="pill-btn"
-                        style={{ color: "var(--danger)" }}
-                        onClick={() => onDeleteVaultEntry(entry.id)}
-                      >
-                        Delete
-                      </button>
-                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
