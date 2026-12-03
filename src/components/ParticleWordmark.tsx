@@ -103,6 +103,8 @@ const VERTEX_SHADER = `
 `;
 
 const FRAGMENT_SHADER = `
+  uniform vec3 uAccentColor;
+  uniform float uIsLight;
   varying vec3 vColor;
   varying float vEnergy;
 
@@ -111,14 +113,22 @@ const FRAGMENT_SHADER = `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    // High-contrast phosphor dot core with luminous cyber-green neon bloom.
     float core = smoothstep(0.5, 0.05, d);
     float hotCenter = smoothstep(0.3, 0.0, d);
-    vec3 neonBase = max(vColor, vColor * 1.16);
-    vec3 glowColor = mix(neonBase, vec3(0.84, 1.0, 0.9), hotCenter * (0.46 + vEnergy * 0.48));
-    float alpha = (core * 0.84 + hotCenter * 0.58) * (0.92 + vEnergy * 0.28);
+    float luma = dot(vColor, vec3(0.299, 0.587, 0.114));
 
-    gl_FragColor = vec4(glowColor * alpha, alpha);
+    if (uIsLight > 0.5) {
+      vec3 deepTint = mix(uAccentColor * 0.48, uAccentColor * 0.92, clamp(luma * 1.15, 0.0, 1.0));
+      vec3 glowColor = mix(deepTint, uAccentColor * 1.25 + vec3(0.15), hotCenter * (0.35 + vEnergy * 0.45));
+      float alpha = clamp((core * 0.88 + hotCenter * 0.42) * (0.88 + vEnergy * 0.18), 0.0, 1.0);
+      gl_FragColor = vec4(glowColor, alpha);
+    } else {
+      vec3 darkTint = uAccentColor * (0.72 + 0.65 * clamp(luma, 0.0, 1.0));
+      vec3 hotTint = mix(uAccentColor, vec3(0.95, 0.98, 1.0), 0.68);
+      vec3 glowColor = mix(darkTint, hotTint, hotCenter * (0.48 + vEnergy * 0.45));
+      float alpha = (core * 0.84 + hotCenter * 0.58) * (0.92 + vEnergy * 0.28);
+      gl_FragColor = vec4(glowColor * alpha, alpha);
+    }
   }
 `;
 
@@ -126,13 +136,43 @@ const FIELD_FOV_DEG = 38;
 const BLEED_X = 140;
 const BLEED_Y = 100;
 
-export const ParticleWordmark: React.FC<{ src: string; alt?: string }> = ({
+export const ParticleWordmark: React.FC<{
+  src: string;
+  alt?: string;
+  accentHex?: string;
+  theme?: "dark" | "light";
+}> = ({
   src,
-  alt = "Browzzer"
+  alt = "Browzzer",
+  accentHex = "#10b981",
+  theme = "dark"
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const materialRef = useRef<THREE.ShaderMaterial | null>(null);
+  const accentRef = useRef(accentHex);
+  const themeRef = useRef(theme);
   const [webglReady, setWebglReady] = useState(false);
+
+  accentRef.current = accentHex;
+  themeRef.current = theme;
+
+  useEffect(() => {
+    const mat = materialRef.current;
+    if (!mat) return;
+    try {
+      (mat.uniforms.uAccentColor.value as THREE.Color).set(accentHex);
+    } catch {
+      // Keep existing uniform on malformed color
+    }
+    const isLight = theme === "light";
+    mat.uniforms.uIsLight.value = isLight ? 1 : 0;
+    const targetBlending = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (mat.blending !== targetBlending) {
+      mat.blending = targetBlending;
+      mat.needsUpdate = true;
+    }
+  }, [accentHex, theme]);
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -355,17 +395,28 @@ export const ParticleWordmark: React.FC<{ src: string; alt?: string }> = ({
       geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
       geometry.setAttribute("aEnergy", energyAttr);
 
+      const initialAccent = new THREE.Color("#10b981");
+      try {
+        initialAccent.set(accentRef.current);
+      } catch {
+        // Fallback to emerald
+      }
+      const isLightInit = themeRef.current === "light";
+
       material = new THREE.ShaderMaterial({
         uniforms: {
           uPixelRatio: { value: dpr },
-          uCamDist: { value: camDist }
+          uCamDist: { value: camDist },
+          uAccentColor: { value: initialAccent },
+          uIsLight: { value: isLightInit ? 1 : 0 }
         },
         vertexShader: VERTEX_SHADER,
         fragmentShader: FRAGMENT_SHADER,
         transparent: true,
         depthWrite: false,
-        blending: THREE.AdditiveBlending
+        blending: isLightInit ? THREE.NormalBlending : THREE.AdditiveBlending
       });
+      materialRef.current = material;
 
       const points = new THREE.Points(geometry, material);
       cloudGroup.add(points);
@@ -495,6 +546,7 @@ export const ParticleWordmark: React.FC<{ src: string; alt?: string }> = ({
       window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("blur", onPointerLeave);
       resizeObserver?.disconnect();
+      materialRef.current = null;
       geometry?.dispose();
       material?.dispose();
       renderer?.dispose();

@@ -1664,7 +1664,12 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         )}
 
         <main className="uxp-main">
-          <ParticleWordmark src={browzzerWordmark} alt="Browzzer" />
+          <ParticleWordmark
+            src={browzzerWordmark}
+            alt="Browzzer"
+            accentHex={ACCENTS.find((a) => a.id === settings.accentPreset)?.hex ?? "#10b981"}
+            theme={settings.theme}
+          />
 
           <div
             className="uxp-search-wrap"

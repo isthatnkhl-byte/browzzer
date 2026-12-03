@@ -90,13 +90,16 @@ import {
 import { InternalPages } from "./components/InternalPages";
 import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
 
-const ACCENT_MAP: Record<BrowserSettings["accentPreset"], string> = {
-  violet: "#8b5cf6",
-  cobalt: "#3b82f6",
-  emerald: "#10b981",
-  indigo: "#6366f1",
-  amber: "#f59e0b",
-  rose: "#ec4899",
+const ACCENT_TOKENS: Record<
+  BrowserSettings["accentPreset"],
+  { hex: string; rgb: string; secondary: string; secondaryRgb: string }
+> = {
+  violet: { hex: "#8b5cf6", rgb: "139, 92, 246", secondary: "#c084fc", secondaryRgb: "192, 132, 252" },
+  cobalt: { hex: "#3b82f6", rgb: "59, 130, 246", secondary: "#38bdf8", secondaryRgb: "56, 189, 248" },
+  emerald: { hex: "#10b981", rgb: "16, 185, 129", secondary: "#00e5ff", secondaryRgb: "0, 229, 255" },
+  indigo: { hex: "#6366f1", rgb: "99, 102, 241", secondary: "#818cf8", secondaryRgb: "129, 140, 248" },
+  amber: { hex: "#f59e0b", rgb: "245, 158, 11", secondary: "#fde047", secondaryRgb: "253, 224, 71" },
+  rose: { hex: "#ec4899", rgb: "236, 72, 153", secondary: "#fb7185", secondaryRgb: "251, 113, 133" },
 };
 
 function formatSpeed(bytesPerSec?: number): string {
@@ -398,9 +401,15 @@ export const App: React.FC = () => {
 
   // Theme & Accent synchronization
   useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme;
-    const hex = ACCENT_MAP[settings.accentPreset] || "#8b5cf6";
-    document.documentElement.style.setProperty("--accent", hex);
+    const root = document.documentElement;
+    root.dataset.theme = settings.theme;
+    root.dataset.accent = settings.accentPreset;
+    const tok = ACCENT_TOKENS[settings.accentPreset] || ACCENT_TOKENS.violet;
+    root.style.setProperty("--accent", tok.hex);
+    root.style.setProperty("--accent-rgb", tok.rgb);
+    root.style.setProperty("--accent-soft", `rgba(${tok.rgb}, 0.18)`);
+    root.style.setProperty("--accent-secondary", tok.secondary);
+    root.style.setProperty("--accent-secondary-rgb", tok.secondaryRgb);
   }, [settings.theme, settings.accentPreset]);
 
   // Sync workspace network draft fields when settings update
