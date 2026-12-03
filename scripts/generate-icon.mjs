@@ -36,7 +36,7 @@ function encodePng(width, height, rgba) {
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0; // filter none
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
   const compressed = zlib.deflateSync(raw, { level: 9 });
@@ -61,17 +61,29 @@ function blendPixel(rgba, width, height, x, y, r, g, b, a) {
   rgba[idx + 3] = Math.round(outA * 255);
 }
 
+// Crisp ASCII block matrix: uppercase black "B" with smaller lowercase "z" beside its baseline.
+const BZ_ASCII_ROWS = [
+  "#####.......",
+  "##..##......",
+  "##..##......",
+  "#####.......",
+  "##..##.#####",
+  "##..##....##",
+  "##..##...##.",
+  "#####..#####",
+];
+
 /**
- * Renders the Browzzer squircle + compass-diamond emblem cleanly at arbitrary icon sizes.
+ * Renders a plain warm-cream rounded square with an ASCII-written black B and small z beside it.
  */
 function renderBrowzzerIconPng(size) {
   const rgba = Buffer.alloc(size * size * 4);
   const half = size / 2;
-  const pad = size * 0.08;
-  const radius = size * 0.26;
+  const pad = size * 0.06;
+  const radius = size * 0.22;
   const innerLimit = half - pad - radius;
 
-  // Rounded violet -> indigo gradient squircle (#8b5cf6 -> #6366f1)
+  // Plain cream background (#F5EFE2)
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const dx = Math.max(0, Math.abs(x + 0.5 - half) - innerLimit);
@@ -79,45 +91,37 @@ function renderBrowzzerIconPng(size) {
       const dist = Math.hypot(dx, dy) - radius;
       if (dist <= 0.75) {
         const cov = Math.min(1, Math.max(0, 0.75 - dist));
-        const t = Math.min(1, Math.max(0, (x + y) / (size * 2)));
-        const r = Math.round(139 + (99 - 139) * t);
-        const g = Math.round(92 + (102 - 92) * t);
-        const b = Math.round(246 + (241 - 246) * t);
-        blendPixel(rgba, size, size, x, y, r, g, b, cov);
+        blendPixel(rgba, size, size, x, y, 245, 239, 226, cov);
       }
     }
   }
 
-  const ringR = size * 0.24;
-  const strokeW = Math.max(1.3, size * 0.055);
-  const rxDiamond = size * 0.105;
-  const ryDiamond = size * 0.21;
-  const coreR = size * 0.048;
+  const cols = BZ_ASCII_ROWS[0].length; // 12
+  const rows = BZ_ASCII_ROWS.length; // 8
+  const glyphW = size * 0.64;
+  const glyphH = size * 0.52;
+  const cellW = glyphW / cols;
+  const cellH = glyphH / rows;
+  const startX = (size - glyphW) * 0.5;
+  const startY = (size - glyphH) * 0.5;
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const ux = x + 0.5 - half;
-      const uy = y + 0.5 - half;
-
-      // Crisp outer compass ring
-      const dCircle = Math.abs(Math.hypot(ux, uy) - ringR);
-      const ringCov = Math.min(1, Math.max(0, strokeW * 0.5 + 0.6 - dCircle));
-      if (ringCov > 0) {
-        blendPixel(rgba, size, size, x, y, 255, 255, 255, ringCov * 0.92);
-      }
-
-      // Precision compass diamond needle (|ux|/rx + |uy|/ry <= 1)
-      const dNorm = (Math.abs(ux) / rxDiamond + Math.abs(uy) / ryDiamond - 1) * ((rxDiamond + ryDiamond) * 0.35);
-      if (dNorm <= 0.75) {
-        const dCov = Math.min(1, Math.max(0, 0.75 - dNorm));
-        blendPixel(rgba, size, size, x, y, 255, 255, 255, dCov * 0.96);
-      }
-
-      // Center accent aperture dot
-      const dCore = Math.hypot(ux, uy);
-      if (dCore <= coreR + 0.7) {
-        const cCov = Math.min(1, Math.max(0, coreR + 0.7 - dCore));
-        blendPixel(rgba, size, size, x, y, 124, 96, 244, cCov);
+  for (let r = 0; r < rows; r++) {
+    const rowStr = BZ_ASCII_ROWS[r];
+    for (let c = 0; c < cols; c++) {
+      if (rowStr[c] !== "#") continue;
+      const x0 = Math.floor(startX + c * cellW);
+      const x1 = Math.ceil(startX + (c + 1) * cellW);
+      const y0 = Math.floor(startY + r * cellH);
+      const y1 = Math.ceil(startY + (r + 1) * cellH);
+      for (let py = y0; py < y1; py++) {
+        for (let px = x0; px < x1; px++) {
+          const covX = Math.min(1, px + 1 - (startX + c * cellW), startX + (c + 1) * cellW - px);
+          const covY = Math.min(1, py + 1 - (startY + r * cellH), startY + (r + 1) * cellH - py);
+          const cov = Math.max(0, Math.min(1, covX * covY));
+          if (cov > 0) {
+            blendPixel(rgba, size, size, px, py, 17, 17, 17, cov);
+          }
+        }
       }
     }
   }

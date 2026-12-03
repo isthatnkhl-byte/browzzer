@@ -5,26 +5,48 @@ interface IconProps {
   className?: string;
 }
 
+const BZ_SVG_ROWS = [
+  "#####.......",
+  "##..##......",
+  "##..##......",
+  "#####.......",
+  "##..##.#####",
+  "##..##....##",
+  "##..##...##.",
+  "#####..#####",
+];
+
 /**
- * Precision geometric SVG emblem for Browzzer (clean squircle + compass aperture).
+ * Plain warm-cream emblem with an ASCII-written black B and small z beside it.
  */
-export const BrowzzerEmblem: React.FC<IconProps> = ({ size = 20 }) => {
-  const gradId = React.useId();
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <defs>
-        <linearGradient id={gradId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="var(--accent)" />
-          <stop offset="100%" stopColor="#6366f1" />
-        </linearGradient>
-      </defs>
-      <rect x="2" y="2" width="20" height="20" rx="6.2" fill={`url(#${gradId})`} />
-      <circle cx="12" cy="12" r="5.6" stroke="#ffffff" strokeWidth="1.5" strokeOpacity="0.92" />
-      <polygon points="12,7.6 14.3,12 12,16.4 9.7,12" fill="#ffffff" fillOpacity="0.95" />
-      <circle cx="12" cy="12" r="1.15" fill={`url(#${gradId})`} />
-    </svg>
-  );
-};
+export const BrowzzerEmblem: React.FC<IconProps> = ({ size = 20 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <rect
+      x="1.5"
+      y="1.5"
+      width="21"
+      height="21"
+      rx="5.2"
+      fill="#F5EFE2"
+      stroke="#DDD3BE"
+      strokeWidth="0.7"
+    />
+    {BZ_SVG_ROWS.map((row, r) =>
+      Array.from(row).map((ch, c) =>
+        ch === "#" ? (
+          <rect
+            key={`${r}-${c}`}
+            x={4.4 + c * 1.28}
+            y={5.9 + r * 1.54}
+            width="1.32"
+            height="1.58"
+            fill="#111111"
+          />
+        ) : null,
+      ),
+    )}
+  </svg>
+);
 
 export const WorkspaceBadge: React.FC<{ name: string; color: string; size?: number }> = ({
   name,

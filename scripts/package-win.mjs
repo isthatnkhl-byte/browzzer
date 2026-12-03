@@ -76,13 +76,11 @@ async function main() {
       /^\/tsconfig.*\.json$/,
     ],
   });
-  if (isCastLabs) {
+  if (isCastLabs && process.env.KEEP_CASTLABS_SIG === "1") {
     const outAppDir = appPaths[0];
     const castExe = path.join(rootDir, "node_modules", "electron", "dist", "electron.exe");
     const castSig = path.join(rootDir, "node_modules", "electron", "dist", "electron.exe.sig");
     if (outAppDir && fs.existsSync(castExe) && fs.existsSync(castSig)) {
-      // Preserve CastLabs VMP binary hash: resedit + rename in @electron/packager breaks electron.exe.sig
-      // unless re-signed via castlabs_evs; keeping unmodified CastLabs PE + matching Browzzer.exe.sig preserves VMP.
       fs.copyFileSync(castExe, path.join(outAppDir, "Browzzer.exe"));
       fs.copyFileSync(castSig, path.join(outAppDir, "Browzzer.exe.sig"));
       const staleSig = path.join(outAppDir, "electron.exe.sig");

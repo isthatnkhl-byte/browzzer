@@ -97,7 +97,7 @@ const VERTEX_SHADER = `
     vEnergy = aEnergy;
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     float perspective = uCamDist / max(90.0, -mvPosition.z);
-    gl_PointSize = clamp(aSize * uPixelRatio * perspective * (1.12 + aEnergy * 0.65), 1.6, 32.0);
+    gl_PointSize = clamp(aSize * uPixelRatio * perspective * (0.98 + aEnergy * 0.48), 1.4, 24.0);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -113,21 +113,27 @@ const FRAGMENT_SHADER = `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    float core = smoothstep(0.5, 0.05, d);
-    float hotCenter = smoothstep(0.3, 0.0, d);
-    float luma = dot(vColor, vec3(0.299, 0.587, 0.114));
+    float core = smoothstep(0.48, 0.12, d);
+    float hotCenter = smoothstep(0.26, 0.0, d);
+    float luma = clamp(dot(vColor, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+    float midRamp = smoothstep(0.12, 0.74, luma);
+    float whiteHot = pow(smoothstep(0.56, 0.96, luma), 1.3);
 
     if (uIsLight > 0.5) {
-      vec3 deepTint = mix(uAccentColor * 0.48, uAccentColor * 0.92, clamp(luma * 1.15, 0.0, 1.0));
-      vec3 glowColor = mix(deepTint, uAccentColor * 1.25 + vec3(0.15), hotCenter * (0.35 + vEnergy * 0.45));
-      float alpha = clamp((core * 0.88 + hotCenter * 0.42) * (0.88 + vEnergy * 0.18), 0.0, 1.0);
-      gl_FragColor = vec4(glowColor, alpha);
+      vec3 deepInk = mix(uAccentColor * 0.55, uAccentColor * 0.2, midRamp);
+      vec3 edgeAccent = uAccentColor * 1.15;
+      vec3 dotCol = mix(edgeAccent, deepInk, clamp(0.45 + 0.55 * midRamp, 0.0, 1.0));
+      vec3 glint = mix(dotCol, uAccentColor * 1.3 + vec3(0.18), hotCenter * (0.25 + vEnergy * 0.4));
+      float alpha = clamp((core * 0.9 + hotCenter * 0.35) * (0.88 + vEnergy * 0.14), 0.0, 1.0);
+      gl_FragColor = vec4(glint, alpha);
     } else {
-      vec3 darkTint = uAccentColor * (0.72 + 0.65 * clamp(luma, 0.0, 1.0));
-      vec3 hotTint = mix(uAccentColor, vec3(0.95, 0.98, 1.0), 0.68);
-      vec3 glowColor = mix(darkTint, hotTint, hotCenter * (0.48 + vEnergy * 0.45));
-      float alpha = (core * 0.84 + hotCenter * 0.58) * (0.92 + vEnergy * 0.28);
-      gl_FragColor = vec4(glowColor * alpha, alpha);
+      vec3 shadowTint = uAccentColor * (0.26 + 0.92 * midRamp);
+      vec3 vividMid = max(shadowTint, uAccentColor * (0.85 + 0.5 * midRamp));
+      vec3 peakWhite = mix(uAccentColor, vec3(1.0, 1.0, 1.0), 0.9);
+      float highlightMix = clamp(whiteHot * 0.88 + hotCenter * (0.34 + vEnergy * 0.42), 0.0, 1.0);
+      vec3 finalColor = mix(vividMid, peakWhite, highlightMix);
+      float alpha = (core * 0.86 + hotCenter * 0.52) * (0.84 + 0.2 * midRamp + vEnergy * 0.24);
+      gl_FragColor = vec4(finalColor * alpha, alpha);
     }
   }
 `;
@@ -455,18 +461,18 @@ export const ParticleWordmark: React.FC<{
           let vy = velY[i];
           let vz = velZ[i];
 
-          // Continuous internal circulation, depth breathing, and shimmer within letterforms.
+          // Subtle continuous internal circulation and depth wave keeping typography sharp.
           const wave = Math.sin(t * 1.35 - flowPhase);
-          const orbitX = Math.cos(t * 1.15 + phase) * 1.85 + Math.cos(t * 0.85 - flowPhase) * 0.9;
-          const orbitY = Math.sin(t * 1.05 + phase * 1.1) * 1.55 + wave * 1.25;
-          const orbitZ = Math.sin(t * 1.25 + phase * 0.9 - flowPhase * 0.6) * 7.5;
+          const orbitX = Math.cos(t * 1.1 + phase) * 0.85 + Math.cos(t * 0.8 - flowPhase) * 0.4;
+          const orbitY = Math.sin(t * 1.0 + phase * 1.1) * 0.72 + wave * 0.55;
+          const orbitZ = Math.sin(t * 1.25 + phase * 0.9 - flowPhase * 0.6) * 6.5;
 
           const idleX = orbitX * depth;
           const idleY = orbitY * depth;
           const idleZ = orbitZ * depth;
 
           let targetEnergy =
-            0.1 + 0.14 * (0.5 + 0.5 * Math.sin(t * 1.7 - flowPhase + phase * 0.4));
+            0.06 + 0.12 * (0.5 + 0.5 * Math.sin(t * 1.65 - flowPhase + phase * 0.4));
 
           if (pointer.active) {
             const dx = x - pointer.x;
