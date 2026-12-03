@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { Workspace } from "../../shared/types";
-import { WorkspaceBadge } from "./Icons";
+import { IconContainer, IconSwap, WorkspaceBadge } from "./Icons";
 
 interface WorkspaceSetupModalProps {
   targetWorkspace: Workspace;
@@ -103,7 +103,9 @@ export const WorkspaceSetupModal: React.FC<WorkspaceSetupModalProps> = ({
               onClick={() => setStep("pick-workspace")}
             >
               <div className="ws-setup-option-head">
-                <span className="ws-setup-option-icon">⇄</span>
+                <span className="ws-setup-option-icon">
+                  <IconSwap size={14} />
+                </span>
                 <strong>Sync settings &amp; data from an existing workspace</strong>
               </div>
               <span className="ws-setup-option-desc">
@@ -118,7 +120,9 @@ export const WorkspaceSetupModal: React.FC<WorkspaceSetupModalProps> = ({
               onClick={() => void handleIsolated()}
             >
               <div className="ws-setup-option-head">
-                <span className="ws-setup-option-icon">⬡</span>
+                <span className="ws-setup-option-icon">
+                  <IconContainer size={14} />
+                </span>
                 <strong>Start isolated instead</strong>
               </div>
               <span className="ws-setup-option-desc">
@@ -146,9 +150,7 @@ export const WorkspaceSetupModal: React.FC<WorkspaceSetupModalProps> = ({
                     className={`ws-setup-source-row ${isSelected ? "selected" : ""}`}
                     onClick={() => setSelectedSourceId(ws.id)}
                   >
-                    <span className="ws-setup-radio" aria-hidden="true">
-                      {isSelected ? "●" : "○"}
-                    </span>
+                    <span className={`ws-setup-radio ${isSelected ? "selected" : ""}`} aria-hidden="true" />
                     <WorkspaceBadge name={ws.name} color={ws.accentHex} />
                     <span className="ws-setup-source-name">{ws.name}</span>
                     <span className="ws-setup-source-meta">

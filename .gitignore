@@ -7,3 +7,9 @@ release/
 Thumbs.db
 .env
 .env.*
+.agents/
+GEMINI.md
+browzzer-data/
+user-data/
+*.sqlite
+*.sqlite-*

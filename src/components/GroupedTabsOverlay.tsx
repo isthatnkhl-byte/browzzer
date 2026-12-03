@@ -192,7 +192,7 @@ interface GroupedTabsOverlayProps {
   hoveredTargetId: string | null;
 }
 
-export const GroupedTabsOverlay: React.FC<GroupedTabsOverlayProps> = ({
+export const GroupedTabsOverlay: React.FC<GroupedTabsOverlayProps> = React.memo(({
   draggedTab,
   visibleTabs,
   thumbnails,
@@ -273,4 +273,4 @@ export const GroupedTabsOverlay: React.FC<GroupedTabsOverlayProps> = ({
       </div>
     </div>
   );
-};
+});

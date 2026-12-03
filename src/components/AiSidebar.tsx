@@ -22,7 +22,7 @@ interface AiSidebarProps {
   onCloseSidebar: () => void;
 }
 
-export const AiSidebar: React.FC<AiSidebarProps> = ({
+export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
   chat,
   requests,
   activeTab,
@@ -273,4 +273,4 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
       </form>
     </aside>
   );
-};
+});

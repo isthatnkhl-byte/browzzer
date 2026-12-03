@@ -94,6 +94,40 @@ export interface PersistedTabRecord {
   isPinned?: boolean;
 }
 
+export interface PersistedTabGroupRecord {
+  tabIndices: number[];
+  layout: GroupLayoutPreset;
+  ratios: GroupRatios;
+  isActive?: boolean;
+  workspaceId: string;
+}
+
+export interface SavedSessionCollection {
+  id: string;
+  workspaceId: string;
+  name: string;
+  createdAt: number;
+  tabs: Array<{ url: string; title: string; faviconUrl?: string }>;
+  groups?: Array<{
+    tabIndices: number[];
+    layout: GroupLayoutPreset;
+    ratios: GroupRatios;
+  }>;
+}
+
+export interface RecentClosedTab {
+  url: string;
+  title: string;
+  workspaceId: string;
+}
+
+export interface TabCleanupResult {
+  duplicatesClosed: number;
+  staleArchived: number;
+  domainsGrouped: number;
+  savedSessionName?: string;
+}
+
 export interface AgentCursorState {
   x: number;
   y: number;
@@ -102,12 +136,33 @@ export interface AgentCursorState {
   visible: boolean;
 }
 
+export interface PwaCandidate {
+  name: string;
+  startUrl: string;
+  scopeOrigin: string;
+  iconUrl?: string;
+  themeColor?: string;
+  hasManifest: boolean;
+}
+
+export interface InstalledWebApp {
+  id: string;
+  name: string;
+  startUrl: string;
+  scopeOrigin: string;
+  iconUrl?: string;
+  themeColor?: string;
+  workspaceId: string;
+  installedAt: number;
+}
+
 export interface TabSnapshot {
   id: string;
   workspaceId: string;
   url: string;
   title: string;
   faviconUrl?: string;
+  pwaCandidate?: PwaCandidate;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -116,6 +171,7 @@ export interface TabSnapshot {
   volume?: number;
   isPinned: boolean;
   isHibernated?: boolean;
+  isInPip?: boolean;
   lastActiveAt?: number;
   pageControl: PageControl;
   effectiveMode: EffectiveControlMode;
@@ -148,13 +204,52 @@ export interface ExtensionInfo {
   name: string;
   version: string;
   path: string;
+  description?: string;
+  iconDataUrl?: string;
+  popupPath?: string;
+  pinned?: boolean;
   isAdblocker: boolean;
+}
+
+export type SitePermissionKind =
+  | "media"
+  | "geolocation"
+  | "notifications"
+  | "clipboard-read"
+  | "display-capture"
+  | "midi";
+
+export type PermissionDecision = "ask" | "allow" | "block";
+
+export interface PendingPermissionPrompt {
+  id: string;
+  workspaceId: string;
+  origin: string;
+  permission: SitePermissionKind;
+  tabId?: string;
+}
+
+export interface DetectedBrowserSource {
+  id: string;
+  name: string;
+  bookmarkCount: number;
+  path: string;
+}
+
+export interface ImportResult {
+  bookmarksAdded: number;
+  passwordsAdded: number;
+  sourceName: string;
+  cancelled?: boolean;
+  error?: string;
 }
 
 export interface BookmarkRecord {
   id: string;
   url: string;
   title: string;
+  folder?: string;
+  pinnedToSpeedDial?: boolean;
   createdAt: number;
 }
 
@@ -173,6 +268,9 @@ export interface DownloadRecord {
   receivedBytes: number;
   totalBytes: number;
   state: "progressing" | "completed" | "cancelled" | "interrupted";
+  isPaused?: boolean;
+  speedBytesPerSec?: number;
+  etaSeconds?: number;
   startedAt: number;
 }
 
@@ -193,12 +291,32 @@ export interface BrowseTimeRecord {
   totalVisits: number;
 }
 
+export type DohPreset = "system" | "cloudflare" | "quad9" | "google" | "nextdns" | "custom";
+
+export interface WorkspaceNetworkConfig {
+  proxyMode: "direct" | "manual";
+  proxyRules?: string;
+  proxyBypassRules?: string;
+  dohPreset: DohPreset;
+  dohCustomUrl?: string;
+}
+
+export interface BlockedRequestLogEntry {
+  id: string;
+  url: string;
+  host: string;
+  resourceType: string;
+  rule: string;
+  timestamp: number;
+}
+
 export interface AdblockStats {
   enabled: boolean;
   statusKind: "active" | "disabled" | "updating" | "stale";
   blockedTotal: number;
   blockedOnActiveTab: number;
   blockedHostsOnActiveTab: string[];
+  blockedLogsOnActiveTab?: BlockedRequestLogEntry[];
   exceptedSites: string[];
   isActiveTabExcepted: boolean;
   ruleCount: number;
@@ -303,6 +421,12 @@ export interface BrowserSettings {
   mobileEmulation: "none" | "android" | "ios";
   /** Auto-sleep inactive background tabs after N minutes (0 = disabled) */
   hibernationTimeoutMinutes: number;
+  /** Prompt for download location instead of auto-saving to Downloads */
+  askDownloadLocation?: boolean;
+  /** Per-workspace HTTP/SOCKS5 proxy and DNS-over-HTTPS configuration */
+  networkConfig?: WorkspaceNetworkConfig;
+  /** Hosts explicitly allowlisted in the Live Shield Inspector */
+  adblockAllowedHosts?: string[];
   ai: AiProviderConfig;
 }
 
@@ -384,6 +508,7 @@ export interface IPCStateSnapshotMap {
     groupRatios: GroupRatios;
     tabGroups: TabGroupRecord[];
     activeGroupId: string | null;
+    recentClosedTabs?: RecentClosedTab[];
     workspaces: Workspace[];
     activeWorkspaceId: string;
     favorites?: WorkspaceFavorite[];
@@ -397,6 +522,16 @@ export interface IPCStateSnapshotMap {
     entries: VaultEntryView[];
     pendingSave: PendingVaultSavePrompt | null;
     encryptionAvailable: boolean;
+  };
+  "permissions.state": {
+    originPermissions: Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>>;
+    pendingPrompt: PendingPermissionPrompt | null;
+  };
+  "sessions.state": {
+    collections: SavedSessionCollection[];
+  };
+  "apps.state": {
+    apps: InstalledWebApp[];
   };
   "chat.state": ChatLoopState;
   "chat.userRequests": { requests: UserRequestView[] };
@@ -421,6 +556,7 @@ export interface DendriteInvokeMap {
   "tabs:create": { url?: string; workspaceId?: string; focus?: boolean; controlledByAgent?: boolean };
   "tabs:close": { tabId: string };
   "tabs:reopen-closed": Record<string, never>;
+  "tabs:reopen-closed-at": { index: number };
   "tabs:duplicate": { tabId: string };
   "tabs:close-others": { tabId: string };
   "tabs:focus": { tabId: string };
@@ -458,9 +594,30 @@ export interface DendriteInvokeMap {
   "tabs:group-close": { groupId: string };
   "tabs:drag-preview-start": Record<string, never>;
   "tabs:drag-preview-end": Record<string, never>;
+  "tabs:hover-preview-show": {
+    tabId?: string;
+    groupId?: string;
+    anchorRect: LayoutViewportRect;
+  };
+  "tabs:hover-preview-hide": Record<string, never>;
+  "tabs:reorder": { tabId: string; targetTabId: string; position: "before" | "after" };
+  "tabs:move-to-workspace": { tabId: string; targetWorkspaceId: string };
+  "tabs:show-context-menu": { tabId: string };
   "tabs:hibernate": { tabId: string };
   "tabs:wake": { tabId: string };
   "tabs:set-volume": { tabId: string; volume: number };
+  "tabs:toggle-pip": { tabId: string };
+  "tabs:media-play-pause": { tabId: string };
+  "tabs:cleanup-workspace": {
+    deduplicate?: boolean;
+    groupByDomain?: boolean;
+    archiveStaleMinutes?: number;
+  };
+  "sessions:save-current": { name: string };
+  "sessions:restore": { collectionId: string };
+  "sessions:delete": { collectionId: string };
+  "command-palette:open": Record<string, never>;
+  "command-palette:close": Record<string, never>;
   "favorites:pin-tab": { tabId: string };
   "favorites:add": { url: string; title: string; faviconUrl?: string; workspaceId?: string };
   "favorites:remove": { favoriteId: string; workspaceId?: string };
@@ -484,18 +641,53 @@ export interface DendriteInvokeMap {
   "workspaces:clear-data": { workspaceId: string };
   "workspaces:delete": { workspaceId: string };
   "search:suggest": { query: string; engine: BrowserSettings["searchEngine"] };
-  "bookmarks:toggle": { url: string; title: string };
+  "bookmarks:toggle": { url: string; title: string; folder?: string };
   "bookmarks:remove": { url: string };
+  "bookmarks:update": {
+    url: string;
+    title?: string;
+    folder?: string;
+    pinnedToSpeedDial?: boolean;
+  };
+  "bookmarks:rename-folder": { from: string; to: string };
+  "import:detect-browsers": Record<string, never>;
+  "import:from-browser": { sourceId: string };
+  "import:bookmarks-html": Record<string, never>;
+  "import:passwords-csv": Record<string, never>;
+  "permissions:respond": { promptId: string; allow: boolean; remember: boolean };
+  "permissions:set": {
+    origin: string;
+    permission: SitePermissionKind;
+    decision: PermissionDecision;
+  };
+  "permissions:clear-site-data": { origin: string };
+  "siteinfo:open": { anchorRect: LayoutViewportRect };
+  "siteinfo:close": Record<string, never>;
+  "vault:generate-password": Record<string, never>;
   "history:clear": Record<string, never>;
   "downloads:clear": Record<string, never>;
   "downloads:cancel": { id: string };
+  "downloads:pause": { id: string };
+  "downloads:resume": { id: string };
   "downloads:open-file": { savePath: string };
   "downloads:open-folder": { savePath: string };
   "adblock:toggle": { enabled?: boolean };
   "adblock:toggle-site": { url: string; blocked?: boolean };
+  "adblock:allow-host": { host: string; allow?: boolean };
+  "adblock:clear-logs": Record<string, never>;
   "adblock:update-lists": Record<string, never>;
+  "network:apply-workspace": { config: WorkspaceNetworkConfig };
   "extensions:load-unpacked": Record<string, never>;
   "extensions:remove": { extensionId: string };
+  "extensions:toggle-pin": { extensionId: string };
+  "extensions:open-popup": { extensionId: string; anchorRect: LayoutViewportRect };
+  "extensions:close-popup": Record<string, never>;
+  "extensions:install-crx": Record<string, never>;
+  "extensions:install-webstore": { urlOrId: string };
+  "apps:install-active": { name?: string; workspaceId?: string };
+  "apps:install-url": { url: string; name?: string; workspaceId?: string };
+  "apps:launch": { appId: string };
+  "apps:remove": { appId: string };
   "settings:update": Partial<BrowserSettings>;
   "chat:send": { prompt: string; tabId?: string | null };
   "chat:steer": { instruction: string };

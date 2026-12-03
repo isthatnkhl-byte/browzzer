@@ -72,13 +72,18 @@ export class SmtcService {
   private ps: ChildProcess | null = null;
   private state: SmtcState = { ...IDLE_STATE };
   private onStateChanged: (state: SmtcState) => void;
+  private startTimer: ReturnType<typeof setTimeout> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(opts: SmtcServiceOptions) {
     this.onStateChanged = opts.onStateChanged;
     if (process.platform === "win32") {
-      this.startPoller();
+      // Defer PowerShell SMTC poller until after initial window paint
+      this.startTimer = setTimeout(() => {
+        this.startTimer = null;
+        this.startPoller();
+      }, 650);
     }
   }
 
@@ -159,6 +164,10 @@ export class SmtcService {
 
   dispose(): void {
     this.disposed = true;
+    if (this.startTimer) {
+      clearTimeout(this.startTimer);
+      this.startTimer = null;
+    }
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;

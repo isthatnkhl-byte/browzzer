@@ -22,7 +22,34 @@ window.addEventListener(
   true,
 );
 
-// 2. Password Vault capture & autofill
+// 2. Password Vault capture, multi-step tracking & inline autofill
+let lastFocusedInput: HTMLInputElement | null = null;
+let lastCapturedSignature = "";
+
+function isUsernameCandidate(el: HTMLInputElement): boolean {
+  if (el.disabled || el.readOnly || el.offsetParent === null) return false;
+  const type = (el.type || "text").toLowerCase();
+  if (type === "email") return true;
+  if (type !== "text" && type !== "tel") return false;
+  const hint = `${el.name} ${el.id} ${el.autocomplete} ${el.placeholder}`.toLowerCase();
+  return /email|user|login|account|identifier|handle|phone/.test(hint);
+}
+
+function classifyAutofillInput(el: HTMLInputElement): "username" | "password" | "new-password" | null {
+  if (el.disabled || el.readOnly || el.offsetParent === null) return null;
+  const type = (el.type || "text").toLowerCase();
+  if (type === "password") {
+    const ac = (el.autocomplete || "").toLowerCase();
+    const hint = `${el.name} ${el.id} ${el.placeholder}`.toLowerCase();
+    if (ac === "new-password" || /new[-_]?pass|confirm|repeat|create|signup|register/.test(hint)) {
+      return "new-password";
+    }
+    return "password";
+  }
+  if (isUsernameCandidate(el)) return "username";
+  return null;
+}
+
 function findLoginInputs(root: ParentNode = document): {
   userInput: HTMLInputElement | null;
   passInput: HTMLInputElement | null;
@@ -31,7 +58,12 @@ function findLoginInputs(root: ParentNode = document): {
     root.querySelectorAll<HTMLInputElement>('input[type="password"]'),
   ).filter((el) => !el.disabled && el.offsetParent !== null);
   const passInput = passInputs[0] ?? null;
-  if (!passInput) return { userInput: null, passInput: null };
+  if (!passInput) {
+    const userOnly = Array.from(
+      root.querySelectorAll<HTMLInputElement>('input[type="email"], input[type="text"], input:not([type])'),
+    ).find((el) => isUsernameCandidate(el)) ?? null;
+    return { userInput: userOnly, passInput: null };
+  }
 
   const scope: ParentNode = passInput.form ?? root;
   const candidates = Array.from(
@@ -60,32 +92,136 @@ function setNativeInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+function emitCaptureFromScope(scope: ParentNode): void {
+  const origin = window.location.origin;
+  if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
+  const { userInput, passInput } = findLoginInputs(scope);
+  if (userInput && userInput.value.trim()) {
+    ipcRenderer.send("browzzer:username-observed", {
+      origin,
+      username: userInput.value.trim(),
+    });
+  }
+  if (!passInput || !passInput.value) return;
+  const uname = userInput?.value?.trim() || "";
+  const sig = `${origin}|${uname}|${passInput.value}`;
+  if (sig === lastCapturedSignature) return;
+  lastCapturedSignature = sig;
+  ipcRenderer.send("browzzer:vault-capture", {
+    origin,
+    username: uname,
+    password: passInput.value,
+  });
+}
+
 window.addEventListener(
-  "submit",
+  "focusin",
   (e) => {
-    const form = e.target as HTMLFormElement | null;
-    if (!form) return;
-    const { userInput, passInput } = findLoginInputs(form);
-    if (!passInput || !passInput.value) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || target.tagName !== "INPUT") return;
+    const input = target as HTMLInputElement;
+    const kind = classifyAutofillInput(input);
+    if (!kind) return;
     const origin = window.location.origin;
     if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
-    ipcRenderer.send("browzzer:vault-capture", {
+    lastFocusedInput = input;
+    const r = input.getBoundingClientRect();
+    ipcRenderer.send("browzzer:autofill-focus", {
       origin,
-      username: userInput?.value?.trim() || "Account",
-      password: passInput.value,
+      inputKind: kind,
+      rect: {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      },
     });
   },
   true,
 );
 
+window.addEventListener(
+  "focusout",
+  (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || target.tagName !== "INPUT") return;
+    const input = target as HTMLInputElement;
+    if (isUsernameCandidate(input) && input.value.trim()) {
+      const origin = window.location.origin;
+      if (origin.startsWith("http://") || origin.startsWith("https://")) {
+        ipcRenderer.send("browzzer:username-observed", {
+          origin,
+          username: input.value.trim(),
+        });
+      }
+    }
+    ipcRenderer.send("browzzer:autofill-blur", {});
+  },
+  true,
+);
+
+window.addEventListener(
+  "submit",
+  (e) => {
+    const form = e.target as HTMLFormElement | null;
+    if (!form) return;
+    emitCaptureFromScope(form);
+  },
+  true,
+);
+
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Enter") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === "INPUT" && (target as HTMLInputElement).type === "password") {
+      const form = (target as HTMLInputElement).form ?? document;
+      emitCaptureFromScope(form);
+    }
+  },
+  true,
+);
+
+window.addEventListener(
+  "click",
+  (e) => {
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest?.('button, input[type="submit"]') as HTMLElement | null;
+    if (!btn) return;
+    const form = (btn as HTMLButtonElement).form ?? btn.closest("form") ?? document;
+    emitCaptureFromScope(form);
+  },
+  true,
+);
+
 ipcRenderer.on("browzzer:vault-fill", (_event, payload: { username: string; password: string }) => {
-  const { userInput, passInput } = findLoginInputs(document);
+  const scope = lastFocusedInput?.form ?? document;
+  const { userInput, passInput } = findLoginInputs(scope);
   if (userInput && payload.username) {
     setNativeInputValue(userInput, payload.username);
   }
   if (passInput && payload.password) {
     setNativeInputValue(passInput, payload.password);
   }
+});
+
+ipcRenderer.on("browzzer:vault-fill-generated", (_event, payload: { password: string }) => {
+  if (!payload?.password) return;
+  const scope = lastFocusedInput?.form ?? document;
+  const passInputs = Array.from(
+    scope.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+  ).filter((el) => !el.disabled && el.offsetParent !== null);
+  const targets =
+    lastFocusedInput && lastFocusedInput.type === "password"
+      ? passInputs.length > 0
+        ? passInputs
+        : [lastFocusedInput]
+      : passInputs;
+  for (const el of targets) {
+    setNativeInputValue(el, payload.password);
+  }
+  emitCaptureFromScope(scope);
 });
 
 // 3. Per-Tab Volume Mixer

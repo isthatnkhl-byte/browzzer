@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import type { PreloadBridgeAPI, SpotifyDevice, SpotifyState } from "../../shared/types";
 import {
+  IconChevronDown,
   IconClose,
   IconMusic,
   IconPause,
@@ -319,7 +320,9 @@ export const SpotifyCompanion: React.FC<SpotifyCompanionProps> = ({
                   Playing on: <strong>{spotifyState.device?.name || "Select Device"}</strong>
                 </span>
               </div>
-              <span className="device-arrow">{showDevicePicker ? "▲" : "▼"}</span>
+              <span className={`device-arrow ${showDevicePicker ? "open" : ""}`}>
+                <IconChevronDown size={12} />
+              </span>
             </div>
 
             {showDevicePicker && (

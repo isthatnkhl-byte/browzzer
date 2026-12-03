@@ -8,13 +8,27 @@ import type {
   BookmarkRecord,
   BrowseTimeRecord,
   BrowserSettings,
+  DetectedBrowserSource,
   DownloadRecord,
   ExtensionInfo,
   HistoryRecord,
+  ImportResult,
+  InstalledWebApp,
   TabSnapshot,
   VaultEntryView,
+  Workspace,
 } from "../../shared/types";
-import { IconChevronRight, IconClock, IconNewTabMark, IconSearch, SiteLogo } from "./Icons";
+import {
+  IconArrowRight,
+  IconClock,
+  IconPlus,
+  IconSearch,
+  IconSliders,
+  IconStar,
+  SiteLogo,
+} from "./Icons";
+import browzzerWordmark from "../assets/browzzer-wordmark.png";
+import { ParticleWordmark } from "./ParticleWordmark";
 import { SuggestionList } from "./SuggestionList";
 
 interface InternalPagesProps {
@@ -27,6 +41,8 @@ interface InternalPagesProps {
   downloads: DownloadRecord[];
   adblock: AdblockStats;
   extensions: ExtensionInfo[];
+  installedApps?: InstalledWebApp[];
+  workspaces?: Workspace[];
   browseTime?: { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
   onNavigate: (input: string) => void;
   onFocusTab?: (tabId: string) => void;
@@ -37,6 +53,8 @@ interface InternalPagesProps {
   onClearDownloads: () => void;
   onResetBrowseTime?: () => void;
   onCancelDownload?: (id: string) => void;
+  onPauseDownload?: (id: string) => void;
+  onResumeDownload?: (id: string) => void;
   onOpenDownloadFile?: (path: string) => void;
   onOpenDownloadFolder: (path: string) => void;
   onLoadExtension: () => void;
@@ -128,6 +146,8 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   downloads,
   adblock,
   extensions,
+  installedApps = [],
+  workspaces = [],
   browseTime,
   onNavigate,
   onFocusTab,
@@ -138,6 +158,8 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   onClearDownloads,
   onResetBrowseTime,
   onCancelDownload,
+  onPauseDownload,
+  onResumeDownload,
   onOpenDownloadFile,
   onOpenDownloadFolder,
   onLoadExtension,
@@ -153,11 +175,33 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [remoteNewtabSuggests, setRemoteNewtabSuggests] = useState<string[]>([]);
   const [selectedNewtabIdx, setSelectedNewtabIdx] = useState(-1);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [historyViewMode, setHistoryViewMode] = useState<"cards" | "timeline">("cards");
   const [vaultQuery, setVaultQuery] = useState("");
   const [copiedVaultId, setCopiedVaultId] = useState<string | null>(null);
   const [timeQuery, setTimeQuery] = useState("");
   const [timeSort, setTimeSort] = useState<"today" | "visits" | "total">("today");
+  const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowserSource[]>([]);
+  const [importStatus, setImportStatus] = useState<string>("");
+  const [selectedBookmarkFolder, setSelectedBookmarkFolder] = useState<string>("__all__");
+  const [editingFolderUrl, setEditingFolderUrl] = useState<string | null>(null);
+  const [folderInputVal, setFolderInputVal] = useState<string>("");
+  const [generatedPassword, setGeneratedPassword] = useState<string>("");
+  const [webStoreInput, setWebStoreInput] = useState<string>("");
+  const [extInstallMsg, setExtInstallMsg] = useState<string>("");
+  const [appUrlInput, setAppUrlInput] = useState<string>("");
+  const [appNameInput, setAppNameInput] = useState<string>("");
+  const [newtabPanel, setNewtabPanel] = useState<null | "pin" | "customize">(null);
+  const [pinUrlInput, setPinUrlInput] = useState<string>("");
+  const [pinTitleInput, setPinTitleInput] = useState<string>("");
   const route = url.replace("browzzer://", "").toLowerCase();
+  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+
+  useEffect(() => {
+    if (route !== "settings" || !api) return;
+    void api.invoke("import:detect-browsers", {}).then((res) => {
+      if (Array.isArray(res)) setDetectedBrowsers(res as DetectedBrowserSource[]);
+    });
+  }, [route]);
 
   useEffect(() => {
     setSelectedNewtabIdx(-1);
@@ -321,6 +365,30 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               onChange={(e) => onUpdateSettings({ adblockEnabled: e.target.checked })}
             />
           </div>
+          <div className="row-between">
+            <div>
+              <span>Ask where to save each file before downloading</span>
+              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                Prompts a save dialog before starting downloads instead of saving automatically to Downloads.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.askDownloadLocation)}
+              onChange={(e) => onUpdateSettings({ askDownloadLocation: e.target.checked })}
+            />
+          </div>
+          <div className="row-between">
+            <div>
+              <span>Standalone Web Apps ({installedApps.length} installed)</span>
+              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                Run web apps in dedicated chromeless windows with workspace session isolation.
+              </div>
+            </div>
+            <button className="pill-btn" onClick={() => onNavigate("browzzer://apps")}>
+              Manage Apps
+            </button>
+          </div>
         </div>
 
         <div className="card">
@@ -395,6 +463,71 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               }
             />
           </div>
+        </div>
+
+        <div className="card">
+          <strong>Import Bookmarks &amp; Passwords</strong>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            Migrate your bookmarks and saved logins into the active workspace in one click.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {detectedBrowsers.map((src) => (
+              <button
+                key={src.id}
+                className="pill-btn primary"
+                onClick={async () => {
+                  if (!api) return;
+                  const res = (await api.invoke("import:from-browser", {
+                    sourceId: src.id,
+                  })) as ImportResult;
+                  if (res?.error) {
+                    setImportStatus(`Import failed: ${res.error}`);
+                  } else {
+                    setImportStatus(
+                      `Imported ${res?.bookmarksAdded ?? 0} new bookmarks from ${res?.sourceName ?? src.name}.`,
+                    );
+                  }
+                }}
+              >
+                Import from {src.name} ({src.bookmarkCount})
+              </button>
+            ))}
+            <button
+              className="pill-btn"
+              onClick={async () => {
+                if (!api) return;
+                const res = (await api.invoke("import:bookmarks-html", {})) as ImportResult;
+                if (res?.cancelled) return;
+                if (res?.error) setImportStatus(`Import failed: ${res.error}`);
+                else {
+                  setImportStatus(
+                    `Imported ${res?.bookmarksAdded ?? 0} bookmarks from ${res?.sourceName ?? "HTML"}.`,
+                  );
+                }
+              }}
+            >
+              Import Bookmarks HTML...
+            </button>
+            <button
+              className="pill-btn"
+              onClick={async () => {
+                if (!api) return;
+                const res = (await api.invoke("import:passwords-csv", {})) as ImportResult;
+                if (res?.cancelled) return;
+                if (res?.error) setImportStatus(`Import failed: ${res.error}`);
+                else {
+                  setImportStatus(
+                    `Imported ${res?.passwordsAdded ?? 0} passwords from ${res?.sourceName ?? "CSV"}.`,
+                  );
+                }
+              }}
+            >
+              Import Passwords CSV...
+            </button>
+          </div>
+          {importStatus && (
+            <div style={{ fontSize: 12, color: "var(--ok)" }}>{importStatus}</div>
+          )}
         </div>
       </div>
     );
@@ -606,6 +739,18 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               />
             </label>
             <button
+              className={`pill-btn ${historyViewMode === "cards" ? "primary" : ""}`}
+              onClick={() => setHistoryViewMode("cards")}
+            >
+              Visual Cards
+            </button>
+            <button
+              className={`pill-btn ${historyViewMode === "timeline" ? "primary" : ""}`}
+              onClick={() => setHistoryViewMode("timeline")}
+            >
+              List Timeline
+            </button>
+            <button
               className="pill-btn"
               onClick={onClearHistory}
               disabled={history.length === 0}
@@ -623,6 +768,59 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 : "No history entries match your search filter."}
             </span>
           </div>
+        ) : historyViewMode === "cards" ? (
+          [...grouped.entries()].map(([dayLabel, entries]) => {
+            const byDomain = new Map<string, HistoryRecord[]>();
+            for (const entry of entries) {
+              const host = formatUrlParts(entry.url).host || "other";
+              const arr = byDomain.get(host) ?? [];
+              arr.push(entry);
+              byDomain.set(host, arr);
+            }
+            return (
+              <div key={dayLabel} className="history-group">
+                <div className="history-group-header">
+                  <span>{dayLabel}</span>
+                  <span>
+                    {byDomain.size} site{byDomain.size === 1 ? "" : "s"} • {entries.length} visits
+                  </span>
+                </div>
+                <div className="history-cards-grid">
+                  {[...byDomain.entries()].map(([host, items]) => (
+                    <div key={`${dayLabel}:${host}`} className="history-domain-card">
+                      <div className="history-domain-card-hdr">
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                          <SiteLogo pageUrl={items[0].url} size={16} />
+                          <strong title={host}>{host}</strong>
+                        </div>
+                        <span className="history-count-pill">{items.length}</span>
+                      </div>
+                      <div className="history-domain-card-links">
+                        {items.slice(0, 4).map((it) => (
+                          <button
+                            key={it.id}
+                            className="history-card-link"
+                            title={it.url}
+                            onClick={() => onNavigate(it.url)}
+                          >
+                            <span className="history-card-link-title">
+                              {it.title || formatUrlParts(it.url).path || host}
+                            </span>
+                            <span className="history-card-link-time">
+                              {new Date(it.visitedAt).toLocaleTimeString([], {
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })
         ) : (
           [...grouped.entries()].map(([dayLabel, entries]) => (
             <div key={dayLabel} className="history-group">
@@ -668,24 +866,64 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   }
 
   if (route === "bookmarks") {
+    const folders = Array.from(
+      new Set(bookmarks.map((b) => (b.folder || "").trim()).filter(Boolean)),
+    ).sort();
+    const hasUnfiled = bookmarks.some((b) => !b.folder?.trim());
+    const visibleBookmarks = bookmarks.filter((b) => {
+      if (selectedBookmarkFolder === "__all__") return true;
+      if (selectedBookmarkFolder === "__unfiled__") return !b.folder?.trim();
+      return (b.folder || "").trim() === selectedBookmarkFolder;
+    });
+
     return (
       <div className="internal-page">
         <div className="history-toolbar">
           <h2 style={{ margin: 0 }}>Bookmarks</h2>
           <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-            {bookmarks.length} saved
+            {visibleBookmarks.length} of {bookmarks.length} saved
           </span>
         </div>
-        {bookmarks.length === 0 ? (
+        {bookmarks.length > 0 && (folders.length > 0 || hasUnfiled) && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              className={`pill-btn ${selectedBookmarkFolder === "__all__" ? "primary" : ""}`}
+              onClick={() => setSelectedBookmarkFolder("__all__")}
+            >
+              All ({bookmarks.length})
+            </button>
+            {hasUnfiled && (
+              <button
+                className={`pill-btn ${selectedBookmarkFolder === "__unfiled__" ? "primary" : ""}`}
+                onClick={() => setSelectedBookmarkFolder("__unfiled__")}
+              >
+                Unfiled
+              </button>
+            )}
+            {folders.map((folder) => (
+              <button
+                key={folder}
+                className={`pill-btn ${selectedBookmarkFolder === folder ? "primary" : ""}`}
+                onClick={() => setSelectedBookmarkFolder(folder)}
+              >
+                {folder}
+              </button>
+            ))}
+          </div>
+        )}
+        {visibleBookmarks.length === 0 ? (
           <div className="card">
             <span style={{ color: "var(--text-muted)" }}>
-              No bookmarks yet. Click the star button in the omnibox to save any page.
+              {bookmarks.length === 0
+                ? "No bookmarks yet. Click the star button in the omnibox or import from Chrome/Edge in Settings."
+                : "No bookmarks in this folder."}
             </span>
           </div>
         ) : (
           <div className="history-list">
-            {bookmarks.map((b) => {
+            {visibleBookmarks.map((b) => {
               const parts = formatUrlParts(b.url);
+              const isEditingFolder = editingFolderUrl === b.url;
               return (
                 <div key={b.id} className="history-row" title={b.url}>
                   <button
@@ -696,20 +934,77 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                       <SiteLogo pageUrl={b.url} size={16} />
                     </span>
                     <div className="history-text">
-                      <span className="history-title">{b.title || parts.host}</span>
+                      <span className="history-title">
+                        {b.title || parts.host}
+                        {b.folder ? (
+                          <span className="bookmark-folder-tag">{b.folder}</span>
+                        ) : null}
+                      </span>
                       <div className="history-url-line">
                         <span className="history-domain">{parts.host}</span>
                         {parts.path && <span className="history-path">{parts.path}</span>}
                       </div>
                     </div>
                   </button>
-                  <button
-                    className="pill-btn"
-                    style={{ flexShrink: 0 }}
-                    onClick={() => onRemoveBookmark(b.url)}
-                  >
-                    Remove
-                  </button>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+                    {isEditingFolder ? (
+                      <form
+                        style={{ display: "flex", gap: 4 }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (api) {
+                            void api.invoke("bookmarks:update", {
+                              url: b.url,
+                              folder: folderInputVal,
+                            });
+                          }
+                          setEditingFolderUrl(null);
+                        }}
+                      >
+                        <input
+                          className="field-input"
+                          style={{ width: 120, padding: "3px 7px", fontSize: 11.5 }}
+                          placeholder="Folder name..."
+                          value={folderInputVal}
+                          onChange={(e) => setFolderInputVal(e.target.value)}
+                          autoFocus
+                        />
+                        <button type="submit" className="pill-btn primary">
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        className="pill-btn"
+                        onClick={() => {
+                          setEditingFolderUrl(b.url);
+                          setFolderInputVal(b.folder || "");
+                        }}
+                      >
+                        {b.folder ? "Move" : "Folder"}
+                      </button>
+                    )}
+                    <button
+                      className={`pill-btn ${b.pinnedToSpeedDial ? "primary" : ""}`}
+                      title="Pin to New Tab Speed Dial"
+                      onClick={() =>
+                        api &&
+                        void api.invoke("bookmarks:update", {
+                          url: b.url,
+                          pinnedToSpeedDial: !b.pinnedToSpeedDial,
+                        })
+                      }
+                    >
+                      <IconStar size={11} filled={b.pinnedToSpeedDial} />
+                      <span>{b.pinnedToSpeedDial ? "Speed Dial" : "Pin"}</span>
+                    </button>
+                    <button
+                      className="pill-btn"
+                      onClick={() => onRemoveBookmark(b.url)}
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -720,6 +1015,17 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   }
 
   if (route === "downloads") {
+    const formatBytesPerSec = (bps?: number) => {
+      if (!bps || bps <= 0) return "";
+      if (bps < 1024) return `${bps} B/s`;
+      if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+      return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+    };
+    const formatEta = (sec?: number) => {
+      if (!sec || sec <= 0) return "";
+      if (sec < 60) return `${sec}s left`;
+      return `${Math.floor(sec / 60)}m ${sec % 60}s left`;
+    };
     return (
       <div className="internal-page">
         <div className="row-between">
@@ -732,34 +1038,172 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           {downloads.length === 0 ? (
             <span style={{ color: "var(--text-muted)" }}>No file downloads yet.</span>
           ) : (
-            downloads.map((d) => (
-              <div key={d.id} className="row-between">
-                <div>
-                  <strong>{d.filename}</strong>
-                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                    {d.state} • {(d.receivedBytes / 1024).toFixed(1)} KB
-                    {d.totalBytes > 0 ? ` / ${(d.totalBytes / 1024).toFixed(1)} KB` : ""}
+            downloads.map((d) => {
+              const pct =
+                d.totalBytes > 0
+                  ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100))
+                  : 0;
+              const spd = formatBytesPerSec(d.speedBytesPerSec);
+              const eta = formatEta(d.etaSeconds);
+              return (
+                <div key={d.id} className="download-drawer-item" style={{ padding: "8px 0" }}>
+                  <div className="row-between">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong>{d.filename}</strong>
+                      <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                        {d.state === "progressing" && d.isPaused ? "Paused" : d.state}
+                        {" • "}
+                        {(d.receivedBytes / 1024).toFixed(1)} KB
+                        {d.totalBytes > 0 ? ` / ${(d.totalBytes / 1024).toFixed(1)} KB (${pct}%)` : ""}
+                        {d.state === "progressing" && !d.isPaused && spd ? ` • ${spd}` : ""}
+                        {d.state === "progressing" && !d.isPaused && eta ? ` • ${eta}` : ""}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      {d.state === "progressing" &&
+                        (d.isPaused
+                          ? onResumeDownload && (
+                              <button className="pill-btn primary" onClick={() => onResumeDownload(d.id)}>
+                                Resume
+                              </button>
+                            )
+                          : onPauseDownload && (
+                              <button className="pill-btn" onClick={() => onPauseDownload(d.id)}>
+                                Pause
+                              </button>
+                            ))}
+                      {d.state === "progressing" && onCancelDownload && (
+                        <button className="pill-btn danger" onClick={() => onCancelDownload(d.id)}>
+                          Cancel
+                        </button>
+                      )}
+                      {d.savePath && d.state === "completed" && onOpenDownloadFile && (
+                        <button className="pill-btn primary" onClick={() => onOpenDownloadFile(d.savePath)}>
+                          Open
+                        </button>
+                      )}
+                      {d.savePath && (
+                        <button className="pill-btn" onClick={() => onOpenDownloadFolder(d.savePath)}>
+                          Show in Folder
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {d.state === "progressing" && (
+                    <div className="download-progress-track">
+                      <div
+                        className={`download-progress-bar ${d.isPaused ? "paused" : ""}`}
+                        style={{ width: `${Math.max(4, pct)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (route === "apps") {
+    return (
+      <div className="internal-page">
+        <div className="row-between">
+          <div>
+            <h2>Standalone Web Apps</h2>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Launch any web app in a clean standalone window backed by its workspace container session.
+            </div>
+          </div>
+          <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
+            {installedApps.length} installed
+          </span>
+        </div>
+        <div className="card">
+          <strong>Install Web App by URL</strong>
+          <form
+            className="row-between"
+            style={{ gap: 8, flexWrap: "wrap" }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!api || !appUrlInput.trim()) return;
+              await api.invoke("apps:install-url", {
+                url: appUrlInput.trim(),
+                name: appNameInput.trim() || undefined,
+              });
+              setAppUrlInput("");
+              setAppNameInput("");
+            }}
+          >
+            <input
+              className="field-input"
+              style={{ flex: 2, minWidth: 200 }}
+              placeholder="App URL (e.g. https://linear.app or https://app.slack.com)..."
+              value={appUrlInput}
+              onChange={(e) => setAppUrlInput(e.target.value)}
+            />
+            <input
+              className="field-input"
+              style={{ flex: 1, minWidth: 140 }}
+              placeholder="App Name (optional)"
+              value={appNameInput}
+              onChange={(e) => setAppNameInput(e.target.value)}
+            />
+            <button type="submit" className="pill-btn primary">
+              Install App
+            </button>
+          </form>
+        </div>
+        <div className="card">
+          {installedApps.length === 0 ? (
+            <span style={{ color: "var(--text-muted)" }}>
+              No standalone web apps installed yet. Open any installable site and click the Install icon in the address bar, right-click a tab, or add a URL above.
+            </span>
+          ) : (
+            installedApps.map((appItem) => {
+              const ws = workspaces.find((w) => w.id === appItem.workspaceId);
+              return (
+                <div key={appItem.id} className="row-between" style={{ padding: "6px 0" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <SiteLogo faviconUrl={appItem.iconUrl} pageUrl={appItem.startUrl} size={20} />
+                    <div style={{ minWidth: 0 }}>
+                      <strong>{appItem.name}</strong>{" "}
+                      {ws && (
+                        <span className="bookmark-folder-tag">{ws.name}</span>
+                      )}
+                      <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                        {appItem.startUrl}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                    {api && (
+                      <button
+                        className="pill-btn primary"
+                        onClick={() => void api.invoke("apps:launch", { appId: appItem.id })}
+                      >
+                        Launch Window
+                      </button>
+                    )}
+                    <button
+                      className="pill-btn"
+                      onClick={() => onNavigate(appItem.startUrl)}
+                    >
+                      Open in Tab
+                    </button>
+                    {api && (
+                      <button
+                        className="pill-btn danger"
+                        onClick={() => void api.invoke("apps:remove", { appId: appItem.id })}
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                  {d.state === "progressing" && onCancelDownload && (
-                    <button className="pill-btn" onClick={() => onCancelDownload(d.id)}>
-                      Cancel
-                    </button>
-                  )}
-                  {d.savePath && d.state === "completed" && onOpenDownloadFile && (
-                    <button className="pill-btn primary" onClick={() => onOpenDownloadFile(d.savePath)}>
-                      Open
-                    </button>
-                  )}
-                  {d.savePath && (
-                    <button className="pill-btn" onClick={() => onOpenDownloadFolder(d.savePath)}>
-                      Show in Folder
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -769,16 +1213,67 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   if (route === "extensions") {
     return (
       <div className="internal-page">
-        <div className="row-between">
+        <div className="row-between" style={{ flexWrap: "wrap", gap: 10 }}>
           <div>
             <h2>Extensions &amp; Shield Handoff</h2>
             <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              Load Chromium MV3 extensions and manage third-party adblocker conflicts cleanly.
+              Install Chromium MV3 extensions from Chrome Web Store, .crx packages, or unpacked folders.
             </div>
           </div>
-          <button className="pill-btn primary" onClick={onLoadExtension}>
-            Load Unpacked Extension
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className="pill-btn"
+              onClick={async () => {
+                if (!api) return;
+                const res = (await api.invoke("extensions:install-crx", {})) as {
+                  loaded?: boolean;
+                  name?: string;
+                  error?: string;
+                };
+                if (res?.loaded) setExtInstallMsg(`Installed ${res.name ?? "extension"}.`);
+                else if (res?.error) setExtInstallMsg(res.error);
+              }}
+            >
+              Install .crx / .zip
+            </button>
+            <button className="pill-btn primary" onClick={onLoadExtension}>
+              Load Unpacked
+            </button>
+          </div>
+        </div>
+        <div className="card">
+          <strong>Install from Chrome Web Store</strong>
+          <form
+            className="row-between"
+            style={{ gap: 8 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!api || !webStoreInput.trim()) return;
+              setExtInstallMsg("Downloading and unpacking extension...");
+              const res = (await api.invoke("extensions:install-webstore", {
+                urlOrId: webStoreInput.trim(),
+              })) as { loaded?: boolean; name?: string; error?: string };
+              if (res?.loaded) {
+                setExtInstallMsg(`Installed "${res.name ?? "extension"}" cleanly.`);
+                setWebStoreInput("");
+              } else {
+                setExtInstallMsg(res?.error || "Could not install extension.");
+              }
+            }}
+          >
+            <input
+              className="field-input"
+              placeholder="Paste Chrome Web Store URL or 32-char extension ID..."
+              value={webStoreInput}
+              onChange={(e) => setWebStoreInput(e.target.value)}
+            />
+            <button type="submit" className="pill-btn primary">
+              Install
+            </button>
+          </form>
+          {extInstallMsg && (
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{extInstallMsg}</div>
+          )}
         </div>
         {adblock.exceptedSites.length > 0 && (
           <div className="card">
@@ -799,25 +1294,70 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         <div className="card">
           {extensions.length === 0 ? (
             <span style={{ color: "var(--text-muted)" }}>
-              No unpacked extensions loaded yet.
+              No extensions installed yet.
             </span>
           ) : (
             extensions.map((ext) => (
-              <div key={ext.id} className="row-between">
-                <div>
-                  <strong>{ext.name}</strong>{" "}
-                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                    v{ext.version} ({ext.id})
-                  </span>
-                  {ext.isAdblocker && (
-                    <div style={{ color: "var(--warn)", fontSize: 11 }}>
-                      External adblocker detected — Browzzer Shield can handle blocking natively.
-                    </div>
+              <div key={ext.id} className="row-between" style={{ padding: "6px 0" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  {ext.iconDataUrl && (
+                    <img
+                      src={ext.iconDataUrl}
+                      alt=""
+                      style={{ width: 22, height: 22, borderRadius: 4, flexShrink: 0 }}
+                    />
                   )}
+                  <div style={{ minWidth: 0 }}>
+                    <strong>{ext.name}</strong>{" "}
+                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                      v{ext.version} ({ext.id})
+                    </span>
+                    {ext.description && (
+                      <div style={{ color: "var(--text-secondary)", fontSize: 11.5 }}>
+                        {ext.description}
+                      </div>
+                    )}
+                    {ext.isAdblocker && (
+                      <div style={{ color: "var(--warn)", fontSize: 11 }}>
+                        External adblocker detected — Browzzer Shield can handle blocking natively.
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <button className="pill-btn" onClick={() => onRemoveExtension(ext.id)}>
-                  Remove
-                </button>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  {api && (
+                    <button
+                      className={`pill-btn ${ext.pinned ? "primary" : ""}`}
+                      onClick={() =>
+                        void api.invoke("extensions:toggle-pin", { extensionId: ext.id })
+                      }
+                    >
+                      {ext.pinned ? "Pinned" : "Pin to Toolbar"}
+                    </button>
+                  )}
+                  {api && ext.popupPath && (
+                    <button
+                      className="pill-btn"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        void api.invoke("extensions:open-popup", {
+                          extensionId: ext.id,
+                          anchorRect: {
+                            x: Math.round(r.left),
+                            y: Math.round(r.top),
+                            width: Math.round(r.width),
+                            height: Math.round(r.height),
+                          },
+                        });
+                      }}
+                    >
+                      Open Popup
+                    </button>
+                  )}
+                  <button className="pill-btn danger" onClick={() => onRemoveExtension(ext.id)}>
+                    Remove
+                  </button>
+                </div>
               </div>
             ))
           )}
@@ -843,8 +1383,35 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 : "Stored locally per workspace."}
             </div>
           </div>
-          <span className="pill-btn">{vaultEntries.length} saved</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button
+              className="pill-btn"
+              onClick={async () => {
+                if (!api) return;
+                const res = (await api.invoke("vault:generate-password", {})) as {
+                  password?: string;
+                };
+                if (res?.password) {
+                  setGeneratedPassword(res.password);
+                  await navigator.clipboard.writeText(res.password).catch(() => {});
+                }
+              }}
+            >
+              Generate Strong Password
+            </button>
+            <span className="pill-btn">{vaultEntries.length} saved</span>
+          </div>
         </div>
+        {generatedPassword && (
+          <div className="card" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: "10px 14px" }}>
+            <span style={{ fontSize: 12 }}>
+              Generated &amp; copied: <code style={{ fontFamily: "ui-monospace, Consolas, monospace" }}>{generatedPassword}</code>
+            </span>
+            <button className="pill-btn" onClick={() => setGeneratedPassword("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {vaultEntries.length > 0 && (
           <input
             className="text-input"
@@ -913,86 +1480,363 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  // Default: browzzer://newtab
-  return (
-    <div className="newtab-hero">
-      <div className="newtab-center-mark">
-        <IconNewTabMark size={44} />
-      </div>
+  // Default: browzzer://newtab (UX Pilot cyber-green homescreen)
+  const formatRelativeAgo = (ts: number): string => {
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "Just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    return `${Math.floor(diffHr / 24)}d ago`;
+  };
 
-      <div className="newtab-search-wrap">
-        <form
-          className="newtab-search-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
-              selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
-            } else if (query.trim()) {
-              onNavigate(query.trim());
-            }
-          }}
-        >
-          <IconSearch size={15} />
-          <input
-            value={query}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (newtabSuggestions.length === 0) return;
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setSelectedNewtabIdx((i) =>
-                  i <= 0 ? newtabSuggestions.length - 1 : i - 1,
-                );
-              } else if (e.key === "Escape") {
-                setSearchFocused(false);
-                setSelectedNewtabIdx(-1);
-              }
-            }}
-            placeholder={`Search ${settings.searchEngine === "google" ? "Google" : settings.searchEngine} or enter URL...`}
-            autoFocus
-          />
-          <button type="submit" className="newtab-submit-btn" aria-label="Search or Navigate">
-            <IconChevronRight size={16} />
+  const STARTER_FAVOURITES = [
+    { id: "def-github", title: "GitHub", url: "https://github.com", sub: "github.com", pinned: true },
+    { id: "def-youtube", title: "YouTube", url: "https://youtube.com", sub: "youtube.com", pinned: true },
+    { id: "def-figma", title: "Figma", url: "https://figma.com", sub: "figma.com", pinned: true },
+    { id: "def-linear", title: "Linear", url: "https://linear.app", sub: "linear.app", pinned: true },
+    { id: "def-hn", title: "HN", url: "https://news.ycombinator.com", sub: "news.ycombinator.com", pinned: true },
+    { id: "def-notion", title: "Notion", url: "https://notion.so", sub: "notion.so", pinned: true },
+    { id: "def-spotify", title: "Spotify", url: "https://open.spotify.com", sub: "open.spotify.com", pinned: true },
+    { id: "def-reddit", title: "Reddit", url: "https://reddit.com", sub: "reddit.com", pinned: true },
+  ];
+
+  const pinnedSpeedDial = bookmarks
+    .filter((b) => b.pinnedToSpeedDial)
+    .map((b) => ({
+      id: b.id,
+      title: b.title || formatUrlParts(b.url).host,
+      url: b.url,
+      sub: formatUrlParts(b.url).host,
+      pinned: true,
+    }));
+  const seenDialHosts = new Set(pinnedSpeedDial.map((item) => item.sub));
+  const topVisitedDial = (browseTime?.records ?? [])
+    .slice()
+    .sort((a, b) => b.totalMs - a.totalMs)
+    .filter((r) => r.domain && !seenDialHosts.has(r.domain))
+    .slice(0, Math.max(0, 8 - pinnedSpeedDial.length))
+    .map((r) => ({
+      id: `bt-${r.domain}`,
+      title: r.domain,
+      url: `https://${r.domain}`,
+      sub: `${r.totalVisits} visit${r.totalVisits === 1 ? "" : "s"}`,
+      pinned: false,
+    }));
+  const realSpeedDial = [...pinnedSpeedDial, ...topVisitedDial].slice(0, 8);
+  const favouriteTiles = realSpeedDial.length > 0 ? realSpeedDial : STARTER_FAVOURITES;
+
+  const recentVisitItems = deduplicateDisplayHistory(history).slice(0, 4);
+  const fallbackRecents = [
+    { id: "rec-mdn", title: "MDN Web Docs — Web Platform", url: "https://developer.mozilla.org", host: "developer.mozilla.org", ago: "Docs" },
+    { id: "rec-vercel", title: "Vercel — Frontend Cloud", url: "https://vercel.com", host: "vercel.com", ago: "Cloud" },
+    { id: "rec-dribbble", title: "Dribbble — UI Inspiration", url: "https://dribbble.com", host: "dribbble.com", ago: "Design" },
+    { id: "rec-codepen", title: "CodePen — Frontend Sandbox", url: "https://codepen.io", host: "codepen.io", ago: "Code" },
+  ];
+
+  const shortcutLabel = api?.platform === "darwin" ? "⌘K" : "Ctrl+K";
+
+  return (
+    <div className="uxp-newtab">
+      <div className="uxp-scene" aria-hidden="true" />
+      <div className="uxp-grain" aria-hidden="true" />
+      <div className="uxp-scanlines" aria-hidden="true" />
+
+      <div className="uxp-page">
+        <header className="uxp-header">
+          <button
+            type="button"
+            className="uxp-shield-pill"
+            title={`${adblock.blockedTotal.toLocaleString()} requests blocked • Click to toggle`}
+            onClick={() => api && void api.invoke("adblock:toggle", {})}
+          >
+            <span className={`uxp-glow-dot ${adblock.enabled ? "active" : "paused"}`} />
+            <span>{adblock.enabled ? "Shield active" : "Shield paused"}</span>
           </button>
-        </form>
-        {newtabSuggestions.length > 0 && (
-          <div className="newtab-suggest-panel">
-            <SuggestionList
-              items={newtabSuggestions}
-              selectedIndex={selectedNewtabIdx}
-              onSelect={selectNewtabSuggestion}
+
+          <div className="uxp-header-actions">
+            <button
+              type="button"
+              className={`uxp-pill-btn ${newtabPanel === "pin" ? "active" : ""}`}
+              onClick={() => setNewtabPanel((p) => (p === "pin" ? null : "pin"))}
+            >
+              <IconPlus size={11} />
+              <span>Pin site</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Customize New Tab & Quick Pages"
+              title="Quick Navigation & Customize"
+              className={`uxp-icon-btn ${newtabPanel === "customize" ? "active" : ""}`}
+              onClick={() => setNewtabPanel((p) => (p === "customize" ? null : "customize"))}
+            >
+              <IconSliders size={13} />
+            </button>
+          </div>
+        </header>
+
+        {newtabPanel === "pin" && (
+          <form
+            className="uxp-inline-panel"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!api || !pinUrlInput.trim()) return;
+              const raw = pinUrlInput.trim();
+              const normalized = raw.includes("://") ? raw : `https://${raw}`;
+              let defaultTitle = raw;
+              try {
+                defaultTitle = new URL(normalized).hostname.replace(/^www\./, "");
+              } catch {
+                // Keep raw fallback
+              }
+              const title = pinTitleInput.trim() || defaultTitle;
+              const existing = bookmarks.some((b) => b.url === normalized);
+              if (!existing) {
+                await api.invoke("bookmarks:toggle", { url: normalized, title });
+              }
+              await api.invoke("bookmarks:update", {
+                url: normalized,
+                title,
+                pinnedToSpeedDial: true,
+              });
+              setPinUrlInput("");
+              setPinTitleInput("");
+              setNewtabPanel(null);
+            }}
+          >
+            <input
+              className="uxp-panel-input"
+              placeholder="Site URL (e.g. github.com)..."
+              value={pinUrlInput}
+              onChange={(e) => setPinUrlInput(e.target.value)}
+              autoFocus
             />
+            <input
+              className="uxp-panel-input"
+              style={{ maxWidth: 180 }}
+              placeholder="Label (optional)"
+              value={pinTitleInput}
+              onChange={(e) => setPinTitleInput(e.target.value)}
+            />
+            <button type="submit" className="uxp-panel-btn primary">
+              Pin to Favourites
+            </button>
+            <button
+              type="button"
+              className="uxp-panel-btn"
+              onClick={() => setNewtabPanel(null)}
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
+        {newtabPanel === "customize" && (
+          <div className="uxp-inline-panel">
+            <div className="uxp-quick-nav">
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://bookmarks")}>
+                Bookmarks
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://history")}>
+                History
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://browsetime")}>
+                Browse Time
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://downloads")}>
+                Downloads
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://apps")}>
+                Apps
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://extensions")}>
+                Extensions
+              </button>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://passwords")}>
+                Passwords
+              </button>
+              <button className="uxp-panel-btn primary" onClick={() => onNavigate("browzzer://settings")}>
+                Settings
+              </button>
+            </div>
           </div>
         )}
-      </div>
 
-      <div className="quick-chips">
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://bookmarks")}>
-          Bookmarks
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://history")}>
-          History
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://browsetime")}>
-          Browse Time
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://downloads")}>
-          Downloads
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://extensions")}>
-          Extensions
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://settings")}>
-          Settings
-        </button>
-        <button className="newtab-quick-pill" onClick={() => onNavigate("browzzer://passwords")}>
-          Passwords
-        </button>
+        <main className="uxp-main">
+          <ParticleWordmark src={browzzerWordmark} alt="Browzzer" />
+
+          <div
+            className="uxp-search-wrap"
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              e.currentTarget.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+              e.currentTarget.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+            }}
+          >
+            <div className="uxp-search-neon-ring">
+              <div className="uxp-search-cursor-glow" aria-hidden="true" />
+              <form
+                className="uxp-search-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
+                    selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
+                  } else if (query.trim()) {
+                    onNavigate(query.trim());
+                  }
+                }}
+              >
+                <span className="uxp-search-icon">
+                  <IconSearch size={15} />
+                </span>
+                <input
+                  value={query}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (newtabSuggestions.length === 0) return;
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSelectedNewtabIdx((i) =>
+                        i <= 0 ? newtabSuggestions.length - 1 : i - 1,
+                      );
+                    } else if (e.key === "Escape") {
+                      setSearchFocused(false);
+                      setSelectedNewtabIdx(-1);
+                    }
+                  }}
+                  placeholder={`Search ${settings.searchEngine === "google" ? "the web" : settings.searchEngine} or enter URL...`}
+                  aria-label="Search the web or enter URL"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="uxp-kbd-btn"
+                  title="Open Command Palette (Ctrl+K)"
+                  onClick={() => api && void api.invoke("command-palette:open", {})}
+                >
+                  {shortcutLabel}
+                </button>
+                <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
+                  <IconArrowRight size={14} />
+                </button>
+              </form>
+            </div>
+            {newtabSuggestions.length > 0 && (
+              <div className="newtab-suggest-panel uxp-suggest-panel">
+                <SuggestionList
+                  items={newtabSuggestions}
+                  selectedIndex={selectedNewtabIdx}
+                  onSelect={selectNewtabSuggestion}
+                />
+              </div>
+            )}
+          </div>
+
+          <section className="uxp-section">
+            <div className="uxp-section-hdr">
+              <h2>
+                <span className="uxp-section-icon">
+                  <IconStar size={13} />
+                </span>
+                Favourites
+              </h2>
+              <span className="uxp-mono-meta">{favouriteTiles.length} pinned</span>
+            </div>
+            <div className="uxp-fav-grid">
+              {favouriteTiles.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="uxp-fav-card"
+                  title={item.url}
+                  onClick={() => onNavigate(item.url)}
+                >
+                  <span className="uxp-fav-icon">
+                    <SiteLogo pageUrl={item.url} size={20} />
+                  </span>
+                  <span className="uxp-fav-title">{item.title}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="uxp-section">
+            <div className="uxp-section-hdr">
+              <h2>
+                <span className="uxp-section-icon">
+                  <IconClock size={13} />
+                </span>
+                Recent visits
+              </h2>
+              <button
+                type="button"
+                className="uxp-mono-link"
+                onClick={() => onNavigate("browzzer://history")}
+              >
+                {recentVisitItems.length > 0 ? "Today" : "Suggested"}
+              </button>
+            </div>
+            <div className="uxp-recent-grid">
+              {recentVisitItems.length > 0
+                ? recentVisitItems.map((item) => {
+                    const parts = formatUrlParts(item.url);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="uxp-recent-card"
+                        title={item.url}
+                        onClick={() => onNavigate(item.url)}
+                      >
+                        <span className="uxp-recent-icon">
+                          <SiteLogo pageUrl={item.url} size={16} />
+                        </span>
+                        <span className="uxp-recent-main">
+                          <span className="uxp-recent-title">{item.title || parts.host}</span>
+                          <span className="uxp-recent-host">{parts.host}</span>
+                        </span>
+                        <span className="uxp-recent-time">{formatRelativeAgo(item.visitedAt)}</span>
+                      </button>
+                    );
+                  })
+                : fallbackRecents.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="uxp-recent-card"
+                      title={item.url}
+                      onClick={() => onNavigate(item.url)}
+                    >
+                      <span className="uxp-recent-icon">
+                        <SiteLogo pageUrl={item.url} size={16} />
+                      </span>
+                      <span className="uxp-recent-main">
+                        <span className="uxp-recent-title">{item.title}</span>
+                        <span className="uxp-recent-host">{item.host}</span>
+                      </span>
+                      <span className="uxp-recent-time">{item.ago}</span>
+                    </button>
+                  ))}
+            </div>
+          </section>
+        </main>
+
+        <footer className="uxp-footer">
+          <span>browzzer v1.1</span>
+          <button
+            type="button"
+            className="uxp-footer-hint"
+            onClick={() => api && void api.invoke("command-palette:open", {})}
+          >
+            Press <span>{shortcutLabel}</span> for command palette
+          </button>
+        </footer>
       </div>
     </div>
   );

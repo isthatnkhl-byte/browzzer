@@ -1,0 +1,266 @@
+import http from "node:http";
+import https from "node:https";
+import { BrowserWindow, type Session, type WebContents } from "electron";
+import type { InstalledWebApp, PwaCandidate } from "../../../shared/types";
+
+interface RawManifest {
+  name?: unknown;
+  short_name?: unknown;
+  start_url?: unknown;
+  theme_color?: unknown;
+  display?: unknown;
+  icons?: Array<{ src?: unknown; sizes?: unknown; type?: unknown }>;
+}
+
+/**
+ * Resolves parsed Web App Manifest JSON into a clean PwaCandidate.
+ */
+export function parseWebAppManifest(
+  manifestJson: unknown,
+  manifestUrl: string,
+  pageUrl: string,
+  fallbackTitle: string,
+): PwaCandidate {
+  const m = (manifestJson && typeof manifestJson === "object" ? manifestJson : {}) as RawManifest;
+  const pageParsed = new URL(pageUrl);
+
+  const rawName =
+    typeof m.short_name === "string" && m.short_name.trim()
+      ? m.short_name.trim()
+      : typeof m.name === "string" && m.name.trim()
+        ? m.name.trim()
+        : fallbackTitle || pageParsed.hostname.replace(/^www\./, "");
+
+  let startUrl = pageUrl;
+  if (typeof m.start_url === "string" && m.start_url.trim()) {
+    try {
+      const resolved = new URL(m.start_url.trim(), manifestUrl);
+      if (resolved.origin === pageParsed.origin) {
+        startUrl = resolved.toString();
+      }
+    } catch {
+      // Keep pageUrl fallback
+    }
+  }
+
+  let iconUrl: string | undefined;
+  if (Array.isArray(m.icons) && m.icons.length > 0) {
+    const valid = m.icons.filter((ic) => typeof ic?.src === "string" && ic.src.trim().length > 0);
+    if (valid.length > 0) {
+      valid.sort((a, b) => {
+        const sizeA = parseInt(String(a.sizes || "0"), 10) || 0;
+        const sizeB = parseInt(String(b.sizes || "0"), 10) || 0;
+        return Math.abs(sizeA - 192) - Math.abs(sizeB - 192);
+      });
+      try {
+        iconUrl = new URL(String(valid[0].src), manifestUrl).toString();
+      } catch {
+        iconUrl = undefined;
+      }
+    }
+  }
+
+  const themeColor =
+    typeof m.theme_color === "string" && /^#[0-9a-f]{3,8}$/i.test(m.theme_color.trim())
+      ? m.theme_color.trim()
+      : undefined;
+
+  return {
+    name: rawName,
+    startUrl,
+    scopeOrigin: pageParsed.origin,
+    iconUrl,
+    themeColor,
+    hasManifest: true,
+  };
+}
+
+function fetchJsonText(targetUrl: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const mod = targetUrl.startsWith("https://") ? https : http;
+    const req = mod.get(targetUrl, { timeout: 3500 }, (res) => {
+      const code = res.statusCode ?? 0;
+      if (code < 200 || code >= 300) {
+        res.resume();
+        reject(new Error(`HTTP ${code}`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch (err) {
+          reject(err);
+        }
+      });
+      res.on("error", reject);
+    });
+    req.on("timeout", () => req.destroy(new Error("Manifest timeout")));
+    req.on("error", reject);
+  });
+}
+
+/**
+ * Inspects a live WebContents for a Web App Manifest and basic metadata.
+ */
+export async function inspectInstallablePage(wc: WebContents): Promise<PwaCandidate | undefined> {
+  if (!wc || wc.isDestroyed()) return undefined;
+  const pageUrl = wc.getURL();
+  if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) {
+    return undefined;
+  }
+
+  try {
+    const domMeta = (await wc.executeJavaScript(
+      `(() => {
+        const man = document.querySelector('link[rel="manifest"]');
+        const ico = document.querySelector('link[rel~="icon"]');
+        const theme = document.querySelector('meta[name="theme-color"]');
+        const appName = document.querySelector('meta[name="application-name"]');
+        return {
+          manifestHref: man ? man.href : '',
+          faviconHref: ico ? ico.href : '',
+          themeColor: theme ? (theme.getAttribute('content') || '') : '',
+          title: (appName && appName.getAttribute('content')) || document.title || ''
+        };
+      })()`,
+      true,
+    )) as {
+      manifestHref?: string;
+      faviconHref?: string;
+      themeColor?: string;
+      title?: string;
+    };
+
+    const parsed = new URL(pageUrl);
+    const fallbackTitle =
+      (domMeta?.title || "").trim() || parsed.hostname.replace(/^www\./, "");
+
+    if (domMeta?.manifestHref) {
+      try {
+        const manifestJson = await fetchJsonText(domMeta.manifestHref);
+        const cand = parseWebAppManifest(manifestJson, domMeta.manifestHref, pageUrl, fallbackTitle);
+        if (!cand.iconUrl && domMeta.faviconHref) cand.iconUrl = domMeta.faviconHref;
+        return cand;
+      } catch {
+        // Fall through to metadata candidate if manifest fetch fails (e.g. auth-gated)
+      }
+    }
+
+    return {
+      name: fallbackTitle,
+      startUrl: pageUrl,
+      scopeOrigin: parsed.origin,
+      iconUrl: domMeta?.faviconHref || undefined,
+      themeColor:
+        domMeta?.themeColor && /^#[0-9a-f]{3,8}$/i.test(domMeta.themeColor.trim())
+          ? domMeta.themeColor.trim()
+          : undefined,
+      hasManifest: Boolean(domMeta?.manifestHref),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Manages standalone chromeless app windows backed by workspace isolated sessions.
+ */
+export class PwaWindowManager {
+  private readonly windows = new Map<string, BrowserWindow>();
+  private readonly resolveSession: (workspaceId: string) => Session;
+  private readonly tabPreloadPath: string;
+  private readonly onOpenExternalUrl: (url: string, workspaceId: string) => void;
+
+  constructor(opts: {
+    resolveSession: (workspaceId: string) => Session;
+    tabPreloadPath: string;
+    onOpenExternalUrl: (url: string, workspaceId: string) => void;
+  }) {
+    this.resolveSession = opts.resolveSession;
+    this.tabPreloadPath = opts.tabPreloadPath;
+    this.onOpenExternalUrl = opts.onOpenExternalUrl;
+  }
+
+  get openCount(): number {
+    return this.windows.size;
+  }
+
+  launch(appRecord: InstalledWebApp): BrowserWindow | null {
+    const existing = this.windows.get(appRecord.id);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.focus();
+      return existing;
+    }
+
+    const ses = this.resolveSession(appRecord.workspaceId);
+    const win = new BrowserWindow({
+      width: 1180,
+      height: 780,
+      minWidth: 480,
+      minHeight: 400,
+      autoHideMenuBar: true,
+      title: appRecord.name,
+      backgroundColor: appRecord.themeColor || "#101116",
+      webPreferences: {
+        session: ses,
+        preload: this.tabPreloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: true,
+      },
+    });
+    if (typeof win.setMenuBarVisibility === "function") {
+      win.setMenuBarVisibility(false);
+    }
+
+    const wc = win.webContents;
+    if (typeof wc.getUserAgent === "function" && typeof wc.setUserAgent === "function") {
+      const cleanUa = wc
+        .getUserAgent()
+        .replace(/\s*Electron\/[\d.]+/, "")
+        .replace(/\s*Browzzer\/[\d.]+/, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+      wc.setUserAgent(cleanUa);
+    }
+
+    wc.setWindowOpenHandler(({ url: nextUrl }) => {
+      if (!nextUrl || (!nextUrl.startsWith("http://") && !nextUrl.startsWith("https://"))) {
+        return { action: "deny" };
+      }
+      try {
+        if (new URL(nextUrl).origin === appRecord.scopeOrigin) {
+          void wc.loadURL(nextUrl).catch(() => {});
+          return { action: "deny" };
+        }
+      } catch {
+        // Fall through
+      }
+      this.onOpenExternalUrl(nextUrl, appRecord.workspaceId);
+      return { action: "deny" };
+    });
+
+    win.on("closed", () => {
+      this.windows.delete(appRecord.id);
+    });
+
+    this.windows.set(appRecord.id, win);
+    void win.loadURL(appRecord.startUrl).catch(() => {});
+    return win;
+  }
+
+  closeAll(): void {
+    for (const win of this.windows.values()) {
+      try {
+        if (!win.isDestroyed()) win.close();
+      } catch {
+        // Ignore
+      }
+    }
+    this.windows.clear();
+  }
+}

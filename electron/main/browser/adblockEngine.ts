@@ -8,7 +8,7 @@ import {
   type RequestType,
 } from "@ghostery/adblocker";
 import type { Session, WebContents } from "electron";
-import type { AdblockStats, ExtensionInfo } from "../../../shared/types";
+import type { AdblockStats, BlockedRequestLogEntry, ExtensionInfo } from "../../../shared/types";
 
 /**
  * Known adblock extensions detected for hand-off awareness.
@@ -404,6 +404,8 @@ export class AdblockEngine {
 
   private readonly blockedCountByWcId = new Map<number, number>();
   private readonly blockedHostsByWcId = new Map<number, Set<string>>();
+  private readonly blockedLogsByWcId = new Map<number, BlockedRequestLogEntry[]>();
+  private allowedHosts = new Set<string>();
   private readonly tabPageUrlByWcId = new Map<number, string>();
   private readonly attachedSessions = new WeakSet<Session>();
   private readonly agentControlledWcIds = new Set<number>();
@@ -638,6 +640,21 @@ export class AdblockEngine {
               this.blockedHostsByWcId.set(wcId, set);
             }
             if (set.size < 25) set.add(host);
+
+            let logs = this.blockedLogsByWcId.get(wcId);
+            if (!logs) {
+              logs = [];
+              this.blockedLogsByWcId.set(wcId, logs);
+            }
+            logs.unshift({
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              url: details.url,
+              host,
+              resourceType: details.resourceType || "other",
+              rule: match.rule || "matched-filter",
+              timestamp: Date.now(),
+            });
+            if (logs.length > 60) logs.length = 60;
           } catch {
             // Ignore malformed URL
           }
@@ -856,6 +873,10 @@ export class AdblockEngine {
     if (pageSite && this.exceptedSites.includes(pageSite)) {
       return { blocked: false };
     }
+    const cleanReqHost = reqParsed.hostname.toLowerCase();
+    if (this.allowedHosts.has(cleanReqHost)) {
+      return { blocked: false };
+    }
 
     const normalizedType = normalizeResourceType(resourceType);
     const cacheKey = `${pageSite || ""}|${normalizedType}|${requestUrl}`;
@@ -1010,7 +1031,28 @@ export class AdblockEngine {
   resetTabCounter(wcId: number, pageUrl = ""): void {
     this.blockedCountByWcId.set(wcId, 0);
     this.blockedHostsByWcId.set(wcId, new Set());
+    this.blockedLogsByWcId.set(wcId, []);
     if (pageUrl) this.tabPageUrlByWcId.set(wcId, pageUrl);
+  }
+
+  clearTabLogs(wcId: number | null): void {
+    if (wcId === null) return;
+    this.blockedLogsByWcId.set(wcId, []);
+  }
+
+  setAllowedHosts(hosts: string[]): void {
+    this.allowedHosts = new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
+    this.recentMatchCache.clear();
+  }
+
+  toggleAllowedHost(host: string, allow = true): string[] {
+    const clean = (host || "").trim().toLowerCase();
+    if (clean) {
+      if (allow) this.allowedHosts.add(clean);
+      else this.allowedHosts.delete(clean);
+      this.recentMatchCache.clear();
+    }
+    return [...this.allowedHosts].sort();
   }
 
   setEnabled(enabled: boolean): AdblockStats {
@@ -1022,10 +1064,11 @@ export class AdblockEngine {
     return stats;
   }
 
-  applyWorkspaceConfig(enabled: boolean, exceptedSites: string[]): void {
+  applyWorkspaceConfig(enabled: boolean, exceptedSites: string[], allowedHosts: string[] = []): void {
     this.enabled = enabled;
     this.statusKind = enabled ? "active" : "disabled";
     this.exceptedSites = [...exceptedSites];
+    this.allowedHosts = new Set(allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
     this.recentMatchCache.clear();
   }
 
@@ -1064,6 +1107,8 @@ export class AdblockEngine {
         activeWcId !== null ? this.blockedCountByWcId.get(activeWcId) ?? 0 : 0,
       blockedHostsOnActiveTab:
         activeWcId !== null ? [...(this.blockedHostsByWcId.get(activeWcId) ?? [])] : [],
+      blockedLogsOnActiveTab:
+        activeWcId !== null ? (this.blockedLogsByWcId.get(activeWcId) ?? []).slice(0, 35) : [],
       exceptedSites: [...this.exceptedSites],
       isActiveTabExcepted: Boolean(site && this.exceptedSites.includes(site)),
       ruleCount: this.getTotalRulesCount(),

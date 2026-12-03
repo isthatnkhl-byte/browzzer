@@ -11,9 +11,14 @@ import type {
   GroupLayoutPreset,
   GroupRatios,
   HistoryRecord,
+  InstalledWebApp,
   IPCStateSnapshotMap,
   PeekState,
+  PendingPermissionPrompt,
   PendingVaultSavePrompt,
+  PermissionDecision,
+  SavedSessionCollection,
+  SitePermissionKind,
   TabGroupRecord,
   TabSnapshot,
   UserRequestAnswer,
@@ -36,16 +41,37 @@ import { SmtcController } from "./components/SmtcController";
 import { SuggestionList } from "./components/SuggestionList";
 import {
   BrowzzerEmblem,
+  IconAppWindow,
   IconBack,
   IconBot,
   IconClock,
   IconClose,
+  IconCommand,
+  IconContainer,
   IconDownload,
+  IconExpand,
+  IconExternal,
   IconForward,
   IconHistory,
   IconHome,
+  IconKey,
+  IconLayers,
+  IconLayoutCols,
+  IconLayoutFocusLeft,
+  IconLayoutFocusRight,
+  IconLayoutFocusTop,
+  IconLayoutMultiCols,
+  IconLayoutRows,
   IconLock,
+  IconMediaGrid,
+  IconMoon,
+  IconMusic,
+  IconPause,
+  IconPin,
+  IconPip,
+  IconPlay,
   IconPlus,
+  IconPuzzle,
   IconReload,
   IconSearch,
   IconSettings,
@@ -53,6 +79,7 @@ import {
   IconSidebar,
   IconSplit,
   IconStar,
+  IconSwap,
   IconTerminal,
   IconVolume,
   IconWinMaximize,
@@ -71,6 +98,21 @@ const ACCENT_MAP: Record<BrowserSettings["accentPreset"], string> = {
   amber: "#f59e0b",
   rose: "#ec4899",
 };
+
+function formatSpeed(bytesPerSec?: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return "";
+  if (bytesPerSec < 1024) return `${bytesPerSec} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatEta(seconds?: number): string {
+  if (!seconds || seconds <= 0) return "";
+  if (seconds < 60) return `${seconds}s left`;
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}m ${secs}s left`;
+}
 
 const api = window.browzzerAPI;
 
@@ -98,17 +140,16 @@ export const App: React.FC = () => {
     pendingSave: PendingVaultSavePrompt | null;
     encryptionAvailable: boolean;
   }>({ entries: [], pendingSave: null, encryptionAvailable: true });
+  const [permissionsState, setPermissionsState] = useState<{
+    originPermissions: Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>>;
+    pendingPrompt: PendingPermissionPrompt | null;
+  }>({ originPermissions: {}, pendingPrompt: null });
+  const [rememberPermission, setRememberPermission] = useState(true);
+  const [generatedPwdNote, setGeneratedPwdNote] = useState<string>("");
   const [pendingWorkspaceSetup, setPendingWorkspaceSetup] = useState<{
     workspaceId: string;
     previousWorkspaceId: string;
   } | null>(null);
-  const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
-
-  useEffect(() => {
-    const handleCloseMenu = () => setTabContextMenu(null);
-    window.addEventListener("click", handleCloseMenu);
-    return () => window.removeEventListener("click", handleCloseMenu);
-  }, []);
 
   const [settings, setSettings] = useState<BrowserSettings>({
     theme: "dark",
@@ -120,6 +161,7 @@ export const App: React.FC = () => {
     websiteZoom: {},
     mobileEmulation: "none",
     hibernationTimeoutMinutes: 20,
+    askDownloadLocation: false,
     ai: {
       provider: "anthropic",
       model: "claude-sonnet-4-5",
@@ -132,6 +174,13 @@ export const App: React.FC = () => {
   const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>([]);
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
+  const [savedSessions, setSavedSessions] = useState<SavedSessionCollection[]>([]);
+  const [installedApps, setInstalledApps] = useState<InstalledWebApp[]>([]);
+  const [sessionNameInput, setSessionNameInput] = useState("");
+  const [cleanupStatus, setCleanupStatus] = useState("");
+  const [completedDownloadToast, setCompletedDownloadToast] = useState<DownloadRecord | null>(null);
+  const prevDownloadsRef = useRef<Map<string, DownloadRecord["state"]>>(new Map());
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [extensions, setExtensions] = useState<ExtensionInfo[]>([]);
   const [browseTime, setBrowseTime] = useState<{
     records: BrowseTimeRecord[];
@@ -164,6 +213,15 @@ export const App: React.FC = () => {
     visible: false,
   });
   const [shieldSyncNote, setShieldSyncNote] = useState<string>("");
+  const [shieldSubTab, setShieldSubTab] = useState<"log" | "network">("log");
+  const [proxyModeDraft, setProxyModeDraft] = useState<"direct" | "manual">("direct");
+  const [proxyRulesDraft, setProxyRulesDraft] = useState("");
+  const [proxyBypassDraft, setProxyBypassDraft] = useState("localhost,127.0.0.1,<local>");
+  const [dohPresetDraft, setDohPresetDraft] = useState<
+    "system" | "cloudflare" | "quad9" | "google" | "nextdns" | "custom"
+  >("system");
+  const [dohCustomDraft, setDohCustomDraft] = useState("");
+  const [networkApplyNote, setNetworkApplyNote] = useState("");
   const [readerMarkdown, setReaderMarkdown] = useState<string | null>(null);
   const [copiedHighlightNote, setCopiedHighlightNote] = useState<string>("");
 
@@ -201,15 +259,9 @@ export const App: React.FC = () => {
   const [remoteSuggestions, setRemoteSuggestions] = useState<string[]>([]);
   const [selectedSuggestIdx, setSelectedSuggestIdx] = useState(-1);
   const [activeDrawer, setActiveDrawer] = useState<
-    null | "shield" | "downloads" | "new-workspace" | "reader" | "audio-mixer" | "vault"
+    null | "shield" | "downloads" | "new-workspace" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
   >(null);
   const [newWsName, setNewWsName] = useState("");
-  const [showBootSplash, setShowBootSplash] = useState(true);
-
-  useEffect(() => {
-    const t = setTimeout(() => setShowBootSplash(false), 520);
-    return () => clearTimeout(t);
-  }, []);
 
   const primaryViewportRef = useRef<HTMLDivElement | null>(null);
   const secondaryViewportRef = useRef<HTMLDivElement | null>(null);
@@ -217,19 +269,26 @@ export const App: React.FC = () => {
   const groupedStageRef = useRef<HTMLDivElement | null>(null);
   const paneViewportRefs = useRef<(HTMLDivElement | null)[]>([null, null, null, null]);
   const peekViewportRef = useRef<HTMLDivElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const colResizerRef = useRef<HTMLDivElement | null>(null);
+  const rowResizerRef = useRef<HTMLDivElement | null>(null);
+
+  const hoverShowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverPreviewActiveRef = useRef(false);
 
   const [dragState, setDragState] = useState<{
     tabId: string;
     startX: number;
     startY: number;
-    curX: number;
-    curY: number;
     active: boolean;
     thumbnails: Record<string, string>;
     hoveredTargetId: string | null;
+    reorderTarget: { targetTabId: string; position: "before" | "after" } | null;
   } | null>(null);
   const dragStateRef = useRef(dragState);
   dragStateRef.current = dragState;
+  const dragCoordsRef = useRef({ x: 0, y: 0 });
 
   // Subscribe to all ipc:state topics
   useEffect(() => {
@@ -252,10 +311,19 @@ export const App: React.FC = () => {
     void api.getStateSnapshot("tabs.state").then((d) => d && applyTabs(d));
     void api.getStateSnapshot("peek.state").then((d) => d && setPeekState(d));
     void api.getStateSnapshot("vault.state").then((d) => d && setVaultState(d));
+    void api.getStateSnapshot("permissions.state").then((d) => d && setPermissionsState(d));
+    void api.getStateSnapshot("sessions.state").then((d) => d && setSavedSessions(d.collections));
+    void api.getStateSnapshot("apps.state").then((d) => d && setInstalledApps(d.apps));
     void api.getStateSnapshot("settings.state").then((d) => d && setSettings(d));
     void api.getStateSnapshot("bookmarks.state").then((d) => d && setBookmarks(d.bookmarks));
     void api.getStateSnapshot("history.state").then((d) => d && setHistory(d.history));
-    void api.getStateSnapshot("downloads.state").then((d) => d && setDownloads(d.downloads));
+    void api.getStateSnapshot("downloads.state").then((d) => {
+      if (!d) return;
+      for (const dl of d.downloads) {
+        prevDownloadsRef.current.set(dl.id, dl.state);
+      }
+      setDownloads(d.downloads);
+    });
     void api.getStateSnapshot("adblock.state").then((d) => d && setAdblock(d));
     void api.getStateSnapshot("find.state").then((d) => d && setFindState(d));
     void api.getStateSnapshot("extensions.state").then((d) => d && setExtensions(d.extensions));
@@ -292,7 +360,22 @@ export const App: React.FC = () => {
       api.subscribeState("settings.state", setSettings),
       api.subscribeState("bookmarks.state", (d) => setBookmarks(d.bookmarks)),
       api.subscribeState("history.state", (d) => setHistory(d.history)),
-      api.subscribeState("downloads.state", (d) => setDownloads(d.downloads)),
+      api.subscribeState("downloads.state", (d) => {
+        for (const dl of d.downloads) {
+          const prevState = prevDownloadsRef.current.get(dl.id);
+          if (dl.state === "completed" && prevState === "progressing") {
+            setCompletedDownloadToast(dl);
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = setTimeout(() => {
+              setCompletedDownloadToast(null);
+            }, 6000);
+          }
+          prevDownloadsRef.current.set(dl.id, dl.state);
+        }
+        setDownloads(d.downloads);
+      }),
+      api.subscribeState("sessions.state", (d) => setSavedSessions(d.collections)),
+      api.subscribeState("apps.state", (d) => setInstalledApps(d.apps)),
       api.subscribeState("adblock.state", setAdblock),
       api.subscribeState("find.state", setFindState),
       api.subscribeState("extensions.state", (d) => setExtensions(d.extensions)),
@@ -305,6 +388,10 @@ export const App: React.FC = () => {
       api.subscribeState("ytmusic.state", (d) => setYtMusicOpen(d.isOpen)),
       api.subscribeState("peek.state", setPeekState),
       api.subscribeState("vault.state", setVaultState),
+      api.subscribeState("permissions.state", (d) => {
+        setPermissionsState(d);
+        setRememberPermission(true);
+      }),
     ];
     return () => unsubs.forEach((u) => u());
   }, []);
@@ -315,6 +402,22 @@ export const App: React.FC = () => {
     const hex = ACCENT_MAP[settings.accentPreset] || "#8b5cf6";
     document.documentElement.style.setProperty("--accent", hex);
   }, [settings.theme, settings.accentPreset]);
+
+  // Sync workspace network draft fields when settings update
+  useEffect(() => {
+    const net = settings.networkConfig;
+    setProxyModeDraft(net?.proxyMode ?? "direct");
+    setProxyRulesDraft(net?.proxyRules ?? "");
+    setProxyBypassDraft(net?.proxyBypassRules ?? "localhost,127.0.0.1,<local>");
+    setDohPresetDraft(net?.dohPreset ?? "system");
+    setDohCustomDraft(net?.dohCustomUrl ?? "");
+  }, [
+    settings.networkConfig?.proxyMode,
+    settings.networkConfig?.proxyRules,
+    settings.networkConfig?.proxyBypassRules,
+    settings.networkConfig?.dohPreset,
+    settings.networkConfig?.dohCustomUrl,
+  ]);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
@@ -477,6 +580,9 @@ export const App: React.FC = () => {
     // because viewport div size doesn't change, leaving new tab at 0x0.
     pendingWorkspaceSetup,
     vaultState.pendingSave?.id,
+    permissionsState.pendingPrompt?.id,
+    completedDownloadToast?.id,
+    activeTab?.isInPip,
   ]);
 
   // Sync Link Peek WebContentsView bounds & Escape-to-close
@@ -514,10 +620,35 @@ export const App: React.FC = () => {
   const audibleTabs = useMemo(
     () =>
       tabs.filter(
-        (t) => t.isAudible || t.isAudioMuted || (t.volume !== undefined && t.volume < 0.99),
+        (t) => t.isAudible || t.isAudioMuted || t.isInPip || (t.volume !== undefined && t.volume < 0.99),
       ),
     [tabs],
   );
+
+  const downloadSummary = useMemo(() => {
+    const active = downloads.filter((d) => d.state === "progressing");
+    if (active.length === 0) return { activeCount: 0, progress: 0 };
+    const total = active.reduce((acc, d) => acc + Math.max(0, d.totalBytes), 0);
+    const received = active.reduce((acc, d) => acc + Math.max(0, d.receivedBytes), 0);
+    const progress = total > 0 ? Math.min(1, received / total) : 0.35;
+    return { activeCount: active.length, progress };
+  }, [downloads]);
+
+  const activeOriginInstalledApp = useMemo(() => {
+    if (!activeTab || (!activeTab.url.startsWith("http://") && !activeTab.url.startsWith("https://"))) {
+      return null;
+    }
+    try {
+      const origin = new URL(activeTab.url).origin;
+      return (
+        installedApps.find(
+          (a) => a.scopeOrigin === origin && a.workspaceId === activeTab.workspaceId,
+        ) ?? null
+      );
+    } catch {
+      return null;
+    }
+  }, [activeTab?.url, activeTab?.workspaceId, installedApps]);
 
   const activeOriginVaultEntries = useMemo(() => {
     if (!activeTab || activeTab.url.startsWith("browzzer://")) return [];
@@ -529,25 +660,128 @@ export const App: React.FC = () => {
     }
   }, [activeTab?.url, vaultState.entries]);
 
-  // Sidebar / Pane-header Drag-and-Drop to Group Tabs (up to 4 simultaneous tabs)
+  const hideTabHoverPreviewNow = () => {
+    if (hoverShowTimerRef.current) {
+      clearTimeout(hoverShowTimerRef.current);
+      hoverShowTimerRef.current = null;
+    }
+    if (hoverHideTimerRef.current) {
+      clearTimeout(hoverHideTimerRef.current);
+      hoverHideTimerRef.current = null;
+    }
+    if (hoverPreviewActiveRef.current) {
+      hoverPreviewActiveRef.current = false;
+      void api.invoke("tabs:hover-preview-hide", {});
+    }
+  };
+
+  const scheduleTabHoverPreview = (
+    target: { tabId?: string; groupId?: string },
+    anchorEl: HTMLElement | null,
+  ) => {
+    if (!anchorEl || dragStateRef.current || peekState.isOpen) return;
+    if (hoverHideTimerRef.current) {
+      clearTimeout(hoverHideTimerRef.current);
+      hoverHideTimerRef.current = null;
+    }
+    if (hoverShowTimerRef.current) {
+      clearTimeout(hoverShowTimerRef.current);
+      hoverShowTimerRef.current = null;
+    }
+    const r = anchorEl.getBoundingClientRect();
+    const anchorRect = {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+    };
+    const triggerShow = () => {
+      if (dragStateRef.current) return;
+      hoverPreviewActiveRef.current = true;
+      void api.invoke("tabs:hover-preview-show", {
+        ...target,
+        anchorRect,
+      });
+    };
+
+    if (hoverPreviewActiveRef.current) {
+      triggerShow();
+    } else {
+      hoverShowTimerRef.current = setTimeout(() => {
+        hoverShowTimerRef.current = null;
+        triggerShow();
+      }, 90);
+    }
+  };
+
+  const cancelTabHoverPreview = () => {
+    if (hoverShowTimerRef.current) {
+      clearTimeout(hoverShowTimerRef.current);
+      hoverShowTimerRef.current = null;
+    }
+    if (!hoverPreviewActiveRef.current || hoverHideTimerRef.current) return;
+    hoverHideTimerRef.current = setTimeout(() => {
+      hoverHideTimerRef.current = null;
+      if (hoverPreviewActiveRef.current) {
+        hoverPreviewActiveRef.current = false;
+        void api.invoke("tabs:hover-preview-hide", {});
+      }
+    }, 65);
+  };
+
+  useEffect(() => {
+    const onWinBlur = () => hideTabHoverPreviewNow();
+    window.addEventListener("blur", onWinBlur);
+    return () => {
+      window.removeEventListener("blur", onWinBlur);
+      hideTabHoverPreviewNow();
+    };
+  }, []);
+
+  // Sidebar / Pane-header Drag-and-Drop to Reorder Tabs or Group Tabs (up to 4 simultaneous tabs)
   const beginTabDrag = (tabId: string, e: React.PointerEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
+    hideTabHoverPreviewNow();
+    dragCoordsRef.current = { x: e.clientX, y: e.clientY };
     setDragState({
       tabId,
       startX: e.clientX,
       startY: e.clientY,
-      curX: e.clientX,
-      curY: e.clientY,
       active: false,
       thumbnails: {},
       hoveredTargetId: null,
+      reorderTarget: null,
     });
   };
 
   useEffect(() => {
     if (!dragState) return;
-    let previewRequested = dragState.active;
+    let previewRequested = false;
+    let ghostRaf = 0;
+
+    const hitTestReorderTarget = (
+      clientX: number,
+      clientY: number,
+      draggedTabId: string,
+    ): { targetTabId: string; position: "before" | "after" } | null => {
+      const stage = viewportStageRef.current;
+      if (stage) {
+        const sRect = stage.getBoundingClientRect();
+        if (clientX >= sRect.left - 4) return null;
+      }
+      const els = Array.from(document.querySelectorAll<HTMLElement>("[data-reorder-tab-id]"));
+      for (const el of els) {
+        const tid = el.dataset.reorderTabId;
+        if (!tid || tid === draggedTabId) continue;
+        const r = el.getBoundingClientRect();
+        if (clientY >= r.top - 4 && clientY <= r.bottom + 4) {
+          const position = clientY < r.top + r.height / 2 ? "before" : "after";
+          return { targetTabId: tid, position };
+        }
+      }
+      return null;
+    };
 
     const hitTestTarget = (clientX: number, clientY: number, tabId: string): string | null => {
       const stage = viewportStageRef.current;
@@ -575,33 +809,71 @@ export const App: React.FC = () => {
       return hit?.id ?? null;
     };
 
+    const syncGhostPosition = () => {
+      ghostRaf = 0;
+      const el = dragGhostRef.current;
+      if (el) {
+        el.style.transform = `translate3d(${dragCoordsRef.current.x + 12}px, ${dragCoordsRef.current.y + 12}px, 0)`;
+      }
+    };
+
     const onMove = (ev: PointerEvent) => {
       const cur = dragStateRef.current;
       if (!cur) return;
+      dragCoordsRef.current = { x: ev.clientX, y: ev.clientY };
       const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
-      if (!cur.active && dist < 14) return;
+      if (!cur.active && dist < 6) return;
 
-      if (!previewRequested) {
+      document.body.classList.add("is-dragging-tab");
+      if (!ghostRaf) {
+        ghostRaf = requestAnimationFrame(syncGhostPosition);
+      }
+
+      const reorderTarget = hitTestReorderTarget(ev.clientX, ev.clientY, cur.tabId);
+      const hoveredTargetId = reorderTarget ? null : hitTestTarget(ev.clientX, ev.clientY, cur.tabId);
+
+      if (hoveredTargetId && !previewRequested) {
         previewRequested = true;
         void api.invoke("tabs:drag-preview-start", {}).then((res) => {
           const thumbs = (res as { thumbnails?: Record<string, string> })?.thumbnails ?? {};
           setDragState((prev) => (prev ? { ...prev, thumbnails: thumbs } : null));
         });
+      } else if (!hoveredTargetId && previewRequested && reorderTarget) {
+        previewRequested = false;
+        void api.invoke("tabs:drag-preview-end", {});
       }
 
-      const hoveredTargetId = hitTestTarget(ev.clientX, ev.clientY, cur.tabId);
-      setDragState((prev) =>
-        prev
-          ? { ...prev, active: true, curX: ev.clientX, curY: ev.clientY, hoveredTargetId }
-          : null,
-      );
+      const reorderChanged =
+        (reorderTarget?.targetTabId ?? null) !== (cur.reorderTarget?.targetTabId ?? null) ||
+        (reorderTarget?.position ?? null) !== (cur.reorderTarget?.position ?? null);
+
+      if (!cur.active || hoveredTargetId !== cur.hoveredTargetId || reorderChanged) {
+        setDragState((prev) =>
+          prev ? { ...prev, active: true, hoveredTargetId, reorderTarget } : null,
+        );
+      }
     };
 
     const finishDrag = (commit: boolean) => {
+      if (ghostRaf) {
+        cancelAnimationFrame(ghostRaf);
+        ghostRaf = 0;
+      }
+      document.body.classList.remove("is-dragging-tab");
       const cur = dragStateRef.current;
       setDragState(null);
       if (!cur?.active) return;
-      void api.invoke("tabs:drag-preview-end", {});
+      if (previewRequested) {
+        void api.invoke("tabs:drag-preview-end", {});
+      }
+      if (commit && cur.reorderTarget) {
+        void api.invoke("tabs:reorder", {
+          tabId: cur.tabId,
+          targetTabId: cur.reorderTarget.targetTabId,
+          position: cur.reorderTarget.position,
+        });
+        return;
+      }
       if (commit && cur.hoveredTargetId) {
         const inGroup = groupedTabIds.includes(cur.tabId);
         const targets = computeSnapTargets(groupedTabs.length, inGroup);
@@ -627,6 +899,8 @@ export const App: React.FC = () => {
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey);
     return () => {
+      if (ghostRaf) cancelAnimationFrame(ghostRaf);
+      document.body.classList.remove("is-dragging-tab");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -636,28 +910,44 @@ export const App: React.FC = () => {
 
   const [resizeState, setResizeState] = useState<{
     axis: "col" | "row";
-    col: number;
-    row: number;
     thumbnails: Record<string, string>;
   } | null>(null);
-  const resizeStateRef = useRef(resizeState);
-  resizeStateRef.current = resizeState;
+  const liveResizeRatiosRef = useRef<{ col: number; row: number }>({ col: 0.5, row: 0.5 });
 
-  const startPaneResize = (axis: "col" | "row", e: React.PointerEvent) => {
+  const startPaneResize = (axis: "col" | "row", resolvedLayout: string, e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    hideTabHoverPreviewNow();
     const stage = groupedStageRef.current ?? viewportStageRef.current;
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
 
-    const initialCol = groupRatios.col;
-    const initialRow = groupRatios.row;
-    setResizeState({ axis, col: initialCol, row: initialRow, thumbnails: {} });
+    liveResizeRatiosRef.current = { col: groupRatios.col, row: groupRatios.row };
+    setResizeState({ axis, thumbnails: {} });
+    document.body.classList.add("is-resizing-panes");
 
     void api.invoke("tabs:drag-preview-start", {}).then((res) => {
       const thumbs = (res as { thumbnails?: Record<string, string> })?.thumbnails ?? {};
       setResizeState((prev) => (prev ? { ...prev, thumbnails: thumbs } : null));
     });
+
+    let rafId = 0;
+    const applyLiveCss = () => {
+      rafId = 0;
+      const stageEl = groupedStageRef.current;
+      const { col, row } = liveResizeRatiosRef.current;
+      if (stageEl) {
+        stageEl.style.setProperty("--group-col", `${(col * 100).toFixed(2)}%`);
+        stageEl.style.setProperty("--group-row", `${(row * 100).toFixed(2)}%`);
+      }
+      if (axis === "col" && colResizerRef.current) {
+        const pct = (resolvedLayout === "focus-right" ? 1 - col : col) * 100;
+        colResizerRef.current.style.left = `calc(${pct.toFixed(2)}% - 5px)`;
+      }
+      if (axis === "row" && rowResizerRef.current) {
+        rowResizerRef.current.style.top = `calc(${(row * 100).toFixed(2)}% - 5px)`;
+      }
+    };
 
     const onMove = (ev: PointerEvent) => {
       const ratio =
@@ -665,30 +955,27 @@ export const App: React.FC = () => {
           ? (ev.clientX - rect.left) / rect.width
           : (ev.clientY - rect.top) / rect.height;
       const clamped = Math.max(0.2, Math.min(0.8, ratio));
-      setResizeState((prev) =>
-        prev
-          ? {
-              ...prev,
-              col: axis === "col" ? clamped : prev.col,
-              row: axis === "row" ? clamped : prev.row,
-            }
-          : null,
-      );
+      if (axis === "col") {
+        liveResizeRatiosRef.current.col = clamped;
+      } else {
+        liveResizeRatiosRef.current.row = clamped;
+      }
+      if (!rafId) {
+        rafId = requestAnimationFrame(applyLiveCss);
+      }
     };
 
     const onUp = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.body.classList.remove("is-resizing-panes");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
-      const finalState = resizeStateRef.current;
+      const { col, row } = liveResizeRatiosRef.current;
       setResizeState(null);
-      if (finalState) {
-        void api
-          .invoke("tabs:group-resize", { col: finalState.col, row: finalState.row })
-          .then(() => api.invoke("tabs:drag-preview-end", {}));
-      } else {
-        void api.invoke("tabs:drag-preview-end", {});
-      }
+      void api
+        .invoke("tabs:group-resize", { col, row })
+        .then(() => api.invoke("tabs:drag-preview-end", {}));
     };
 
     window.addEventListener("pointermove", onMove);
@@ -751,16 +1038,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      {showBootSplash && (
-        <div className="boot-splash" aria-hidden="true">
-          <div className="boot-splash-card">
-            <BrowzzerEmblem size={42} />
-            <span className="boot-splash-wordmark">Browzzer</span>
-            <div className="boot-splash-bar" />
-          </div>
-        </div>
-      )}
-
       {/* Custom Frameless Titlebar */}
       {!windowState.isHtmlFullscreen && (
       <header className="titlebar">
@@ -773,20 +1050,40 @@ export const App: React.FC = () => {
         </div>
         <div className="titlebar-right">
           <button
+            className="pill-btn"
+            title="Command Palette (Ctrl+K)"
+            onClick={() => void api.invoke("command-palette:open", {})}
+          >
+            <IconCommand size={13} />
+            <span>Ctrl+K</span>
+          </button>
+          <button
+            className={`pill-btn ${activeDrawer === "sessions" ? "primary" : ""}`}
+            title="Saved Sessions & Collections"
+            onClick={() =>
+              setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
+            }
+          >
+            <IconLayers size={13} />
+            {savedSessions.length > 0 && <span>{savedSessions.length}</span>}
+          </button>
+          <button
             className={`pill-btn ${activeDrawer === "audio-mixer" ? "primary" : ""}`}
-            title="Per-Tab Audio Mixer"
+            title="Tab Media & Audio Hub"
             onClick={() =>
               setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
             }
           >
-            🔊{audibleTabs.length > 0 ? ` ${audibleTabs.length}` : ""}
+            <IconVolume size={13} />
+            {audibleTabs.length > 0 && <span>{audibleTabs.length}</span>}
           </button>
           <button
             className={`pill-btn ${activeDrawer === "vault" ? "primary" : ""}`}
             title="Workspace Password Vault"
             onClick={() => setActiveDrawer((d) => (d === "vault" ? null : "vault"))}
           >
-            🔑{activeOriginVaultEntries.length > 0 ? ` ${activeOriginVaultEntries.length}` : ""}
+            <IconKey size={13} />
+            {activeOriginVaultEntries.length > 0 && <span>{activeOriginVaultEntries.length}</span>}
           </button>
           <button
             className={`media-pill ${showSmtc ? "active" : ""} ${smtcState.status === "Playing" ? "playing" : ""}`}
@@ -797,7 +1094,7 @@ export const App: React.FC = () => {
             }
             onClick={() => setShowSmtc((v) => !v)}
           >
-            ⊞
+            <IconMediaGrid size={12} />
             {smtcState.status === "Playing" && <span className="media-pulse-dot" />}
             <span className="media-pill-text">
               {smtcState.title ? smtcState.title : "Media"}
@@ -808,7 +1105,8 @@ export const App: React.FC = () => {
             title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
             onClick={() => void api.invoke("ytmusic:toggle", {})}
           >
-            ▶ YT Music
+            <IconPlay size={10} />
+            <span>YT Music</span>
           </button>
           <button
             className={`pill-btn ${showAiSidebar ? "primary" : ""}`}
@@ -875,16 +1173,20 @@ export const App: React.FC = () => {
                   if (item.kind === "group") {
                     const { group, members } = item;
                     const isActiveGroup = group.id === activeGroupId;
-                    const titleSummary = members.map((m) => m.title || m.url).join(" + ");
                     return (
                       <div
                         key={group.id}
                         className={`rail-tab-wrap group-bundle ${isActiveGroup ? "active" : ""}`}
-                        title={`Grouped (${members.length} tabs): ${titleSummary}`}
-                        onClick={() => void api.invoke("tabs:group-focus", { groupId: group.id })}
+                        onMouseEnter={(e) => scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget)}
+                        onMouseLeave={cancelTabHoverPreview}
+                        onClick={() => {
+                          hideTabHoverPreviewNow();
+                          void api.invoke("tabs:group-focus", { groupId: group.id });
+                        }}
                         onMouseDown={(e) => {
                           if (e.button === 1) {
                             e.preventDefault();
+                            hideTabHoverPreviewNow();
                             void api.invoke("tabs:group-close", { groupId: group.id });
                           }
                         }}
@@ -912,25 +1214,32 @@ export const App: React.FC = () => {
                   const t = item.tab;
                   const isActive = t.id === activeTabId && !activeGroupId;
                   const isAgent = t.effectiveMode === "agent";
-                  const audioLabel = t.isAudioMuted
-                    ? " (Muted)"
-                    : t.isAudible
-                      ? " (Playing Audio)"
+                  const isDraggingThis = Boolean(dragState?.active && dragState.tabId === t.id);
+                  const dropClass =
+                    dragState?.active && dragState.reorderTarget?.targetTabId === t.id
+                      ? `drop-${dragState.reorderTarget.position}`
                       : "";
                   return (
                     <div
                       key={t.id}
-                      className={`rail-tab-wrap ${isActive ? "active" : ""} ${isAgent ? "agent" : ""} ${t.isHibernated ? "hibernated" : ""}`}
-                      title={`${t.title || t.url}${t.isHibernated ? " (Sleeping - click to wake)" : ""}${audioLabel} (Drag to group)`}
+                      data-reorder-tab-id={t.id}
+                      className={`rail-tab-wrap ${isActive ? "active" : ""} ${isAgent ? "agent" : ""} ${t.isHibernated ? "hibernated" : ""} ${isDraggingThis ? "dragging-source" : ""} ${dropClass}`}
+                      onMouseEnter={(e) => scheduleTabHoverPreview({ tabId: t.id }, e.currentTarget)}
+                      onMouseLeave={cancelTabHoverPreview}
                       onPointerDown={(e) => beginTabDrag(t.id, e)}
-                      onClick={() => void api.invoke("tabs:focus", { tabId: t.id })}
+                      onClick={() => {
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:focus", { tabId: t.id });
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setTabContextMenu({ x: e.clientX, y: e.clientY, tabId: t.id });
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:show-context-menu", { tabId: t.id });
                       }}
                       onMouseDown={(e) => {
                         if (e.button === 1) {
                           e.preventDefault();
+                          hideTabHoverPreviewNow();
                           void api.invoke("tabs:close", { tabId: t.id });
                         }
                       }}
@@ -941,7 +1250,16 @@ export const App: React.FC = () => {
                         ) : (
                           <SiteLogo faviconUrl={t.faviconUrl} pageUrl={t.url} size={17} />
                         )}
-                        {t.isHibernated && <span className="hibernate-badge" title="Sleeping (RAM saved)">☾</span>}
+                        {t.isHibernated && (
+                          <span className="hibernate-badge" title="Sleeping (RAM saved)">
+                            <IconMoon size={8} />
+                          </span>
+                        )}
+                        {t.isInPip && (
+                          <span className="hibernate-badge" title="Playing in Picture-in-Picture">
+                            <IconPip size={8} />
+                          </span>
+                        )}
                       </div>
                       {(t.isAudible || t.isAudioMuted) && (
                         <button
@@ -994,7 +1312,7 @@ export const App: React.FC = () => {
                 style={{ color: smtcState.status === "Playing" ? "#0a84ff" : undefined }}
                 onClick={() => setShowSmtc((v) => !v)}
               >
-                ⊞
+                <IconMediaGrid size={15} />
               </button>
 
               <button
@@ -1003,7 +1321,7 @@ export const App: React.FC = () => {
                 style={{ color: ytMusicOpen ? "#ff4444" : undefined }}
                 onClick={() => void api.invoke("ytmusic:toggle", {})}
               >
-                ▶
+                <IconMusic size={15} />
               </button>
 
               <button
@@ -1045,10 +1363,14 @@ export const App: React.FC = () => {
                         {ws.name}
                       </span>
                       {ws.isolatedSession !== false && (
-                        <span className="ws-isolated-pill" title="Isolated cookie & login session">⬡</span>
+                        <span className="ws-isolated-pill" title="Isolated cookie & login session">
+                          <IconContainer size={11} />
+                        </span>
                       )}
                       {ws.id === "ws-general" && (
-                        <span className="ws-default-pill" title="Default workspace — cannot be deleted">⌂</span>
+                        <span className="ws-default-pill" title="Default workspace — cannot be deleted">
+                          <IconHome size={11} />
+                        </span>
                       )}
                     </button>
                     {ws.isolatedSession !== false && ws.id === activeWorkspaceId && (
@@ -1080,7 +1402,7 @@ export const App: React.FC = () => {
                           }
                         }}
                       >
-                        ✕
+                        <IconClose size={10} />
                       </button>
                     )}
                   </div>
@@ -1123,7 +1445,7 @@ export const App: React.FC = () => {
                               void api.invoke("favorites:remove", { favoriteId: fav.id });
                             }}
                           >
-                            ✕
+                            <IconClose size={9} />
                           </button>
                         </div>
                       );
@@ -1149,11 +1471,16 @@ export const App: React.FC = () => {
                       <div
                         key={group.id}
                         className={`tab-item group-bundle ${isActiveGroup ? "active" : ""}`}
-                        title={`Grouped (${members.length} tabs): ${titleSummary}`}
-                        onClick={() => void api.invoke("tabs:group-focus", { groupId: group.id })}
+                        onMouseEnter={(e) => scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget)}
+                        onMouseLeave={cancelTabHoverPreview}
+                        onClick={() => {
+                          hideTabHoverPreviewNow();
+                          void api.invoke("tabs:group-focus", { groupId: group.id });
+                        }}
                         onMouseDown={(e) => {
                           if (e.button === 1) {
                             e.preventDefault();
+                            hideTabHoverPreviewNow();
                             void api.invoke("tabs:group-close", { groupId: group.id });
                           }
                         }}
@@ -1182,22 +1509,34 @@ export const App: React.FC = () => {
                   const t = item.tab;
                   const isAgent = t.effectiveMode === "agent";
                   const isTakeover = t.effectiveMode === "takeover";
+                  const isDraggingThis = Boolean(dragState?.active && dragState.tabId === t.id);
+                  const dropClass =
+                    dragState?.active && dragState.reorderTarget?.targetTabId === t.id
+                      ? `drop-${dragState.reorderTarget.position}`
+                      : "";
                   return (
                     <div
                       key={t.id}
+                      data-reorder-tab-id={t.id}
                       className={`tab-item ${t.id === activeTabId && !activeGroupId ? "active" : ""} ${
                         isAgent ? "agent-owned" : ""
-                      } ${t.isHibernated ? "hibernated" : ""}`}
-                      title={t.isHibernated ? `${t.title || t.url} (Sleeping - click to wake)` : t.title || t.url}
+                      } ${t.isHibernated ? "hibernated" : ""} ${isDraggingThis ? "dragging-source" : ""} ${dropClass}`}
+                      onMouseEnter={(e) => scheduleTabHoverPreview({ tabId: t.id }, e.currentTarget)}
+                      onMouseLeave={cancelTabHoverPreview}
                       onPointerDown={(e) => beginTabDrag(t.id, e)}
-                      onClick={() => void api.invoke("tabs:focus", { tabId: t.id })}
+                      onClick={() => {
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:focus", { tabId: t.id });
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setTabContextMenu({ x: e.clientX, y: e.clientY, tabId: t.id });
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:show-context-menu", { tabId: t.id });
                       }}
                       onMouseDown={(e) => {
                         if (e.button === 1) {
                           e.preventDefault();
+                          hideTabHoverPreviewNow();
                           void api.invoke("tabs:close", { tabId: t.id });
                         }
                       }}
@@ -1209,7 +1548,14 @@ export const App: React.FC = () => {
                       )}
                       <span className="tab-title">{t.title || t.url}</span>
                       {t.isHibernated && (
-                        <span className="tab-badge hibernate" title="Sleeping (RAM saved)">☾</span>
+                        <span className="tab-badge hibernate" title="Sleeping (RAM saved)">
+                          <IconMoon size={10} />
+                        </span>
+                      )}
+                      {t.isInPip && (
+                        <span className="tab-badge pip" title="Playing in Picture-in-Picture">
+                          <IconPip size={10} />
+                        </span>
                       )}
                       {(t.isAudible || t.isAudioMuted) && (
                         <button
@@ -1290,7 +1636,7 @@ export const App: React.FC = () => {
                   style={{ color: smtcState.status === "Playing" ? "#0a84ff" : undefined }}
                   onClick={() => setShowSmtc((v) => !v)}
                 >
-                  <span style={{ fontSize: 14 }}>⊞</span>
+                  <IconMediaGrid size={14} />
                 </button>
                 <button
                   className="icon-btn"
@@ -1298,7 +1644,7 @@ export const App: React.FC = () => {
                   style={{ color: ytMusicOpen ? "#ff4444" : undefined }}
                   onClick={() => void api.invoke("ytmusic:toggle", {})}
                 >
-                  <span style={{ fontSize: 13 }}>▶</span>
+                  <IconMusic size={14} />
                 </button>
                 <button
                   className="icon-btn"
@@ -1359,11 +1705,28 @@ export const App: React.FC = () => {
                 }
               }}
             >
-              {activeTab?.url.startsWith("https://") ? (
-                <IconLock />
-              ) : (
-                <IconSearch size={13} />
-              )}
+              <button
+                type="button"
+                className="omnibox-site-btn"
+                title="Site Information & Permissions"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  void api.invoke("siteinfo:open", {
+                    anchorRect: {
+                      x: Math.round(r.left),
+                      y: Math.round(r.top),
+                      width: Math.round(r.width),
+                      height: Math.round(r.height),
+                    },
+                  });
+                }}
+              >
+                {activeTab?.url.startsWith("https://") ? (
+                  <IconLock />
+                ) : (
+                  <IconSearch size={13} />
+                )}
+              </button>
               <input
                 ref={omniboxInputRef}
                 className="omnibox-input"
@@ -1373,7 +1736,7 @@ export const App: React.FC = () => {
                   e.target.select();
                 }}
                 onBlur={() => {
-                  setTimeout(() => setOmniboxFocused(false), 160);
+                  setTimeout(() => setOmniboxFocused(false), 110);
                 }}
                 onChange={(e) => setOmniboxText(e.target.value)}
                 onKeyDown={(e) => {
@@ -1393,6 +1756,29 @@ export const App: React.FC = () => {
                 }}
                 placeholder="Search or enter URL…"
               />
+              {activeTab &&
+                !activeTab.url.startsWith("browzzer://") &&
+                (activeOriginInstalledApp || activeTab.pwaCandidate?.hasManifest) && (
+                  <button
+                    type="button"
+                    className={`icon-btn ${activeOriginInstalledApp ? "active" : ""}`}
+                    style={{ width: 24, height: 24 }}
+                    title={
+                      activeOriginInstalledApp
+                        ? `Open in ${activeOriginInstalledApp.name} App`
+                        : `Install ${activeTab.pwaCandidate?.name || "Site"} as Standalone App`
+                    }
+                    onClick={() => {
+                      if (activeOriginInstalledApp) {
+                        void api.invoke("apps:launch", { appId: activeOriginInstalledApp.id });
+                      } else {
+                        void api.invoke("apps:install-active", {});
+                      }
+                    }}
+                  >
+                    <IconAppWindow size={13} />
+                  </button>
+                )}
               {activeTab && !activeTab.url.startsWith("browzzer://") && (
                 <button
                   type="button"
@@ -1412,13 +1798,34 @@ export const App: React.FC = () => {
             </form>
 
             <button
-              className={`icon-btn ${activeDrawer === "downloads" ? "active" : ""}`}
-              title="Downloads"
+              className={`icon-btn download-toolbar-btn ${activeDrawer === "downloads" ? "active" : ""} ${
+                downloadSummary.activeCount > 0 ? "downloading" : ""
+              }`}
+              title={
+                downloadSummary.activeCount > 0
+                  ? `${downloadSummary.activeCount} active download(s) (${Math.round(
+                      downloadSummary.progress * 100,
+                    )}%)`
+                  : "Downloads"
+              }
               onClick={() =>
                 setActiveDrawer((d) => (d === "downloads" ? null : "downloads"))
               }
             >
               <IconDownload />
+              {downloadSummary.activeCount > 0 && (
+                <svg className="download-progress-ring" viewBox="0 0 28 28" aria-hidden="true">
+                  <circle className="ring-track" cx="14" cy="14" r="12" />
+                  <circle
+                    className="ring-fill"
+                    cx="14"
+                    cy="14"
+                    r="12"
+                    strokeDasharray={2 * Math.PI * 12}
+                    strokeDashoffset={(1 - downloadSummary.progress) * 2 * Math.PI * 12}
+                  />
+                </svg>
+              )}
             </button>
             <button
               className={`icon-btn ${adblock.enabled && !adblock.isActiveTabExcepted ? "active" : ""}`}
@@ -1469,6 +1876,50 @@ export const App: React.FC = () => {
             >
               <IconSplit />
             </button>
+            {extensions.length > 0 && (
+              <div className="toolbar-ext-group">
+                {extensions
+                  .filter((ext) => ext.pinned)
+                  .map((ext) => (
+                    <button
+                      key={ext.id}
+                      className="icon-btn toolbar-ext-btn"
+                      title={ext.popupPath ? `${ext.name} — Open Extension Popup` : ext.name}
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        if (ext.popupPath) {
+                          void api.invoke("extensions:open-popup", {
+                            extensionId: ext.id,
+                            anchorRect: {
+                              x: Math.round(r.left),
+                              y: Math.round(r.top),
+                              width: Math.round(r.width),
+                              height: Math.round(r.height),
+                            },
+                          });
+                        } else {
+                          navigateActive("browzzer://extensions");
+                        }
+                      }}
+                    >
+                      {ext.iconDataUrl ? (
+                        <img className="toolbar-ext-icon" src={ext.iconDataUrl} alt="" />
+                      ) : (
+                        <IconPuzzle size={14} />
+                      )}
+                    </button>
+                  ))}
+                <button
+                  className={`icon-btn ${activeDrawer === "extensions" ? "active" : ""}`}
+                  title={`Extensions (${extensions.length})`}
+                  onClick={() =>
+                    setActiveDrawer((d) => (d === "extensions" ? null : "extensions"))
+                  }
+                >
+                  <IconPuzzle size={15} />
+                </button>
+              </div>
+            )}
             <button
               className="icon-btn"
               title="Open Chromium DevTools"
@@ -1485,7 +1936,7 @@ export const App: React.FC = () => {
             <div className="bookmarks-bar">
               {bookmarks.length === 0 ? (
                 <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                  Press Ctrl+D or click ★ in the address bar to pin bookmarks here.
+                  Press Ctrl+D or click the bookmark icon in the address bar to pin bookmarks here.
                 </span>
               ) : (
                 bookmarks.slice(0, 24).map((b) => (
@@ -1697,6 +2148,171 @@ export const App: React.FC = () => {
               {shieldSyncNote && (
                 <div style={{ fontSize: 11, color: "var(--accent)" }}>{shieldSyncNote}</div>
               )}
+              <div className="shield-subtabs">
+                <button
+                  className={`pill-btn ${shieldSubTab === "log" ? "primary" : ""}`}
+                  onClick={() => setShieldSubTab("log")}
+                >
+                  Live Shield Log ({adblock.blockedLogsOnActiveTab?.length ?? 0})
+                </button>
+                <button
+                  className={`pill-btn ${shieldSubTab === "network" ? "primary" : ""}`}
+                  onClick={() => setShieldSubTab("network")}
+                >
+                  Workspace Proxy &amp; DoH
+                </button>
+              </div>
+              {shieldSubTab === "log" ? (
+                <div className="shield-log-panel">
+                  <div className="row-between" style={{ fontSize: 11 }}>
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {(adblock.blockedLogsOnActiveTab?.length ?? 0) > 0
+                        ? "Blocked requests on current tab (click Allow Host to unblock)"
+                        : "No blocked third-party requests recorded on this tab yet."}
+                    </span>
+                    {(adblock.blockedLogsOnActiveTab?.length ?? 0) > 0 && (
+                      <button
+                        className="pill-btn"
+                        onClick={() => void api.invoke("adblock:clear-logs", {})}
+                      >
+                        Clear Log
+                      </button>
+                    )}
+                  </div>
+                  {(adblock.blockedLogsOnActiveTab?.length ?? 0) > 0 && (
+                    <div className="shield-log-list">
+                      {adblock.blockedLogsOnActiveTab!.slice(0, 20).map((entry) => (
+                        <div key={entry.id} className="shield-log-row">
+                          <span className="shield-log-type">{entry.resourceType}</span>
+                          <div className="shield-log-main" title={entry.url}>
+                            <strong>{entry.host}</strong>
+                            <span>{entry.url}</span>
+                          </div>
+                          <button
+                            className="pill-btn"
+                            title={`Allow all requests to ${entry.host} in this workspace`}
+                            onClick={() =>
+                              void api.invoke("adblock:allow-host", {
+                                host: entry.host,
+                                allow: true,
+                              })
+                            }
+                          >
+                            Allow
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(settings.adblockAllowedHosts?.length ?? 0) > 0 && (
+                    <div className="shield-allowed-hosts">
+                      <span>Allowed hosts:</span>
+                      {settings.adblockAllowedHosts!.map((h) => (
+                        <button
+                          key={h}
+                          className="pill-btn"
+                          title={`Re-block ${h}`}
+                          onClick={() =>
+                            void api.invoke("adblock:allow-host", { host: h, allow: false })
+                          }
+                        >
+                          {h} <IconClose size={9} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <form
+                  className="shield-network-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await api.invoke("network:apply-workspace", {
+                      config: {
+                        proxyMode: proxyModeDraft,
+                        proxyRules: proxyRulesDraft.trim(),
+                        proxyBypassRules: proxyBypassDraft.trim(),
+                        dohPreset: dohPresetDraft,
+                        dohCustomUrl: dohCustomDraft.trim(),
+                      },
+                    });
+                    setNetworkApplyNote("Applied proxy & DoH rules to active workspace.");
+                    setTimeout(() => setNetworkApplyNote(""), 3000);
+                  }}
+                >
+                  <div className="shield-net-row">
+                    <label>
+                      <span>Proxy Mode</span>
+                      <select
+                        className="field-select"
+                        value={proxyModeDraft}
+                        onChange={(e) => setProxyModeDraft(e.target.value as "direct" | "manual")}
+                      >
+                        <option value="direct">Direct (System Default)</option>
+                        <option value="manual">Manual HTTP / SOCKS5 Proxy</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>DNS-over-HTTPS</span>
+                      <select
+                        className="field-select"
+                        value={dohPresetDraft}
+                        onChange={(e) =>
+                          setDohPresetDraft(
+                            e.target.value as "system" | "cloudflare" | "quad9" | "google" | "nextdns" | "custom",
+                          )
+                        }
+                      >
+                        <option value="system">Automatic (Default)</option>
+                        <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+                        <option value="quad9">Quad9 Security</option>
+                        <option value="google">Google Public DNS</option>
+                        <option value="nextdns">NextDNS</option>
+                        <option value="custom">Custom DoH URL</option>
+                      </select>
+                    </label>
+                  </div>
+                  {proxyModeDraft === "manual" && (
+                    <div className="shield-net-row">
+                      <label style={{ flex: 2 }}>
+                        <span>Proxy Server (e.g. socks5://127.0.0.1:9050 or http://127.0.0.1:8080)</span>
+                        <input
+                          className="field-input"
+                          placeholder="socks5://127.0.0.1:9050"
+                          value={proxyRulesDraft}
+                          onChange={(e) => setProxyRulesDraft(e.target.value)}
+                        />
+                      </label>
+                      <label style={{ flex: 1 }}>
+                        <span>Bypass List</span>
+                        <input
+                          className="field-input"
+                          placeholder="localhost,127.0.0.1"
+                          value={proxyBypassDraft}
+                          onChange={(e) => setProxyBypassDraft(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {dohPresetDraft === "custom" && (
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
+                      <span>Custom HTTPS DoH Endpoint</span>
+                      <input
+                        className="field-input"
+                        placeholder="https://dns.example.com/dns-query"
+                        value={dohCustomDraft}
+                        onChange={(e) => setDohCustomDraft(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  <div className="row-between">
+                    <span style={{ fontSize: 11, color: "var(--ok)" }}>{networkApplyNote}</span>
+                    <button type="submit" className="pill-btn primary">
+                      Apply Workspace Network
+                    </button>
+                  </div>
+                </form>
+              )}
               {activeTab && !activeTab.url.startsWith("browzzer://") && (
                 <div className="row-between" style={{ fontSize: 11.5, paddingTop: 4 }}>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -1763,10 +2379,214 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {activeDrawer === "extensions" && (
+            <div className="drawer-band">
+              <div className="row-between">
+                <strong>Extensions ({extensions.length})</strong>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="pill-btn primary"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      navigateActive("browzzer://extensions");
+                    }}
+                  >
+                    Manage &amp; Web Store
+                  </button>
+                  <button className="pill-btn" onClick={() => setActiveDrawer(null)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+              <div className="session-list">
+                {extensions.map((ext) => (
+                  <div key={ext.id} className="session-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                      {ext.iconDataUrl ? (
+                        <img className="toolbar-ext-icon" src={ext.iconDataUrl} alt="" />
+                      ) : (
+                        <IconPuzzle size={15} />
+                      )}
+                      <div className="session-row-info">
+                        <strong>{ext.name}</strong>
+                        <span className="session-row-meta">
+                          v{ext.version}{ext.description ? ` • ${ext.description}` : ""}
+                        </span>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      {ext.popupPath && (
+                        <button
+                          className="pill-btn primary"
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            void api.invoke("extensions:open-popup", {
+                              extensionId: ext.id,
+                              anchorRect: {
+                                x: Math.round(r.left),
+                                y: Math.round(r.top),
+                                width: Math.round(r.width),
+                                height: Math.round(r.height),
+                              },
+                            });
+                          }}
+                        >
+                          Open
+                        </button>
+                      )}
+                      <button
+                        className={`pill-btn ${ext.pinned ? "primary" : ""}`}
+                        title={ext.pinned ? "Unpin from Toolbar" : "Pin to Toolbar"}
+                        onClick={() =>
+                          void api.invoke("extensions:toggle-pin", { extensionId: ext.id })
+                        }
+                      >
+                        <IconPin size={11} />
+                        <span>{ext.pinned ? "Pinned" : "Pin"}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeDrawer === "sessions" && (
+            <div className="drawer-band sessions-drawer">
+              <div className="row-between">
+                <strong>
+                  Saved Sessions ({savedSessions.length})
+                </strong>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <button
+                    className="pill-btn"
+                    title="Close duplicate URLs and organize open tabs by domain"
+                    onClick={async () => {
+                      const res = (await api.invoke("tabs:cleanup-workspace", {
+                        deduplicate: true,
+                        groupByDomain: true,
+                        archiveStaleMinutes: 0,
+                      })) as {
+                        duplicatesClosed?: number;
+                        domainsGrouped?: number;
+                      };
+                      setCleanupStatus(
+                        `Closed ${res?.duplicatesClosed ?? 0} duplicates, grouped ${res?.domainsGrouped ?? 0} domain bundle(s).`,
+                      );
+                    }}
+                  >
+                    Clean Up Tabs
+                  </button>
+                  <button
+                    className="pill-btn"
+                    title="Archive idle background tabs (>30m) into a Saved Session and deduplicate"
+                    onClick={async () => {
+                      const res = (await api.invoke("tabs:cleanup-workspace", {
+                        deduplicate: true,
+                        groupByDomain: true,
+                        archiveStaleMinutes: 30,
+                      })) as {
+                        duplicatesClosed?: number;
+                        staleArchived?: number;
+                        savedSessionName?: string;
+                      };
+                      setCleanupStatus(
+                        res?.staleArchived
+                          ? `Archived ${res.staleArchived} idle tab(s) to "${res.savedSessionName || "Session"}" & closed ${res.duplicatesClosed ?? 0} duplicates.`
+                          : `Closed ${res?.duplicatesClosed ?? 0} duplicates; no idle tabs older than 30m.`,
+                      );
+                    }}
+                  >
+                    Archive Idle Tabs
+                  </button>
+                  <button className="pill-btn" onClick={() => setActiveDrawer(null)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+              {cleanupStatus && (
+                <div style={{ fontSize: 11.5, color: "var(--accent)" }}>{cleanupStatus}</div>
+              )}
+              <form
+                className="row-between"
+                style={{ gap: 8 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const wsName =
+                    workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? "Workspace";
+                  const stamp = new Date().toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+                  const name = sessionNameInput.trim() || `${wsName} (${stamp})`;
+                  void api.invoke("sessions:save-current", { name });
+                  setSessionNameInput("");
+                }}
+              >
+                <input
+                  className="field-input"
+                  placeholder="Name this workspace snapshot (tabs & split groups)..."
+                  value={sessionNameInput}
+                  onChange={(e) => setSessionNameInput(e.target.value)}
+                />
+                <button type="submit" className="pill-btn primary">
+                  Save Current Session
+                </button>
+              </form>
+              {savedSessions.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  No saved sessions yet in this workspace. Save your current open tabs and split layouts to restore them anytime.
+                </div>
+              ) : (
+                <div className="session-list">
+                  {savedSessions.map((col) => (
+                    <div key={col.id} className="session-row">
+                      <div className="session-row-info">
+                        <strong>{col.name}</strong>
+                        <span className="session-row-meta">
+                          {col.tabs.length} tab{col.tabs.length === 1 ? "" : "s"}
+                          {(col.groups?.length ?? 0) > 0
+                            ? ` • ${col.groups!.length} split group${col.groups!.length === 1 ? "" : "s"}`
+                            : ""}
+                          {" • "}
+                          {new Date(col.createdAt).toLocaleString([], {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          className="pill-btn primary"
+                          onClick={() => {
+                            void api.invoke("sessions:restore", { collectionId: col.id });
+                            setActiveDrawer(null);
+                          }}
+                        >
+                          Restore
+                        </button>
+                        <button
+                          className="pill-btn danger"
+                          onClick={() =>
+                            void api.invoke("sessions:delete", { collectionId: col.id })
+                          }
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {activeDrawer === "audio-mixer" && (
             <div className="drawer-band audio-mixer-drawer">
               <div className="row-between">
-                <strong>Per-Tab Audio Mixer</strong>
+                <strong>Tab Media & Audio Hub</strong>
                 <div style={{ display: "flex", gap: 6 }}>
                   {audibleTabs.length > 0 && (
                     <button
@@ -1789,7 +2609,7 @@ export const App: React.FC = () => {
               </div>
               {audibleTabs.length === 0 ? (
                 <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  No tabs are currently playing audio.
+                  No tabs are currently playing audio or video.
                 </div>
               ) : (
                 <div className="audio-mixer-list">
@@ -1807,6 +2627,27 @@ export const App: React.FC = () => {
                           <span className="audio-mixer-title">{t.title || t.url}</span>
                           <span className="audio-mixer-ws">{wsName}</span>
                         </button>
+                        <button
+                          className="pill-btn"
+                          title="Play / Pause media in tab"
+                          onClick={() => void api.invoke("tabs:media-play-pause", { tabId: t.id })}
+                        >
+                          <IconPlay size={11} />
+                        </button>
+                        {!t.url.startsWith("browzzer://") && (
+                          <button
+                            className={`pill-btn ${t.isInPip ? "primary" : ""}`}
+                            title={
+                              t.isInPip
+                                ? "Return tab from Picture-in-Picture"
+                                : "Pop out to floating Picture-in-Picture"
+                            }
+                            onClick={() => void api.invoke("tabs:toggle-pip", { tabId: t.id })}
+                          >
+                            <IconPip size={12} />
+                            <span>{t.isInPip ? "Return" : "PiP"}</span>
+                          </button>
+                        )}
                         <input
                           type="range"
                           min={0}
@@ -1843,7 +2684,25 @@ export const App: React.FC = () => {
                 <strong>
                   Workspace Password Vault ({vaultState.entries.length})
                 </strong>
-                <div style={{ display: "flex", gap: 6 }}>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  {generatedPwdNote && (
+                    <span style={{ fontSize: 11, color: "var(--ok)" }}>{generatedPwdNote}</span>
+                  )}
+                  <button
+                    className="pill-btn"
+                    onClick={async () => {
+                      const res = (await api.invoke("vault:generate-password", {})) as {
+                        password?: string;
+                      };
+                      if (res?.password) {
+                        await navigator.clipboard.writeText(res.password).catch(() => {});
+                        setGeneratedPwdNote("Strong password copied");
+                        setTimeout(() => setGeneratedPwdNote(""), 2500);
+                      }
+                    }}
+                  >
+                    Generate Password
+                  </button>
                   <button
                     className="pill-btn primary"
                     onClick={() => {
@@ -1896,11 +2755,71 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {permissionsState.pendingPrompt && (() => {
+            const p = permissionsState.pendingPrompt;
+            const permNames: Record<SitePermissionKind, string> = {
+              media: "Camera & Microphone",
+              geolocation: "Location",
+              notifications: "Notifications",
+              "clipboard-read": "Clipboard",
+              "display-capture": "Screen Sharing",
+              midi: "MIDI Devices",
+            };
+            return (
+              <div className="vault-save-banner">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <IconShield size={14} />
+                  <span>
+                    <strong>{p.origin}</strong> requests access to{" "}
+                    <strong>{permNames[p.permission] ?? p.permission}</strong>
+                  </span>
+                </span>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, color: "var(--text-secondary)", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={rememberPermission}
+                      onChange={(e) => setRememberPermission(e.target.checked)}
+                    />
+                    Remember
+                  </label>
+                  <button
+                    className="pill-btn primary"
+                    onClick={() =>
+                      void api.invoke("permissions:respond", {
+                        promptId: p.id,
+                        allow: true,
+                        remember: rememberPermission,
+                      })
+                    }
+                  >
+                    Allow
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() =>
+                      void api.invoke("permissions:respond", {
+                        promptId: p.id,
+                        allow: false,
+                        remember: rememberPermission,
+                      })
+                    }
+                  >
+                    Block
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {vaultState.pendingSave && (
             <div className="vault-save-banner">
-              <span>
-                🔑 Save password for <strong>{vaultState.pendingSave.username}</strong> on{" "}
-                <strong>{vaultState.pendingSave.origin}</strong>?
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <IconKey size={14} />
+                <span>
+                  Save password for <strong>{vaultState.pendingSave.username}</strong> on{" "}
+                  <strong>{vaultState.pendingSave.origin}</strong>?
+                </span>
               </span>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
@@ -1927,6 +2846,51 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {completedDownloadToast && (
+            <div className="download-toast-banner">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <IconDownload size={14} />
+                <span>
+                  Download complete: <strong>{completedDownloadToast.filename}</strong>
+                </span>
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                {completedDownloadToast.savePath && (
+                  <>
+                    <button
+                      className="pill-btn primary"
+                      onClick={() => {
+                        void api.invoke("downloads:open-file", {
+                          savePath: completedDownloadToast.savePath,
+                        });
+                        setCompletedDownloadToast(null);
+                      }}
+                    >
+                      Open
+                    </button>
+                    <button
+                      className="pill-btn"
+                      onClick={() => {
+                        void api.invoke("downloads:open-folder", {
+                          savePath: completedDownloadToast.savePath,
+                        });
+                        setCompletedDownloadToast(null);
+                      }}
+                    >
+                      Show in Folder
+                    </button>
+                  </>
+                )}
+                <button
+                  className="pill-btn"
+                  onClick={() => setCompletedDownloadToast(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeDrawer === "downloads" && (
             <div className="drawer-band">
               <div className="row-between">
@@ -1941,34 +2905,69 @@ export const App: React.FC = () => {
                   Open Downloads Page
                 </button>
               </div>
-              {downloads.slice(0, 3).map((d) => (
-                <div key={d.id} className="row-between" style={{ fontSize: 12 }}>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {d.filename}
-                  </span>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
-                    <span style={{ color: "var(--text-muted)" }}>{d.state}</span>
+              {downloads.slice(0, 4).map((d) => {
+                const pct =
+                  d.totalBytes > 0 ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0;
+                const speedText = formatSpeed(d.speedBytesPerSec);
+                const etaText = formatEta(d.etaSeconds);
+                return (
+                  <div key={d.id} className="download-drawer-item">
+                    <div className="row-between" style={{ fontSize: 12 }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>
+                        {d.filename}
+                      </span>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+                        <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                          {d.state === "progressing"
+                            ? d.isPaused
+                              ? `Paused (${pct}%)`
+                              : `${pct}%${speedText ? ` • ${speedText}` : ""}${etaText ? ` • ${etaText}` : ""}`
+                            : d.state}
+                        </span>
+                        {d.state === "progressing" && (
+                          <>
+                            <button
+                              className="pill-btn"
+                              onClick={() =>
+                                void api.invoke(d.isPaused ? "downloads:resume" : "downloads:pause", {
+                                  id: d.id,
+                                })
+                              }
+                            >
+                              {d.isPaused ? <IconPlay size={11} /> : <IconPause size={11} />}
+                              <span>{d.isPaused ? "Resume" : "Pause"}</span>
+                            </button>
+                            <button
+                              className="pill-btn danger"
+                              onClick={() => void api.invoke("downloads:cancel", { id: d.id })}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        )}
+                        {d.state === "completed" && d.savePath && (
+                          <button
+                            className="pill-btn"
+                            onClick={() =>
+                              void api.invoke("downloads:open-file", { savePath: d.savePath })
+                            }
+                          >
+                            Open
+                          </button>
+                        )}
+                      </div>
+                    </div>
                     {d.state === "progressing" && (
-                      <button
-                        className="pill-btn"
-                        onClick={() => void api.invoke("downloads:cancel", { id: d.id })}
-                      >
-                        Cancel
-                      </button>
-                    )}
-                    {d.state === "completed" && d.savePath && (
-                      <button
-                        className="pill-btn"
-                        onClick={() =>
-                          void api.invoke("downloads:open-file", { savePath: d.savePath })
-                        }
-                      >
-                        Open
-                      </button>
+                      <div className="download-progress-track">
+                        <div
+                          className={`download-progress-bar ${d.isPaused ? "paused" : ""}`}
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                        />
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -2035,27 +3034,32 @@ export const App: React.FC = () => {
                           ? "cols"
                           : "grid-2x2";
 
-              const effCol = resizeState ? resizeState.col : groupRatios.col;
-              const effRow = resizeState ? resizeState.row : groupRatios.row;
+              const effCol = resizeState ? liveResizeRatiosRef.current.col : groupRatios.col;
+              const effRow = resizeState ? liveResizeRatiosRef.current.row : groupRatios.row;
 
-              const layoutOptions: Array<{ id: GroupLayoutPreset; label: string; title: string }> =
+              const layoutOptions: Array<{
+                id: GroupLayoutPreset;
+                icon: React.ReactNode;
+                label: string;
+                title: string;
+              }> =
                 groupedTabs.length === 2
                   ? [
-                      { id: "columns", label: "◫ Side-by-Side", title: "2 Columns" },
-                      { id: "rows", label: "⬒ Top / Bottom", title: "2 Rows" },
+                      { id: "columns", icon: <IconLayoutCols size={12} />, label: "Side-by-Side", title: "2 Columns" },
+                      { id: "rows", icon: <IconLayoutRows size={12} />, label: "Top / Bottom", title: "2 Rows" },
                     ]
                   : groupedTabs.length === 3
                     ? [
-                        { id: "focus-left", label: "◧ 1 Left + 2 Right", title: "1 Primary Left, 2 Secondary Right" },
-                        { id: "focus-right", label: "◨ 2 Left + 1 Right", title: "2 Secondary Left, 1 Primary Right" },
-                        { id: "focus-top", label: "⬒ 1 Top + 2 Bottom", title: "1 Primary Top, 2 Secondary Bottom" },
-                        { id: "columns", label: "||| 3 Columns", title: "3 Equal Columns" },
+                        { id: "focus-left", icon: <IconLayoutFocusLeft size={12} />, label: "1 Left + 2 Right", title: "1 Primary Left, 2 Secondary Right" },
+                        { id: "focus-right", icon: <IconLayoutFocusRight size={12} />, label: "2 Left + 1 Right", title: "2 Secondary Left, 1 Primary Right" },
+                        { id: "focus-top", icon: <IconLayoutFocusTop size={12} />, label: "1 Top + 2 Bottom", title: "1 Primary Top, 2 Secondary Bottom" },
+                        { id: "columns", icon: <IconLayoutMultiCols size={12} />, label: "3 Columns", title: "3 Equal Columns" },
                       ]
                     : [
-                        { id: "grid-2x2", label: "⊞ 2×2 Grid", title: "2×2 Quadrant Grid" },
-                        { id: "focus-left", label: "◧ 1 Left + 3 Right", title: "1 Primary Left, 3 Secondary Right" },
-                        { id: "focus-top", label: "⬒ 1 Top + 3 Bottom", title: "1 Primary Top, 3 Secondary Bottom" },
-                        { id: "columns", label: "|||| 4 Columns", title: "4 Equal Columns" },
+                        { id: "grid-2x2", icon: <IconMediaGrid size={12} />, label: "2x2 Grid", title: "2x2 Quadrant Grid" },
+                        { id: "focus-left", icon: <IconLayoutFocusLeft size={12} />, label: "1 Left + 3 Right", title: "1 Primary Left, 3 Secondary Right" },
+                        { id: "focus-top", icon: <IconLayoutFocusTop size={12} />, label: "1 Top + 3 Bottom", title: "1 Primary Top, 3 Secondary Bottom" },
+                        { id: "columns", icon: <IconLayoutMultiCols size={12} />, label: "4 Columns", title: "4 Equal Columns" },
                       ];
 
               const activeOptionId =
@@ -2089,7 +3093,8 @@ export const App: React.FC = () => {
                             void api.invoke("tabs:group-set-layout", { layout: opt.id })
                           }
                         >
-                          {opt.label}
+                          {opt.icon}
+                          <span>{opt.label}</span>
                         </button>
                       ))}
                     </div>
@@ -2150,7 +3155,7 @@ export const App: React.FC = () => {
                                   })
                                 }
                               >
-                                ⇄
+                                <IconSwap size={12} />
                               </button>
                               <button
                                 className="pane-hdr-btn"
@@ -2160,7 +3165,7 @@ export const App: React.FC = () => {
                                   void api.invoke("tabs:focus", { tabId: paneTab.id });
                                 }}
                               >
-                                ⤢
+                                <IconExpand size={11} />
                               </button>
                               <button
                                 className="pane-hdr-btn close"
@@ -2169,7 +3174,7 @@ export const App: React.FC = () => {
                                   void api.invoke("tabs:group-remove", { tabId: paneTab.id })
                                 }
                               >
-                                ×
+                                <IconClose size={11} />
                               </button>
                             </div>
                           </div>
@@ -2187,7 +3192,22 @@ export const App: React.FC = () => {
                                 draggable={false}
                               />
                             )}
-                            {paneTab.errorInfo && (
+                            {paneTab.isInPip && (
+                              <div className="pip-placeholder-card">
+                                <IconPip size={24} />
+                                <h3>Playing in Picture-in-Picture</h3>
+                                <p>{paneTab.title || paneTab.url}</p>
+                                <button
+                                  className="pill-btn primary"
+                                  onClick={() =>
+                                    void api.invoke("tabs:toggle-pip", { tabId: paneTab.id })
+                                  }
+                                >
+                                  Return Tab Here
+                                </button>
+                              </div>
+                            )}
+                            {!paneTab.isInPip && paneTab.errorInfo && (
                               <div className="internal-page">
                                 <div className="card" style={{ borderColor: "rgba(248, 113, 113, 0.45)" }}>
                                   <div style={{ fontSize: 11, color: "var(--danger)" }}>
@@ -2222,6 +3242,8 @@ export const App: React.FC = () => {
                                 downloads={downloads}
                                 adblock={adblock}
                                 extensions={extensions}
+                                installedApps={installedApps}
+                                workspaces={workspaces}
                                 browseTime={browseTime}
                                 onNavigate={(u) =>
                                   void api.invoke("tabs:navigate", { tabId: paneTab.id, input: u })
@@ -2240,6 +3262,8 @@ export const App: React.FC = () => {
                                 onClearDownloads={() => void api.invoke("downloads:clear", {})}
                                 onResetBrowseTime={() => void api.invoke("browsetime:reset", {})}
                                 onCancelDownload={(id) => void api.invoke("downloads:cancel", { id })}
+                                onPauseDownload={(id) => void api.invoke("downloads:pause", { id })}
+                                onResumeDownload={(id) => void api.invoke("downloads:resume", { id })}
                                 onOpenDownloadFile={(p) =>
                                   void api.invoke("downloads:open-file", { savePath: p })
                                 }
@@ -2263,13 +3287,14 @@ export const App: React.FC = () => {
                     {/* Draggable resize handles */}
                     {showColResizer && (
                       <div
+                        ref={colResizerRef}
                         className="group-resizer-col"
                         style={{
                           left: `calc(${
                             ((resolvedLayout === "focus-right" ? 1 - effCol : effCol) * 100).toFixed(2)
                           }% - 5px)`,
                         }}
-                        onPointerDown={(e) => startPaneResize("col", e)}
+                        onPointerDown={(e) => startPaneResize("col", resolvedLayout, e)}
                         title="Drag to resize columns"
                       >
                         <span className="resizer-grip" />
@@ -2277,9 +3302,10 @@ export const App: React.FC = () => {
                     )}
                     {showRowResizer && (
                       <div
+                        ref={rowResizerRef}
                         className="group-resizer-row"
                         style={{ top: `calc(${(effRow * 100).toFixed(2)}% - 5px)` }}
-                        onPointerDown={(e) => startPaneResize("row", e)}
+                        onPointerDown={(e) => startPaneResize("row", resolvedLayout, e)}
                         title="Drag to resize rows"
                       >
                         <span className="resizer-grip" />
@@ -2290,7 +3316,22 @@ export const App: React.FC = () => {
               );
             })() : (
               <div ref={primaryViewportRef} className="viewport-pane">
-                {activeTab && activeTab.errorInfo && (
+                {activeTab && activeTab.isInPip && (
+                  <div className="pip-placeholder-card">
+                    <IconPip size={28} />
+                    <h3>Playing in Picture-in-Picture</h3>
+                    <p>{activeTab.title || activeTab.url}</p>
+                    <button
+                      className="pill-btn primary"
+                      onClick={() =>
+                        void api.invoke("tabs:toggle-pip", { tabId: activeTab.id })
+                      }
+                    >
+                      Return Tab Here
+                    </button>
+                  </div>
+                )}
+                {activeTab && !activeTab.isInPip && activeTab.errorInfo && (
                   <div className="internal-page">
                     <div className="card" style={{ borderColor: "rgba(248, 113, 113, 0.45)" }}>
                       <div style={{ fontSize: 11, color: "var(--danger)" }}>
@@ -2340,6 +3381,8 @@ export const App: React.FC = () => {
                     downloads={downloads}
                     adblock={adblock}
                     extensions={extensions}
+                    installedApps={installedApps}
+                    workspaces={workspaces}
                     browseTime={browseTime}
                     onNavigate={navigateActive}
                     onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}
@@ -2356,6 +3399,8 @@ export const App: React.FC = () => {
                     onClearDownloads={() => void api.invoke("downloads:clear", {})}
                     onResetBrowseTime={() => void api.invoke("browsetime:reset", {})}
                     onCancelDownload={(id) => void api.invoke("downloads:cancel", { id })}
+                    onPauseDownload={(id) => void api.invoke("downloads:pause", { id })}
+                    onResumeDownload={(id) => void api.invoke("downloads:resume", { id })}
                     onOpenDownloadFile={(p) =>
                       void api.invoke("downloads:open-file", { savePath: p })
                     }
@@ -2383,7 +3428,12 @@ export const App: React.FC = () => {
             )}
 
             {/* Windows-Snap-style Drag & Drop Overlay */}
-            {dragState?.active && (() => {
+            {dragState?.active && !dragState.reorderTarget && dragState.hoveredTargetId !== undefined && (() => {
+              const stage = viewportStageRef.current;
+              const inStage = stage
+                ? dragCoordsRef.current.x >= stage.getBoundingClientRect().left - 4
+                : false;
+              if (!inStage) return null;
               const draggedTab = tabs.find((t) => t.id === dragState.tabId);
               if (!draggedTab) return null;
               const visibleTabs = isGrouped
@@ -2435,9 +3485,10 @@ export const App: React.FC = () => {
         if (!dt) return null;
         return (
           <div
+            ref={dragGhostRef}
             className="drag-ghost-pill"
             style={{
-              transform: `translate3d(${dragState.curX + 12}px, ${dragState.curY + 12}px, 0)`,
+              transform: `translate3d(${dragCoordsRef.current.x + 12}px, ${dragCoordsRef.current.y + 12}px, 0)`,
             }}
           >
             <SiteLogo faviconUrl={dt.faviconUrl} pageUrl={dt.url} size={14} />
@@ -2445,114 +3496,6 @@ export const App: React.FC = () => {
           </div>
         );
       })()}
-
-      {tabContextMenu && (
-        <div
-          className="tab-context-menu"
-          style={{ top: tabContextMenu.y, left: tabContextMenu.x }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {(() => {
-            const target = tabs.find((t) => t.id === tabContextMenu.tabId);
-            if (!target) return null;
-            return (
-              <>
-                <button
-                  onClick={() => {
-                    void api.invoke("tabs:duplicate", { tabId: target.id });
-                    setTabContextMenu(null);
-                  }}
-                >
-                  Duplicate Tab
-                </button>
-                <button
-                  onClick={() => {
-                    void api.invoke("tabs:toggle-pin", { tabId: target.id });
-                    setTabContextMenu(null);
-                  }}
-                >
-                  {target.isPinned ? "Unpin Tab" : "Pin Tab"}
-                </button>
-                {(() => {
-                  const existingFav = favorites.find(
-                    (f) => f.pinnedTabId === target.id || f.url === target.url,
-                  );
-                  if (existingFav) {
-                    return (
-                      <button
-                        onClick={() => {
-                          void api.invoke("favorites:remove", { favoriteId: existingFav.id });
-                          setTabContextMenu(null);
-                        }}
-                      >
-                        Remove from Workspace Favorites
-                      </button>
-                    );
-                  }
-                  return (
-                    <button
-                      disabled={target.url.startsWith("browzzer://")}
-                      onClick={() => {
-                        void api.invoke("favorites:pin-tab", { tabId: target.id });
-                        setTabContextMenu(null);
-                      }}
-                    >
-                      Pin to Workspace Favorites
-                    </button>
-                  );
-                })()}
-                <button
-                  onClick={() => {
-                    void api.invoke("tabs:toggle-mute", { tabId: target.id });
-                    setTabContextMenu(null);
-                  }}
-                >
-                  {target.isAudioMuted ? "Unmute Tab" : "Mute Tab"}
-                </button>
-                <div className="menu-divider" />
-                {target.isHibernated ? (
-                  <button
-                    onClick={() => {
-                      void api.invoke("tabs:wake", { tabId: target.id });
-                      setTabContextMenu(null);
-                    }}
-                  >
-                    Wake Tab (Reload)
-                  </button>
-                ) : (
-                  <button
-                    disabled={target.isPinned || target.isAudible || target.url.startsWith("browzzer://")}
-                    onClick={() => {
-                      void api.invoke("tabs:hibernate", { tabId: target.id });
-                      setTabContextMenu(null);
-                    }}
-                  >
-                    Sleep Tab (Save RAM)
-                  </button>
-                )}
-                <div className="menu-divider" />
-                <button
-                  onClick={() => {
-                    void api.invoke("tabs:close-others", { tabId: target.id });
-                    setTabContextMenu(null);
-                  }}
-                >
-                  Close Other Tabs
-                </button>
-                <button
-                  className="danger"
-                  onClick={() => {
-                    void api.invoke("tabs:close", { tabId: target.id });
-                    setTabContextMenu(null);
-                  }}
-                >
-                  Close Tab
-                </button>
-              </>
-            );
-          })()}
-        </div>
-      )}
 
       {peekState.isOpen && (
         <div
@@ -2571,13 +3514,15 @@ export const App: React.FC = () => {
                   className="pill-btn primary"
                   onClick={() => void api.invoke("peek:promote", {})}
                 >
-                  Expand to Tab ↗
+                  <span>Expand to Tab</span>
+                  <IconExternal size={11} />
                 </button>
                 <button
                   className="pill-btn"
                   onClick={() => void api.invoke("peek:close", {})}
                 >
-                  ✕ Esc
+                  <IconClose size={11} />
+                  <span>Esc</span>
                 </button>
               </div>
             </div>

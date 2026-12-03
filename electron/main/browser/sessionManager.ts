@@ -1,7 +1,89 @@
 import fs from "node:fs";
 import path from "node:path";
-import { desktopCapturer, session, type Session, type WebContents, type DownloadItem } from "electron";
+import { app, desktopCapturer, session, type Session, type WebContents, type DownloadItem } from "electron";
+import type { DohPreset, PermissionDecision, SitePermissionKind, WorkspaceNetworkConfig } from "../../../shared/types";
 import type { AdblockEngine } from "./adblockEngine";
+
+export const DOH_PRESET_TEMPLATES: Record<Exclude<DohPreset, "system" | "custom">, string[]> = {
+  cloudflare: ["https://cloudflare-dns.com/dns-query"],
+  quad9: ["https://dns.quad9.net/dns-query"],
+  google: ["https://dns.google/dns-query{?dns}"],
+  nextdns: ["https://dns.nextdns.io/dns-query"],
+};
+
+export function resolveDohHostResolverConfig(config?: WorkspaceNetworkConfig): {
+  enableBuiltInResolver: boolean;
+  secureDnsMode: "off" | "automatic" | "secure";
+  secureDnsServers: string[];
+} {
+  const preset = config?.dohPreset ?? "system";
+  if (preset === "system") {
+    return {
+      enableBuiltInResolver: true,
+      secureDnsMode: "automatic",
+      secureDnsServers: [
+        "https://dns.google/dns-query{?dns}",
+        "https://cloudflare-dns.com/dns-query{?dns}",
+      ],
+    };
+  }
+  if (preset === "custom") {
+    const custom = (config?.dohCustomUrl || "").trim();
+    if (custom.startsWith("https://")) {
+      return {
+        enableBuiltInResolver: true,
+        secureDnsMode: "secure",
+        secureDnsServers: [custom],
+      };
+    }
+    return {
+      enableBuiltInResolver: true,
+      secureDnsMode: "automatic",
+      secureDnsServers: ["https://cloudflare-dns.com/dns-query"],
+    };
+  }
+  return {
+    enableBuiltInResolver: true,
+    secureDnsMode: "secure",
+    secureDnsServers: [...DOH_PRESET_TEMPLATES[preset]],
+  };
+}
+
+export async function applyWorkspaceProxy(
+  targetSession: Session,
+  config?: WorkspaceNetworkConfig,
+): Promise<void> {
+  if (!targetSession || typeof targetSession.setProxy !== "function") return;
+  try {
+    if (config?.proxyMode === "manual" && config.proxyRules?.trim()) {
+      await targetSession.setProxy({
+        mode: "fixed_servers",
+        proxyRules: config.proxyRules.trim(),
+        proxyBypassRules: (config.proxyBypassRules || "localhost,127.0.0.1,<local>").trim(),
+      });
+    } else {
+      await targetSession.setProxy({ mode: "direct" });
+    }
+  } catch {
+    // Ignore invalid proxy string
+  }
+}
+
+export function applyGlobalDohConfig(config?: WorkspaceNetworkConfig): void {
+  const hostApi = app as unknown as {
+    configureHostResolver?: (opts: {
+      enableBuiltInResolver?: boolean;
+      secureDnsMode?: "off" | "automatic" | "secure";
+      secureDnsServers?: string[];
+    }) => void;
+  };
+  if (typeof hostApi?.configureHostResolver !== "function") return;
+  try {
+    hostApi.configureHostResolver(resolveDohHostResolverConfig(config));
+  } catch {
+    // Ignore unsupported platform call
+  }
+}
 
 const initializedSessions = new WeakSet<Session>();
 const initializedPartitions = new Set<string>();
@@ -257,19 +339,33 @@ export async function flushTouchedWorkspaceSessions(): Promise<void> {
   );
 }
 
-export const ALLOWED_PERMISSIONS = new Set([
-  "media",                      // audio/video playback and getUserMedia
+export const AUTO_ALLOWED_PERMISSIONS = new Set([
   "mediaKeySystem",             // EME / Widevine DRM (Spotify, YouTube Premium)
   "protected-media-identifier", // Required by Chromium on Windows for Widevine DRM
+  "pointerLock",
+  "fullscreen",
+  "openExternal",
+  "clipboard-sanitized-write",
+]);
+
+export function mapSitePermissionKind(raw: string): SitePermissionKind | null {
+  if (raw === "media") return "media";
+  if (raw === "geolocation") return "geolocation";
+  if (raw === "notifications") return "notifications";
+  if (raw === "clipboard-read") return "clipboard-read";
+  if (raw === "display-capture") return "display-capture";
+  if (raw === "midi" || raw === "midiSysex") return "midi";
+  return null;
+}
+
+export const ALLOWED_PERMISSIONS = new Set([
+  ...AUTO_ALLOWED_PERMISSIONS,
+  "media",
   "geolocation",
   "notifications",
   "midi",
   "midiSysex",
-  "pointerLock",
-  "fullscreen",
-  "openExternal",
   "clipboard-read",
-  "clipboard-sanitized-write",
   "display-capture",
 ]);
 
@@ -278,6 +374,29 @@ export interface SessionHookOptions {
   uiShellWcId: number;
   normalizeUserAgent: (raw: string) => string;
   onDownload: (event: any, item: DownloadItem, webContents: WebContents) => void;
+  checkPermission?: (params: {
+    webContents: WebContents | null;
+    origin: string;
+    permission: SitePermissionKind;
+  }) => PermissionDecision;
+  onPermissionRequest?: (params: {
+    webContents: WebContents;
+    origin: string;
+    permission: SitePermissionKind;
+  }) => Promise<boolean>;
+}
+
+function extractPermissionOrigin(webContents: WebContents | null, requestingUrl?: string): string {
+  const candidate = requestingUrl || (webContents && !webContents.isDestroyed() ? webContents.getURL() : "");
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // Fallback
+  }
+  return candidate || "unknown";
 }
 
 export function ensureSessionHooks(
@@ -295,11 +414,52 @@ export function ensureSessionHooks(
   opts.adblock.attachToSession(targetSession, opts.uiShellWcId);
 
   // Permission handling
-  targetSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(ALLOWED_PERMISSIONS.has(permission));
+  targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (AUTO_ALLOWED_PERMISSIONS.has(permission)) {
+      callback(true);
+      return;
+    }
+    const mapped = mapSitePermissionKind(permission);
+    if (!mapped) {
+      callback(false);
+      return;
+    }
+    const reqUrl = (details as { requestingUrl?: string } | undefined)?.requestingUrl;
+    const origin = extractPermissionOrigin(webContents, reqUrl);
+    if (origin === "unknown") {
+      callback(false);
+      return;
+    }
+    const decision = opts.checkPermission
+      ? opts.checkPermission({ webContents, origin, permission: mapped })
+      : "allow";
+    if (decision === "allow") {
+      callback(true);
+      return;
+    }
+    if (decision === "block") {
+      callback(false);
+      return;
+    }
+    if (!opts.onPermissionRequest) {
+      callback(false);
+      return;
+    }
+    void opts
+      .onPermissionRequest({ webContents, origin, permission: mapped })
+      .then((granted) => callback(Boolean(granted)))
+      .catch(() => callback(false));
   });
-  targetSession.setPermissionCheckHandler((_webContents, permission) => {
-    return ALLOWED_PERMISSIONS.has(permission);
+  targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (AUTO_ALLOWED_PERMISSIONS.has(permission)) return true;
+    const mapped = mapSitePermissionKind(permission);
+    if (!mapped) return false;
+    const origin = extractPermissionOrigin(webContents, requestingOrigin);
+    if (origin === "unknown") return false;
+    const decision = opts.checkPermission
+      ? opts.checkPermission({ webContents, origin, permission: mapped })
+      : "allow";
+    return decision !== "block";
   });
   targetSession.setDisplayMediaRequestHandler(async (_request, callback) => {
     try {

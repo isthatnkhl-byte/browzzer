@@ -7,7 +7,12 @@ import type {
   BrowserSettings,
   DownloadRecord,
   HistoryRecord,
+  InstalledWebApp,
+  PermissionDecision,
+  PersistedTabGroupRecord,
   PersistedTabRecord,
+  SavedSessionCollection,
+  SitePermissionKind,
   Workspace,
   WorkspaceFavorite,
 } from "../../../shared/types";
@@ -45,8 +50,17 @@ export interface PersistedAppData {
   browseTime: Record<string, BrowseTimeRecord>;
   workspaceBrowseTime: Record<string, Record<string, BrowseTimeRecord>>;
   persistedTabs: PersistedTabRecord[];
+  persistedTabGroups: PersistedTabGroupRecord[];
   activeTabIndexByWorkspace: Record<string, number>;
   workspaceFavorites: Record<string, WorkspaceFavorite[]>;
+  workspaceSavedSessions: Record<string, SavedSessionCollection[]>;
+  workspaceSitePermissions: Record<
+    string,
+    Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>>
+  >;
+  extensionPaths?: string[];
+  pinnedExtensionIds?: string[];
+  installedApps?: InstalledWebApp[];
   spotifyTokens?: SpotifyStoredTokens | null;
 }
 
@@ -60,6 +74,15 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   websiteZoom: {},
   mobileEmulation: "none",
   hibernationTimeoutMinutes: 20,
+  askDownloadLocation: false,
+  adblockAllowedHosts: [],
+  networkConfig: {
+    proxyMode: "direct",
+    proxyRules: "",
+    proxyBypassRules: "localhost,127.0.0.1,<local>",
+    dohPreset: "system",
+    dohCustomUrl: "",
+  },
   ai: {
     provider: "anthropic",
     model: "claude-sonnet-4-5",
@@ -79,6 +102,15 @@ function cloneSettings(raw?: Partial<BrowserSettings>): BrowserSettings {
     adBlockExceptedSites: Array.isArray(raw?.adBlockExceptedSites)
       ? [...raw.adBlockExceptedSites]
       : [],
+    adblockAllowedHosts: Array.isArray(raw?.adblockAllowedHosts)
+      ? [...raw.adblockAllowedHosts]
+      : [],
+    networkConfig: raw?.networkConfig
+      ? {
+          ...DEFAULT_SETTINGS.networkConfig!,
+          ...raw.networkConfig,
+        }
+      : { ...DEFAULT_SETTINGS.networkConfig! },
     websiteZoom:
       raw?.websiteZoom && typeof raw.websiteZoom === "object"
         ? { ...raw.websiteZoom }
@@ -249,10 +281,21 @@ export class AppStore {
           browseTime: workspaceBrowseTime[activeWorkspaceId] ?? {},
           workspaceBrowseTime,
           persistedTabs,
+          persistedTabGroups: Array.isArray(parsed.persistedTabGroups)
+            ? parsed.persistedTabGroups
+            : [],
           activeTabIndexByWorkspace,
           workspaceFavorites:
             parsed.workspaceFavorites && typeof parsed.workspaceFavorites === "object"
               ? parsed.workspaceFavorites
+              : {},
+          workspaceSavedSessions:
+            parsed.workspaceSavedSessions && typeof parsed.workspaceSavedSessions === "object"
+              ? parsed.workspaceSavedSessions
+              : {},
+          workspaceSitePermissions:
+            parsed.workspaceSitePermissions && typeof parsed.workspaceSitePermissions === "object"
+              ? parsed.workspaceSitePermissions
               : {},
           spotifyTokens: parsed.spotifyTokens ?? null,
         };
@@ -278,8 +321,11 @@ export class AppStore {
       browseTime: {},
       workspaceBrowseTime: {},
       persistedTabs: [],
+      persistedTabGroups: [],
       activeTabIndexByWorkspace: {},
       workspaceFavorites: {},
+      workspaceSavedSessions: {},
+      workspaceSitePermissions: {},
       spotifyTokens: null,
     };
   }
@@ -397,6 +443,7 @@ export class AppStore {
       this.data.workspaceHistory[workspaceId] = [];
       this.data.workspaceBrowseTime[workspaceId] = {};
       this.data.workspaceFavorites[workspaceId] = [];
+      this.data.workspaceSitePermissions[workspaceId] = {};
     } else if (!this.data.workspaceSettings[workspaceId]) {
       this.data.workspaceSettings[workspaceId] = cloneSettings();
     }
@@ -427,6 +474,12 @@ export class AppStore {
     this.data.workspaceFavorites[targetWorkspaceId] = this.getFavorites(sourceWorkspaceId).map(
       (f) => ({ ...f, pinnedTabId: undefined }),
     );
+    const srcPerms = this.getSitePermissions(sourceWorkspaceId);
+    const clonedPerms: Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>> = {};
+    for (const [origin, map] of Object.entries(srcPerms)) {
+      clonedPerms[origin] = { ...map };
+    }
+    this.data.workspaceSitePermissions[targetWorkspaceId] = clonedPerms;
 
     const updated: Workspace = {
       ...this.data.workspaces[targetIdx],
@@ -445,10 +498,12 @@ export class AppStore {
 
   getPersistedTabs(): {
     tabs: PersistedTabRecord[];
+    tabGroups: PersistedTabGroupRecord[];
     activeTabIndexByWorkspace: Record<string, number>;
   } {
     return {
       tabs: this.data.persistedTabs ?? [],
+      tabGroups: this.data.persistedTabGroups ?? [],
       activeTabIndexByWorkspace: this.data.activeTabIndexByWorkspace ?? {},
     };
   }
@@ -456,10 +511,60 @@ export class AppStore {
   setPersistedTabs(
     tabs: PersistedTabRecord[],
     activeTabIndexByWorkspace: Record<string, number>,
+    tabGroups: PersistedTabGroupRecord[] = [],
   ): void {
     this.data.persistedTabs = tabs.map((t) => ({ ...t }));
+    this.data.persistedTabGroups = tabGroups.map((g) => ({
+      ...g,
+      tabIndices: [...g.tabIndices],
+      ratios: { ...g.ratios },
+    }));
     this.data.activeTabIndexByWorkspace = { ...activeTabIndexByWorkspace };
     this.scheduleFlush();
+  }
+
+  getSavedSessions(workspaceId?: string): SavedSessionCollection[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceSavedSessions[wsId]) {
+      this.data.workspaceSavedSessions[wsId] = [];
+    }
+    return this.data.workspaceSavedSessions[wsId];
+  }
+
+  saveSessionCollection(
+    workspaceId: string,
+    input: {
+      name: string;
+      tabs: Array<{ url: string; title: string; faviconUrl?: string }>;
+      groups?: SavedSessionCollection["groups"];
+    },
+  ): SavedSessionCollection {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getSavedSessions(wsId);
+    const created: SavedSessionCollection = {
+      id: `sess-${crypto.randomUUID().slice(0, 8)}`,
+      workspaceId: wsId,
+      name: input.name.trim() || `Session ${list.length + 1}`,
+      createdAt: Date.now(),
+      tabs: input.tabs.map((t) => ({ ...t })),
+      groups: input.groups?.map((g) => ({
+        ...g,
+        tabIndices: [...g.tabIndices],
+        ratios: { ...g.ratios },
+      })),
+    };
+    list.unshift(created);
+    if (list.length > 40) list.length = 40;
+    this.scheduleFlush();
+    return created;
+  }
+
+  deleteSavedSession(workspaceId: string, collectionId: string): SavedSessionCollection[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const next = this.getSavedSessions(wsId).filter((s) => s.id !== collectionId);
+    this.data.workspaceSavedSessions[wsId] = next;
+    this.scheduleFlush();
+    return next;
   }
 
   getBookmarks(workspaceId?: string): BookmarkRecord[] {
@@ -474,6 +579,7 @@ export class AppStore {
     url: string,
     title: string,
     workspaceId?: string,
+    folder?: string,
   ): { added: boolean; bookmarks: BookmarkRecord[] } {
     const wsId = this.resolveWorkspaceId(workspaceId);
     const list = this.getBookmarks(wsId);
@@ -488,11 +594,135 @@ export class AppStore {
       id: crypto.randomUUID(),
       url,
       title: title || url,
+      folder: folder?.trim() || undefined,
       createdAt: Date.now(),
     });
     if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
     this.scheduleFlush();
     return { added: true, bookmarks: list };
+  }
+
+  updateBookmark(
+    url: string,
+    patch: { title?: string; folder?: string; pinnedToSpeedDial?: boolean },
+    workspaceId?: string,
+  ): BookmarkRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getBookmarks(wsId);
+    const item = list.find((b) => b.url === url);
+    if (item) {
+      if (typeof patch.title === "string" && patch.title.trim()) {
+        item.title = patch.title.trim();
+      }
+      if (patch.folder !== undefined) {
+        item.folder = patch.folder.trim() || undefined;
+      }
+      if (typeof patch.pinnedToSpeedDial === "boolean") {
+        item.pinnedToSpeedDial = patch.pinnedToSpeedDial;
+      }
+      if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
+      this.scheduleFlush();
+    }
+    return list;
+  }
+
+  renameBookmarkFolder(from: string, to: string, workspaceId?: string): BookmarkRecord[] {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getBookmarks(wsId);
+    const cleanFrom = from.trim();
+    const cleanTo = to.trim() || undefined;
+    let changed = false;
+    for (const b of list) {
+      if ((b.folder || "") === cleanFrom) {
+        b.folder = cleanTo;
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
+      this.scheduleFlush();
+    }
+    return list;
+  }
+
+  importBookmarks(
+    items: Array<{ url: string; title: string; folder?: string }>,
+    workspaceId?: string,
+  ): { added: number; bookmarks: BookmarkRecord[] } {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    const list = this.getBookmarks(wsId);
+    const seen = new Set(list.map((b) => b.url));
+    let added = 0;
+    for (const item of items) {
+      const cleanUrl = (item.url || "").trim();
+      if (!cleanUrl || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
+        continue;
+      }
+      if (seen.has(cleanUrl)) continue;
+      seen.add(cleanUrl);
+      list.push({
+        id: crypto.randomUUID(),
+        url: cleanUrl,
+        title: (item.title || cleanUrl).trim(),
+        folder: item.folder?.trim() || undefined,
+        createdAt: Date.now(),
+      });
+      added += 1;
+    }
+    if (added > 0) {
+      if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = list;
+      this.scheduleFlush();
+    }
+    return { added, bookmarks: list };
+  }
+
+  getSitePermissions(
+    workspaceId?: string,
+  ): Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>> {
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (!this.data.workspaceSitePermissions[wsId]) {
+      this.data.workspaceSitePermissions[wsId] = {};
+    }
+    return this.data.workspaceSitePermissions[wsId];
+  }
+
+  getSitePermission(
+    origin: string,
+    permission: SitePermissionKind,
+    workspaceId?: string,
+  ): PermissionDecision {
+    const map = this.getSitePermissions(workspaceId);
+    return map[origin]?.[permission] ?? "ask";
+  }
+
+  setSitePermission(
+    origin: string,
+    permission: SitePermissionKind,
+    decision: PermissionDecision,
+    workspaceId?: string,
+  ): Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>> {
+    const map = this.getSitePermissions(workspaceId);
+    if (!map[origin]) {
+      map[origin] = {};
+    }
+    if (decision === "ask") {
+      delete map[origin][permission];
+      if (Object.keys(map[origin]).length === 0) {
+        delete map[origin];
+      }
+    } else {
+      map[origin][permission] = decision;
+    }
+    this.scheduleFlush();
+    return map;
+  }
+
+  clearSitePermissionsForOrigin(origin: string, workspaceId?: string): void {
+    const map = this.getSitePermissions(workspaceId);
+    if (map[origin]) {
+      delete map[origin];
+      this.scheduleFlush();
+    }
   }
 
   removeBookmark(url: string, workspaceId?: string): BookmarkRecord[] {
@@ -590,10 +820,109 @@ export class AppStore {
     return this.data.downloads;
   }
 
+  updateDownload(id: string, patch: Partial<DownloadRecord>): DownloadRecord[] {
+    const idx = this.data.downloads.findIndex((d) => d.id === id);
+    if (idx >= 0) {
+      this.data.downloads[idx] = { ...this.data.downloads[idx], ...patch };
+      this.scheduleFlush();
+    }
+    return this.data.downloads;
+  }
+
   clearDownloads(): DownloadRecord[] {
     this.data.downloads = this.data.downloads.filter((d) => d.state === "progressing");
     this.scheduleFlush();
     return this.data.downloads;
+  }
+
+  getSavedExtensionPaths(): string[] {
+    return Array.isArray(this.data.extensionPaths) ? [...this.data.extensionPaths] : [];
+  }
+
+  addExtensionPath(dirPath: string): string[] {
+    const clean = path.resolve(dirPath);
+    const list = new Set(this.getSavedExtensionPaths().map((p) => path.resolve(p)));
+    list.add(clean);
+    this.data.extensionPaths = [...list];
+    this.scheduleFlush();
+    return this.data.extensionPaths;
+  }
+
+  removeExtensionPath(dirPath: string): string[] {
+    const clean = path.resolve(dirPath).toLowerCase();
+    this.data.extensionPaths = this.getSavedExtensionPaths().filter(
+      (p) => path.resolve(p).toLowerCase() !== clean,
+    );
+    this.scheduleFlush();
+    return this.data.extensionPaths;
+  }
+
+  getPinnedExtensionIds(): string[] {
+    return Array.isArray(this.data.pinnedExtensionIds) ? [...this.data.pinnedExtensionIds] : [];
+  }
+
+  togglePinnedExtension(extensionId: string): boolean {
+    const set = new Set(this.getPinnedExtensionIds());
+    let pinned: boolean;
+    if (set.has(extensionId)) {
+      set.delete(extensionId);
+      pinned = false;
+    } else {
+      set.add(extensionId);
+      pinned = true;
+    }
+    this.data.pinnedExtensionIds = [...set];
+    this.scheduleFlush();
+    return pinned;
+  }
+
+  getInstalledApps(): InstalledWebApp[] {
+    return Array.isArray(this.data.installedApps) ? [...this.data.installedApps] : [];
+  }
+
+  installWebApp(input: {
+    name: string;
+    startUrl: string;
+    scopeOrigin: string;
+    iconUrl?: string;
+    themeColor?: string;
+    workspaceId: string;
+  }): InstalledWebApp {
+    if (!Array.isArray(this.data.installedApps)) {
+      this.data.installedApps = [];
+    }
+    const wsId = this.resolveWorkspaceId(input.workspaceId);
+    const existing = this.data.installedApps.find(
+      (a) => a.scopeOrigin === input.scopeOrigin && a.workspaceId === wsId,
+    );
+    if (existing) {
+      existing.name = input.name.trim() || existing.name;
+      existing.startUrl = input.startUrl;
+      if (input.iconUrl) existing.iconUrl = input.iconUrl;
+      if (input.themeColor) existing.themeColor = input.themeColor;
+      this.scheduleFlush();
+      return { ...existing };
+    }
+    const created: InstalledWebApp = {
+      id: `app-${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim() || input.scopeOrigin,
+      startUrl: input.startUrl,
+      scopeOrigin: input.scopeOrigin,
+      iconUrl: input.iconUrl,
+      themeColor: input.themeColor,
+      workspaceId: wsId,
+      installedAt: Date.now(),
+    };
+    this.data.installedApps.unshift(created);
+    this.scheduleFlush();
+    return { ...created };
+  }
+
+  removeInstalledApp(appId: string): InstalledWebApp[] {
+    if (!Array.isArray(this.data.installedApps)) return [];
+    this.data.installedApps = this.data.installedApps.filter((a) => a.id !== appId);
+    this.scheduleFlush();
+    return this.getInstalledApps();
   }
 
   getBlockedTotal(): number {

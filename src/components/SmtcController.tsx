@@ -1,5 +1,14 @@
 import React from "react";
 import type { SmtcState } from "../../shared/types";
+import {
+  IconClose,
+  IconMediaGrid,
+  IconMusic,
+  IconPause,
+  IconPlay,
+  IconSkipBack,
+  IconSkipForward,
+} from "./Icons";
 
 const api = window.browzzerAPI;
 
@@ -28,7 +37,7 @@ function formatMs(ms: number): string {
   return `${min}:${sec.toString().padStart(2, "0")}`;
 }
 
-export const SmtcController: React.FC<SmtcControllerProps> = ({ smtcState, onClose }) => {
+export const SmtcController: React.FC<SmtcControllerProps> = React.memo(({ smtcState, onClose }) => {
   const hasSession = smtcState.status !== "NoSession" && smtcState.status !== "Error";
   const isPlaying = smtcState.status === "Playing";
   const progress =
@@ -41,19 +50,26 @@ export const SmtcController: React.FC<SmtcControllerProps> = ({ smtcState, onClo
     <div className="smtc-drawer" role="dialog" aria-label="Windows Media Controller">
       <div className="smtc-header">
         <span className="smtc-title-label">
-          <span className="smtc-win-icon">⊞</span> Windows Media
+          <span className="smtc-win-icon">
+            <IconMediaGrid size={13} />
+          </span>
+          Windows Media
         </span>
         {hasSession && (
           <span className="smtc-app-badge" style={{ color: appMeta.color }}>
             {appMeta.label}
           </span>
         )}
-        <button className="smtc-close-btn" onClick={onClose} title="Close">✕</button>
+        <button className="smtc-close-btn" onClick={onClose} title="Close">
+          <IconClose size={12} />
+        </button>
       </div>
 
       {!hasSession ? (
         <div className="smtc-no-session">
-          <div className="smtc-no-session-icon">🎵</div>
+          <div className="smtc-no-session-icon">
+            <IconMusic size={26} />
+          </div>
           <p>No media playing</p>
           <p className="smtc-hint">Start playing something in Spotify, Groove, VLC, or any Windows media app</p>
         </div>
@@ -87,21 +103,21 @@ export const SmtcController: React.FC<SmtcControllerProps> = ({ smtcState, onClo
               title="Previous Track"
               onClick={() => void api.invoke("smtc:prev", {})}
             >
-              ⏮
+              <IconSkipBack size={14} />
             </button>
             <button
               className={`smtc-ctrl-btn smtc-play-btn ${isPlaying ? "playing" : ""}`}
               title={isPlaying ? "Pause" : "Play"}
               onClick={() => void api.invoke("smtc:play-pause", {})}
             >
-              {isPlaying ? "⏸" : "▶"}
+              {isPlaying ? <IconPause size={16} /> : <IconPlay size={16} />}
             </button>
             <button
               className="smtc-ctrl-btn"
               title="Next Track"
               onClick={() => void api.invoke("smtc:next", {})}
             >
-              ⏭
+              <IconSkipForward size={14} />
             </button>
           </div>
         </div>
@@ -112,4 +128,4 @@ export const SmtcController: React.FC<SmtcControllerProps> = ({ smtcState, onClo
       </div>
     </div>
   );
-};
+});
