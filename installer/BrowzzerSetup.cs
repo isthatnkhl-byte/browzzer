@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -48,6 +49,9 @@ namespace BrowzzerInstaller
         private string customZipPath = "";
         private string installedExePath = "";
         private bool isInstalling = false;
+
+        [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         public SetupForm()
         {
@@ -527,6 +531,7 @@ namespace BrowzzerInstaller
                     LogLine("Registered Windows protocol & file associations (http, https, .html, .htm, .pdf).");
                 }
 
+                try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
                 SetProgress(100, "Browzzer is installed and ready!", "Installation completed cleanly.");
                 LogLine("Setup finished successfully.");
 
@@ -571,8 +576,14 @@ namespace BrowzzerInstaller
 
         private async Task DownloadPackageAsync(string url, string destPath)
         {
-            ServicePointManager.SecurityProtocol =
-                SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; // TLS 1.2+
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288;
+            }
+            catch
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            }
             var tcs = new TaskCompletionSource<bool>();
             using (var wc = new WebClient())
             {
