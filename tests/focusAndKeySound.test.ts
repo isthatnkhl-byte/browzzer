@@ -121,8 +121,9 @@ describe("Mechanical Keyboard Sounds & Focus Mode Settings", () => {
     expect(homeKey.category).toBe("home-alpha");
     expect(numKey.category).toBe("number");
 
-    expect(space.bodyStartHz).toBeLessThan(homeKey.bodyStartHz);
-    expect(homeKey.bodyStartHz).toBeLessThan(numKey.bodyStartHz);
-    expect(space.clickFreqHz).toBeLessThan(enter.clickFreqHz);
+    expect(space.caseHz).toBeLessThan(homeKey.caseHz);
+    expect(homeKey.caseHz).toBeLessThan(numKey.caseHz);
+    expect(space.capHz).toBeLessThan(enter.capHz);
+    expect(space.decaySec).toBeGreaterThan(numKey.decaySec);
   });
 });

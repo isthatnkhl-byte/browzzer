@@ -1,4 +1,4 @@
-// Authentic per-key damped mechanical keyboard acoustics engine using Web Audio API.
+// Calming, creamy lubed mechanical keyboard acoustic engine using shaped brown/pink transients.
 
 const IGNORED_MODIFIER_KEYS = new Set([
   "Shift",
@@ -24,16 +24,18 @@ export type KeyRowCategory =
 
 export interface KeyAcousticProfile {
   category: KeyRowCategory;
-  bodyStartHz: number;
-  bodyEndHz: number;
-  bodyDecaySec: number;
-  bodyGain: number;
-  clickFreqHz: number;
-  clickQ: number;
-  clickGain: number;
-  upClickFreqHz: number;
+  /** Low housing/deskmat resonance frequency (Hz) */
+  caseHz: number;
+  /** Broad PBT keycap body tone (Hz) */
+  capHz: number;
+  /** Natural damping time (seconds) */
+  decaySec: number;
+  /** Gentle downstroke gain */
+  downGain: number;
+  /** Soft release return frequency (Hz) */
+  upHz: number;
+  /** Whisper-soft upstroke gain */
   upGain: number;
-  upBodyHz: number;
 }
 
 const KEY_COLUMN_INDEX: Record<string, number> = {
@@ -48,8 +50,8 @@ const HOME_ALPHA_KEYS = new Set(["a", "s", "d", "f", "g", "h", "j", "k", "l", ";
 const NUMBER_KEYS = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "`"]);
 
 /**
- * Compute distinct acoustic parameters per physical key position & stabilizer group
- * (emulating a gasket-mounted tactile mechanical board with PBT keycaps).
+ * Compute natural per-key acoustic damping parameters modeled after lubed tactile
+ * switches on a foam-damped gasket board with thick PBT keycaps.
  */
 export function getKeyAcousticProfile(key?: string, code?: string): KeyAcousticProfile {
   const k = (key || "").trim();
@@ -59,158 +61,157 @@ export function getKeyAcousticProfile(key?: string, code?: string): KeyAcousticP
   if (key === " " || c === "Space") {
     return {
       category: "space",
-      bodyStartHz: 88,
-      bodyEndHz: 34,
-      bodyDecaySec: 0.048,
-      bodyGain: 0.64,
-      clickFreqHz: 840,
-      clickQ: 1.15,
-      clickGain: 0.44,
-      upClickFreqHz: 1080,
-      upGain: 0.22,
-      upBodyHz: 132,
+      caseHz: 148,
+      capHz: 460,
+      decaySec: 0.032,
+      downGain: 0.62,
+      upHz: 520,
+      upGain: 0.11,
     };
   }
 
   if (lower === "enter" || c === "Enter" || c === "NumpadEnter") {
     return {
       category: "enter",
-      bodyStartHz: 106,
-      bodyEndHz: 40,
-      bodyDecaySec: 0.042,
-      bodyGain: 0.56,
-      clickFreqHz: 1380,
-      clickQ: 1.35,
-      clickGain: 0.48,
-      upClickFreqHz: 1720,
-      upGain: 0.24,
-      upBodyHz: 158,
+      caseHz: 178,
+      capHz: 590,
+      decaySec: 0.028,
+      downGain: 0.56,
+      upHz: 680,
+      upGain: 0.1,
     };
   }
 
   if (lower === "backspace" || lower === "delete" || c === "Backspace" || c === "Delete") {
     return {
       category: "backspace",
-      bodyStartHz: 114,
-      bodyEndHz: 44,
-      bodyDecaySec: 0.038,
-      bodyGain: 0.52,
-      clickFreqHz: 1510,
-      clickQ: 1.4,
-      clickGain: 0.45,
-      upClickFreqHz: 1840,
-      upGain: 0.22,
-      upBodyHz: 168,
+      caseHz: 192,
+      capHz: 640,
+      decaySec: 0.026,
+      downGain: 0.52,
+      upHz: 710,
+      upGain: 0.095,
     };
   }
 
   if (lower === "tab" || c === "Tab") {
     return {
       category: "tab",
-      bodyStartHz: 120,
-      bodyEndHz: 48,
-      bodyDecaySec: 0.035,
-      bodyGain: 0.44,
-      clickFreqHz: 1220,
-      clickQ: 1.3,
-      clickGain: 0.36,
-      upClickFreqHz: 1560,
-      upGain: 0.18,
-      upBodyHz: 160,
+      caseHz: 205,
+      capHz: 610,
+      decaySec: 0.024,
+      downGain: 0.44,
+      upHz: 660,
+      upGain: 0.08,
     };
   }
 
   if (lower.startsWith("arrow") || c.startsWith("Arrow")) {
     return {
       category: "arrow",
-      bodyStartHz: 152,
-      bodyEndHz: 58,
-      bodyDecaySec: 0.025,
-      bodyGain: 0.42,
-      clickFreqHz: 1740,
-      clickQ: 1.55,
-      clickGain: 0.38,
-      upClickFreqHz: 2040,
-      upGain: 0.18,
-      upBodyHz: 196,
+      caseHz: 235,
+      capHz: 760,
+      decaySec: 0.02,
+      downGain: 0.42,
+      upHz: 790,
+      upGain: 0.075,
     };
   }
 
   const col = KEY_COLUMN_INDEX[lower] ?? (k ? k.charCodeAt(0) % 10 : 4);
-  // Center columns resonate slightly lower/warmer on gasket mounts; edges sit tighter
   const centerDelta = Math.abs(col - 4.5);
-  const plateOffset = centerDelta * 3.2;
+  const edgeLift = centerDelta * 7;
 
   if (NUMBER_KEYS.has(lower) || c.startsWith("Digit") || c.startsWith("Numpad")) {
     return {
       category: "number",
-      bodyStartHz: 154 + plateOffset,
-      bodyEndHz: 58 + centerDelta,
-      bodyDecaySec: 0.03,
-      bodyGain: 0.44,
-      clickFreqHz: 1780 + col * 24,
-      clickQ: 1.5,
-      clickGain: 0.4,
-      upClickFreqHz: 2140 + col * 18,
-      upGain: 0.18,
-      upBodyHz: 196 + plateOffset,
+      caseHz: 242 + edgeLift,
+      capHz: 840 + col * 14,
+      decaySec: 0.021,
+      downGain: 0.45,
+      upHz: 850 + col * 10,
+      upGain: 0.08,
     };
   }
 
   if (TOP_ALPHA_KEYS.has(lower)) {
     return {
       category: "top-alpha",
-      bodyStartHz: 142 + plateOffset,
-      bodyEndHz: 53 + centerDelta,
-      bodyDecaySec: 0.032,
-      bodyGain: 0.46,
-      clickFreqHz: 1580 + col * 26,
-      clickQ: 1.45,
-      clickGain: 0.4,
-      upClickFreqHz: 1960 + col * 20,
-      upGain: 0.19,
-      upBodyHz: 184 + plateOffset,
+      caseHz: 224 + edgeLift,
+      capHz: 740 + col * 14,
+      decaySec: 0.023,
+      downGain: 0.47,
+      upHz: 780 + col * 10,
+      upGain: 0.085,
     };
   }
 
   if (HOME_ALPHA_KEYS.has(lower)) {
     return {
       category: "home-alpha",
-      bodyStartHz: 130 + plateOffset,
-      bodyEndHz: 48 + centerDelta,
-      bodyDecaySec: 0.034,
-      bodyGain: 0.48,
-      clickFreqHz: 1420 + col * 28,
-      clickQ: 1.4,
-      clickGain: 0.42,
-      upClickFreqHz: 1820 + col * 22,
-      upGain: 0.2,
-      upBodyHz: 172 + plateOffset,
+      caseHz: 204 + edgeLift,
+      capHz: 660 + col * 14,
+      decaySec: 0.025,
+      downGain: 0.49,
+      upHz: 710 + col * 10,
+      upGain: 0.09,
     };
   }
 
   return {
     category: "bottom-alpha",
-    bodyStartHz: 124 + plateOffset,
-    bodyEndHz: 46 + centerDelta,
-    bodyDecaySec: 0.034,
-    bodyGain: 0.47,
-    clickFreqHz: 1320 + col * 26,
-    clickQ: 1.38,
-    clickGain: 0.4,
-    upClickFreqHz: 1740 + col * 20,
-    upGain: 0.19,
-    upBodyHz: 165 + plateOffset,
+    caseHz: 196 + edgeLift,
+    capHz: 620 + col * 14,
+    decaySec: 0.025,
+    downGain: 0.48,
+    upHz: 680 + col * 10,
+    upGain: 0.085,
   };
 }
 
 let sharedAudioCtx: AudioContext | null = null;
-let sharedNoiseBuf: AudioBuffer | null = null;
+let sharedThumpBuf: AudioBuffer | null = null;
+let sharedWoodBuf: AudioBuffer | null = null;
 let sharedMasterGain: GainNode | null = null;
+
+/** Build an organic, zero-chirp smoothed brown-noise wood tap buffer. */
+function buildAcousticTapBuffer(
+  ctx: AudioContext,
+  durationSec: number,
+  brownSmoothing: number,
+  decayPower: number,
+): AudioBuffer {
+  const len = Math.max(8, Math.floor(ctx.sampleRate * durationSec));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let brown = 0;
+  let peak = 0;
+  const attackSamples = Math.max(4, Math.floor(ctx.sampleRate * 0.0014));
+
+  for (let i = 0; i < len; i += 1) {
+    const white = Math.random() * 2 - 1;
+    brown = (brown + brownSmoothing * white) / (1 + brownSmoothing);
+    const attackEnv = i < attackSamples ? i / attackSamples : 1;
+    const decayEnv = Math.pow(1 - i / len, decayPower);
+    const sample = brown * attackEnv * decayEnv;
+    data[i] = sample;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+  }
+
+  if (peak > 0.0001) {
+    const norm = 0.9 / peak;
+    for (let i = 0; i < len; i += 1) {
+      data[i] *= norm;
+    }
+  }
+  return buf;
+}
 
 function ensureAudioNodes(): {
   ctx: AudioContext;
-  noise: AudioBuffer;
+  thump: AudioBuffer;
+  wood: AudioBuffer;
   master: GainNode;
 } | null {
   if (typeof window === "undefined") return null;
@@ -222,46 +223,43 @@ function ensureAudioNodes(): {
   if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
     sharedAudioCtx = new AudioCtor({ latencyHint: "interactive" });
 
-    const lowShelf = sharedAudioCtx.createBiquadFilter();
-    lowShelf.type = "lowshelf";
-    lowShelf.frequency.value = 165;
-    lowShelf.gain.value = 3.5;
+    // Roll off all harsh hiss above 1750Hz and add subtle cozy desk warmth around 190Hz
+    const deskWarmth = sharedAudioCtx.createBiquadFilter();
+    deskWarmth.type = "lowshelf";
+    deskWarmth.frequency.value = 190;
+    deskWarmth.gain.value = 4.2;
 
-    const warmLowpass = sharedAudioCtx.createBiquadFilter();
-    warmLowpass.type = "lowpass";
-    warmLowpass.frequency.value = 4200;
-    warmLowpass.Q.value = 0.65;
+    const silkyLowpass = sharedAudioCtx.createBiquadFilter();
+    silkyLowpass.type = "lowpass";
+    silkyLowpass.frequency.value = 1750;
+    silkyLowpass.Q.value = 0.52;
 
     const compressor = sharedAudioCtx.createDynamicsCompressor();
-    compressor.threshold.value = -8;
-    compressor.knee.value = 10;
-    compressor.ratio.value = 4;
+    compressor.threshold.value = -12;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 3.5;
     compressor.attack.value = 0.002;
-    compressor.release.value = 0.06;
+    compressor.release.value = 0.05;
 
     sharedMasterGain = sharedAudioCtx.createGain();
-    sharedMasterGain.gain.value = 0.88;
+    sharedMasterGain.gain.value = 0.56;
 
-    sharedMasterGain.connect(lowShelf);
-    lowShelf.connect(warmLowpass);
-    warmLowpass.connect(compressor);
+    sharedMasterGain.connect(deskWarmth);
+    deskWarmth.connect(silkyLowpass);
+    silkyLowpass.connect(compressor);
     compressor.connect(sharedAudioCtx.destination);
 
-    // Pre-generate 28ms smoothed tactile transient buffer once (zero GC per keystroke)
-    const len = Math.max(1, Math.floor(sharedAudioCtx.sampleRate * 0.028));
-    sharedNoiseBuf = sharedAudioCtx.createBuffer(1, len, sharedAudioCtx.sampleRate);
-    const data = sharedNoiseBuf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < len; i += 1) {
-      const white = Math.random() * 2 - 1;
-      lastOut = (lastOut + 0.42 * white) / 1.42;
-      const env = Math.pow(1 - i / len, 1.35);
-      data[i] = lastOut * env;
-    }
+    sharedThumpBuf = buildAcousticTapBuffer(sharedAudioCtx, 0.036, 0.14, 2.2);
+    sharedWoodBuf = buildAcousticTapBuffer(sharedAudioCtx, 0.022, 0.28, 2.6);
   }
 
-  if (!sharedNoiseBuf || !sharedMasterGain) return null;
-  return { ctx: sharedAudioCtx, noise: sharedNoiseBuf, master: sharedMasterGain };
+  if (!sharedThumpBuf || !sharedWoodBuf || !sharedMasterGain) return null;
+  return {
+    ctx: sharedAudioCtx,
+    thump: sharedThumpBuf,
+    wood: sharedWoodBuf,
+    master: sharedMasterGain,
+  };
 }
 
 /** Pre-warm and unlock AudioContext on startup or pointer interaction so key 1 is audible. */
@@ -342,92 +340,76 @@ export function isEditableInputElement(
 
 function scheduleKeyNodes(
   ctx: AudioContext,
-  noise: AudioBuffer,
+  thump: AudioBuffer,
+  wood: AudioBuffer,
   master: GainNode,
   phase: "down" | "up",
   profile: KeyAcousticProfile,
 ): void {
   const now = ctx.currentTime;
-  const jitter = 0.96 + Math.random() * 0.08;
+  const microPitch = 0.96 + Math.random() * 0.08;
+  const microVel = 0.92 + Math.random() * 0.14;
 
   if (phase === "down") {
-    // 1. Low damped housing/plate bottom-out "thock"
-    const bodyOsc = ctx.createOscillator();
-    const bodyGain = ctx.createGain();
-    bodyOsc.type = "triangle";
-    bodyOsc.frequency.setValueAtTime(profile.bodyStartHz * jitter, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(
-      Math.max(24, profile.bodyEndHz),
-      now + profile.bodyDecaySec * 0.78,
-    );
+    // 1. Deep, warm gasket housing thock (lowpassed brown impulse — zero synthetic beep/chirp)
+    const caseSrc = ctx.createBufferSource();
+    caseSrc.buffer = thump;
+    caseSrc.playbackRate.value = 0.88 + Math.random() * 0.18;
 
-    bodyGain.gain.setValueAtTime(0.001, now);
-    bodyGain.gain.linearRampToValueAtTime(profile.bodyGain, now + 0.0025);
-    bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + profile.bodyDecaySec);
+    const caseFilter = ctx.createBiquadFilter();
+    caseFilter.type = "lowpass";
+    caseFilter.frequency.setValueAtTime(profile.caseHz * microPitch * 1.45, now);
+    caseFilter.Q.value = 0.85;
 
-    bodyOsc.connect(bodyGain);
-    bodyGain.connect(master);
-    bodyOsc.start(now);
-    bodyOsc.stop(now + profile.bodyDecaySec + 0.006);
+    const caseGain = ctx.createGain();
+    caseGain.gain.setValueAtTime(profile.downGain * 0.92 * microVel, now);
+    caseGain.gain.exponentialRampToValueAtTime(0.001, now + profile.decaySec);
 
-    // 2. Subtle plate/switch harmonic overtone (makes each key feel physically weighted)
-    const harmonicOsc = ctx.createOscillator();
-    const harmonicGain = ctx.createGain();
-    harmonicOsc.type = "sine";
-    harmonicOsc.frequency.setValueAtTime(profile.bodyStartHz * 2.15 * jitter, now);
-    harmonicOsc.frequency.exponentialRampToValueAtTime(profile.bodyEndHz * 1.4, now + 0.015);
-    harmonicGain.gain.setValueAtTime(profile.bodyGain * 0.24, now);
-    harmonicGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.017);
-    harmonicOsc.connect(harmonicGain);
-    harmonicGain.connect(master);
-    harmonicOsc.start(now);
-    harmonicOsc.stop(now + 0.02);
+    caseSrc.connect(caseFilter);
+    caseFilter.connect(caseGain);
+    caseGain.connect(master);
+    caseSrc.start(now);
+    caseSrc.stop(now + profile.decaySec + 0.008);
 
-    // 3. Crisp tactile stem contact transient
-    const clickSrc = ctx.createBufferSource();
-    clickSrc.buffer = noise;
-    const clickFilter = ctx.createBiquadFilter();
-    clickFilter.type = "bandpass";
-    clickFilter.frequency.setValueAtTime(profile.clickFreqHz * jitter, now);
-    clickFilter.Q.value = profile.clickQ;
-    const clickGain = ctx.createGain();
-    clickGain.gain.setValueAtTime(profile.clickGain, now);
-    clickGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.019);
+    // 2. Creamy wooden/PBT keycap body tap (wide low-Q formant — zero sharp ringing)
+    const capSrc = ctx.createBufferSource();
+    capSrc.buffer = wood;
+    capSrc.playbackRate.value = 0.94 + Math.random() * 0.12;
 
-    clickSrc.connect(clickFilter);
-    clickFilter.connect(clickGain);
-    clickGain.connect(master);
-    clickSrc.start(now);
-    clickSrc.stop(now + 0.024);
+    const capFilter = ctx.createBiquadFilter();
+    capFilter.type = "bandpass";
+    capFilter.frequency.setValueAtTime(profile.capHz * microPitch, now);
+    capFilter.Q.value = 0.62;
+
+    const capGain = ctx.createGain();
+    capGain.gain.setValueAtTime(profile.downGain * 0.52 * microVel, now);
+    capGain.gain.exponentialRampToValueAtTime(0.001, now + profile.decaySec * 0.72);
+
+    capSrc.connect(capFilter);
+    capFilter.connect(capGain);
+    capGain.connect(master);
+    capSrc.start(now);
+    capSrc.stop(now + profile.decaySec);
   } else {
-    // Crisp return top-out "clack" when key rebounds
+    // Feather-soft top-out wood rebound (subtle, zero harsh high hiss)
     const upSrc = ctx.createBufferSource();
-    upSrc.buffer = noise;
+    upSrc.buffer = wood;
+    upSrc.playbackRate.value = 0.96 + Math.random() * 0.1;
+
     const upFilter = ctx.createBiquadFilter();
     upFilter.type = "bandpass";
-    upFilter.frequency.setValueAtTime(profile.upClickFreqHz * jitter, now);
-    upFilter.Q.value = 1.65;
+    upFilter.frequency.setValueAtTime(profile.upHz * microPitch, now);
+    upFilter.Q.value = 0.58;
+
     const upGain = ctx.createGain();
-    upGain.gain.setValueAtTime(profile.upGain, now);
-    upGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.013);
+    upGain.gain.setValueAtTime(profile.upGain * microVel, now);
+    upGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.015);
 
     upSrc.connect(upFilter);
     upFilter.connect(upGain);
     upGain.connect(master);
     upSrc.start(now);
-    upSrc.stop(now + 0.016);
-
-    const upOsc = ctx.createOscillator();
-    const upBodyGain = ctx.createGain();
-    upOsc.type = "sine";
-    upOsc.frequency.setValueAtTime(profile.upBodyHz * jitter, now);
-    upOsc.frequency.exponentialRampToValueAtTime(66, now + 0.015);
-    upBodyGain.gain.setValueAtTime(profile.upGain * 0.65, now);
-    upBodyGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.018);
-    upOsc.connect(upBodyGain);
-    upBodyGain.connect(master);
-    upOsc.start(now);
-    upOsc.stop(now + 0.02);
+    upSrc.stop(now + 0.018);
   }
 }
 
@@ -442,7 +424,7 @@ export function playMechanicalKeySound(
 
   const profile = getKeyAcousticProfile(key, code);
   if (nodes.ctx.state === "running") {
-    scheduleKeyNodes(nodes.ctx, nodes.noise, nodes.master, phase, profile);
+    scheduleKeyNodes(nodes.ctx, nodes.thump, nodes.wood, nodes.master, phase, profile);
     return;
   }
 
@@ -450,7 +432,7 @@ export function playMechanicalKeySound(
     .resume()
     .then(() => {
       if (nodes.ctx.state === "running") {
-        scheduleKeyNodes(nodes.ctx, nodes.noise, nodes.master, phase, profile);
+        scheduleKeyNodes(nodes.ctx, nodes.thump, nodes.wood, nodes.master, phase, profile);
       }
     })
     .catch(() => {});
