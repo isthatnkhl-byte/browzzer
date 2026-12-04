@@ -53,7 +53,12 @@ import {
   parseNetscapeBookmarksHtml,
   parsePasswordsCsv,
 } from "./browser/importer";
-import { PipWindowController } from "./browser/pipWindow";
+import {
+  canTriggerAutoPip,
+  DETECT_PLAYING_VIDEO_SCRIPT,
+  PipWindowController,
+  shouldAutoDockPip,
+} from "./browser/pipWindow";
 import { inspectInstallablePage, PwaWindowManager } from "./browser/pwaManager";
 import {
   applyGlobalDohConfig,
@@ -1013,6 +1018,9 @@ function createAppWindow(): void {
       const st = vpnManager.getWorkspaceStatus(wsId);
       return Boolean(store.getSettings(wsId).autoOnionRedirect && st.backend === "tor" && st.phase === "connected");
     },
+    onActiveTabChanged: (prevTabId, nextTabId) => {
+      void handleActiveTabChangedForAutoPip(prevTabId, nextTabId);
+    },
     onTabsChanged: publishTabsAndAdblock,
     onLastIncognitoTabClosed: () => {
       void closeIncognitoSession();
@@ -1096,7 +1104,78 @@ function createAppWindow(): void {
     },
   });
 
+  let autoPipTabId: string | null = null;
+  const autoPipDismissedTabs = new Set<string>();
+
+  const openTabInPip = (tab: TabRuntime, isAuto: boolean): boolean => {
+    if (tab.isInternalPage()) return false;
+    if (tab.isHibernated) tab.wake();
+    if (!tab.view) return false;
+    autoPipTabId = isAuto ? tab.id : null;
+    if (!isAuto) autoPipDismissedTabs.delete(tab.id);
+    tab.setInPip(true);
+    pipWindow.open(tab.id, tab.view, tab.currentTitle || tab.currentUrl);
+    tabPool.relayout();
+    publishTabsAndAdblock();
+    return true;
+  };
+
+  const handleActiveTabChangedForAutoPip = async (
+    prevTabId: string | null,
+    nextTabId: string | null,
+  ): Promise<void> => {
+    if (nextTabId) {
+      autoPipDismissedTabs.delete(nextTabId);
+    }
+    if (
+      shouldAutoDockPip({
+        nextTabId,
+        autoPipTabId,
+        currentPipTabId: pipWindow.currentTabId,
+      })
+    ) {
+      autoPipTabId = null;
+      returnTabFromPip(nextTabId!);
+      return;
+    }
+    const prevTab = prevTabId ? tabPool.getTab(prevTabId) : undefined;
+    if (
+      !prevTab ||
+      !canTriggerAutoPip({
+        enabled: store.getSettings().autoPipOnTabSwitch !== false,
+        prevTabId,
+        nextTabId,
+        isInternal: prevTab.isInternalPage(),
+        isHibernated: prevTab.isHibernated,
+        isVisibleInStage: tabPool.isTabVisibleInStage(prevTab.id),
+        isDismissed: autoPipDismissedTabs.has(prevTab.id),
+        currentPipTabId: pipWindow.currentTabId,
+      })
+    ) {
+      return;
+    }
+    const wc = prevTab.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    try {
+      const hasPlayingVideo = Boolean(await wc.executeJavaScript(DETECT_PLAYING_VIDEO_SCRIPT, true));
+      if (!hasPlayingVideo) return;
+      if (
+        tabPool.getActiveTabId() === prevTab.id ||
+        tabPool.isTabVisibleInStage(prevTab.id) ||
+        pipWindow.currentTabId
+      ) {
+        return;
+      }
+      openTabInPip(prevTab, true);
+    } catch {
+      // Ignore video probe errors on navigating/closed tabs
+    }
+  };
+
   const returnTabFromPip = (tabId: string) => {
+    if (autoPipTabId === tabId) {
+      autoPipTabId = null;
+    }
     const tab = tabPool.getTab(tabId);
     const view = pipWindow.closeAndDetach();
     if (view && mainWindow && !mainWindow.isDestroyed()) {
@@ -1129,20 +1208,13 @@ function createAppWindow(): void {
     mainWindow,
     preloadPath: popoverPreloadPath,
     onReturnRequested: (tabId) => {
-      const tab = tabPool.getTab(tabId);
-      const view = pipWindow.closeAndDetach();
-      if (view && mainWindow && !mainWindow.isDestroyed()) {
-        try {
-          mainWindow.contentView.addChildView(view);
-        } catch {
-          // Ignore
+      if (autoPipTabId === tabId) {
+        autoPipTabId = null;
+        if (tabPool.getActiveTabId() !== tabId) {
+          autoPipDismissedTabs.add(tabId);
         }
       }
-      if (tab) {
-        tab.setInPip(false);
-      }
-      tabPool.relayout();
-      publishTabsAndAdblock();
+      returnTabFromPip(tabId);
     },
   });
 
@@ -1152,14 +1224,8 @@ function createAppWindow(): void {
       return false;
     }
     const tab = tabPool.getTab(tabId);
-    if (!tab || tab.isInternalPage()) return false;
-    if (tab.isHibernated) tab.wake();
-    if (!tab.view) return false;
-    tab.setInPip(true);
-    pipWindow.open(tab.id, tab.view, tab.currentTitle || tab.currentUrl);
-    tabPool.relayout();
-    publishTabsAndAdblock();
-    return true;
+    if (!tab) return false;
+    return openTabInPip(tab, false);
   };
 
   const openCommandPalette = async () => {

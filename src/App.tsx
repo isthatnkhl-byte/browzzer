@@ -3298,6 +3298,57 @@ export const App: React.FC = () => {
                   </div>
                 </div>
 
+                <div
+                  className={`vpn-hop-pulse ${
+                    activeVpnStatus.phase === "connected"
+                      ? "connected"
+                      : activeVpnStatus.phase === "kill-switch-blocked"
+                        ? "blocked"
+                        : activeVpnStatus.phase === "bootstrapping" ||
+                            activeVpnStatus.phase === "downloading-engine"
+                          ? "booting"
+                          : ""
+                  }`}
+                >
+                  <span className="vpn-hop-node">You</span>
+                  <span className="vpn-hop-wire">
+                    <span className="vpn-hop-dot" />
+                    <span className="vpn-hop-caption">
+                      {activeVpnStatus.phase === "connected"
+                        ? activeVpnStatus.backend === "tor"
+                          ? "3-Hop Onion"
+                          : "Encrypted Tunnel"
+                        : activeVpnStatus.phase === "kill-switch-blocked"
+                          ? "Blocked (Safe)"
+                          : activeVpnStatus.phase === "bootstrapping" ||
+                              activeVpnStatus.phase === "downloading-engine"
+                            ? "Connecting..."
+                            : "Direct"}
+                    </span>
+                  </span>
+                  {activeVpnStatus.backend === "tor" && activeVpnStatus.phase === "connected" && (
+                    <>
+                      <span className="vpn-hop-node">Guard</span>
+                      <span className="vpn-hop-wire">
+                        <span className="vpn-hop-dot" />
+                      </span>
+                      <span className="vpn-hop-node">Relay</span>
+                      <span className="vpn-hop-wire">
+                        <span className="vpn-hop-dot" />
+                      </span>
+                    </>
+                  )}
+                  <span className="vpn-hop-node exit">
+                    {activeVpnStatus.phase === "connected"
+                      ? activeVpnStatus.backend === "tor"
+                        ? `Exit${activeVpnStatus.exitCountry ? ` (${activeVpnStatus.exitCountry.toUpperCase()})` : ""}`
+                        : activeVpnStatus.backend === "warp"
+                          ? "Cloudflare Edge"
+                          : activeVpnStatus.exitLabel || "VPN Exit"
+                      : "Websites"}
+                  </span>
+                </div>
+
                 <div className="vpn-modes-grid">
                   <button
                     type="button"
@@ -4646,7 +4697,9 @@ export const App: React.FC = () => {
                                 installedApps={installedApps}
                                 workspaces={workspaces}
                                 browseTime={browseTime}
+                                vpnStatus={activeVpnStatus}
                                 isIncognito={isIncognito}
+                                onOpenDrawer={(d) => setActiveDrawer(d)}
                                 onExitIncognito={() => void api.invoke("incognito:close", {})}
                                 onNavigate={(u) =>
                                   void api.invoke("tabs:navigate", { tabId: paneTab.id, input: u })
@@ -4750,7 +4803,9 @@ export const App: React.FC = () => {
                     workspaces={workspaces}
                     updateState={updateState}
                     browseTime={browseTime}
+                    vpnStatus={activeVpnStatus}
                     isIncognito={isIncognito}
+                    onOpenDrawer={(d) => setActiveDrawer(d)}
                     onExitIncognito={() => void api.invoke("incognito:close", {})}
                     onNavigate={navigateActive}
                     onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}

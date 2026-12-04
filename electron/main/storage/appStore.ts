@@ -82,6 +82,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   antiFingerprint: true,
   httpsOnlyMode: true,
   autoOnionRedirect: false,
+  autoPipOnTabSwitch: true,
   mechanicalKeySounds: true,
   tabLayout: "left",
   adblockAllowedHosts: [],

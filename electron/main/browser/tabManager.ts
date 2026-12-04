@@ -1731,6 +1731,8 @@ export class TabPoolManager {
   private readonly onLastIncognitoTabClosed?: () => void;
   private readonly isHttpsOnlyEnabled?: (workspaceId: string) => boolean;
   private readonly isAutoOnionActive?: (workspaceId: string) => boolean;
+  private readonly onActiveTabChanged?: (prevTabId: string | null, nextTabId: string | null) => void;
+  private lastNotifiedActiveTabId: string | null = null;
   private readonly allowedHttpHostsByWorkspace = new Map<string, Set<string>>();
   private peekView: WebContentsView | null = null;
   private peekWorkspaceId: string | null = null;
@@ -1760,6 +1762,13 @@ export class TabPoolManager {
     }, 32);
   }
 
+  private emitActiveTabChange(): void {
+    if (this.lastNotifiedActiveTabId === this.activeTabId) return;
+    const prev = this.lastNotifiedActiveTabId;
+    this.lastNotifiedActiveTabId = this.activeTabId;
+    this.onActiveTabChanged?.(prev, this.activeTabId);
+  }
+
   constructor(opts: {
     window: BrowserWindow;
     tabPreloadPath: string;
@@ -1781,6 +1790,7 @@ export class TabPoolManager {
     onLastIncognitoTabClosed?: () => void;
     isHttpsOnlyEnabled?: (workspaceId: string) => boolean;
     isAutoOnionActive?: (workspaceId: string) => boolean;
+    onActiveTabChanged?: (prevTabId: string | null, nextTabId: string | null) => void;
   }) {
     this.window = opts.window;
     this.tabPreloadPath = opts.tabPreloadPath;
@@ -1802,6 +1812,7 @@ export class TabPoolManager {
     this.onLastIncognitoTabClosed = opts.onLastIncognitoTabClosed;
     this.isHttpsOnlyEnabled = opts.isHttpsOnlyEnabled;
     this.isAutoOnionActive = opts.isAutoOnionActive;
+    this.onActiveTabChanged = opts.onActiveTabChanged;
     this.window.once("closed", () => {
       this.closePeek();
       this.flushBrowseTime(); // flush remaining time on window close
@@ -2024,6 +2035,7 @@ export class TabPoolManager {
     }
     this.relayout();
     this.onTabsChanged();
+    this.emitActiveTabChange();
     return runtime;
   }
 
@@ -2109,6 +2121,7 @@ export class TabPoolManager {
     this.syncActiveGroupView();
     this.relayout();
     this.onTabsChanged();
+    this.emitActiveTabChange();
     return true;
   }
 
@@ -2140,6 +2153,7 @@ export class TabPoolManager {
     this.syncActiveGroupView();
     this.relayout();
     this.onTabsChanged();
+    this.emitActiveTabChange();
     return true;
   }
 
@@ -2743,6 +2757,7 @@ export class TabPoolManager {
     this.syncActiveGroupView();
     this.relayout();
     this.onTabsChanged();
+    this.emitActiveTabChange();
     return { hasTabs: true };
   }
 

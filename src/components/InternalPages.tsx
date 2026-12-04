@@ -20,6 +20,7 @@ import type {
   TabSnapshot,
   UpdateState,
   VaultEntryView,
+  VpnWorkspaceStatus,
   Workspace,
 } from "../../shared/types";
 import {
@@ -51,6 +52,8 @@ interface InternalPagesProps {
   workspaces?: Workspace[];
   updateState?: UpdateState;
   browseTime?: { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
+  vpnStatus?: VpnWorkspaceStatus;
+  onOpenDrawer?: (drawer: "vpn" | "shield") => void;
   onNavigate: (input: string) => void;
   onFocusTab?: (tabId: string) => void;
   onSuggestSearch?: (query: string) => Promise<string[]>;
@@ -173,6 +176,8 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   workspaces = [],
   updateState,
   browseTime,
+  vpnStatus,
+  onOpenDrawer,
   onNavigate,
   onFocusTab,
   onSuggestSearch,
@@ -217,6 +222,37 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [appUrlInput, setAppUrlInput] = useState<string>("");
   const [appNameInput, setAppNameInput] = useState<string>("");
   const [newtabPanel, setNewtabPanel] = useState<null | "pin" | "customize">(null);
+  const [newtabWidgets, setNewtabWidgets] = useState<{
+    pulse: boolean;
+    jumpBackIn: boolean;
+    favourites: boolean;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem("browzzer.newtab.widgets");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{ pulse: boolean; jumpBackIn: boolean; favourites: boolean }>;
+        return {
+          pulse: parsed.pulse !== false,
+          jumpBackIn: parsed.jumpBackIn !== false,
+          favourites: parsed.favourites !== false,
+        };
+      }
+    } catch {
+      // Default visible
+    }
+    return { pulse: true, jumpBackIn: true, favourites: true };
+  });
+  const toggleNewtabWidget = (key: "pulse" | "jumpBackIn" | "favourites") => {
+    setNewtabWidgets((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem("browzzer.newtab.widgets", JSON.stringify(next));
+      } catch {
+        // Ignore storage failure
+      }
+      return next;
+    });
+  };
   const [pinUrlInput, setPinUrlInput] = useState<string>("");
   const [pinTitleInput, setPinTitleInput] = useState<string>("");
   const [settingsTab, setSettingsTab] = useState<"appearance" | "performance" | "system" | "ai">(
@@ -587,6 +623,21 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 <span className="pill-btn" style={{ cursor: "default" }}>
                   Unsaved Forms Protected
                 </span>
+              </div>
+              <div className="row-between" style={{ paddingTop: 6, borderTop: "1px solid var(--border-subtle)" }}>
+                <div>
+                  <span>Auto-PiP on Video Tab Switch</span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Automatically pops playing videos into a floating mini window when switching tabs and docks them back on return.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.autoPipOnTabSwitch !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ autoPipOnTabSwitch: e.target.checked })
+                  }
+                />
               </div>
             </div>
 
@@ -2770,7 +2821,33 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         )}
 
         {newtabPanel === "customize" && (
-          <div className="uxp-inline-panel">
+          <div className="uxp-inline-panel" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+            <div className="uxp-widget-toggles">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={newtabWidgets.pulse}
+                  onChange={() => toggleNewtabWidget("pulse")}
+                />
+                <span>Privacy &amp; Tunnel Pulse</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={newtabWidgets.jumpBackIn}
+                  onChange={() => toggleNewtabWidget("jumpBackIn")}
+                />
+                <span>Jump Back In</span>
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={newtabWidgets.favourites}
+                  onChange={() => toggleNewtabWidget("favourites")}
+                />
+                <span>Favourites</span>
+              </label>
+            </div>
             <div className="uxp-quick-nav">
               <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://bookmarks")}>
                 Bookmarks
@@ -2880,55 +2957,138 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             )}
           </div>
 
-          <section className="uxp-section">
-            <div className="uxp-section-hdr">
-              <h2>
-                <span className="uxp-section-icon">
-                  <IconStar size={13} />
-                </span>
-                Favourites
-              </h2>
-              <span className="uxp-mono-meta">{favouriteTiles.length} pinned</span>
-            </div>
-            <div className="uxp-fav-grid">
-              {favouriteTiles.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="uxp-fav-card"
-                  title={item.url}
-                  onClick={() => onNavigate(item.url)}
-                >
-                  <span className="uxp-fav-icon">
-                    <SiteLogo pageUrl={item.url} size={20} />
-                  </span>
-                  <span className="uxp-fav-title">{item.title}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="uxp-section">
-            <div className="uxp-section-hdr">
-              <h2>
-                <span className="uxp-section-icon">
-                  <IconClock size={13} />
-                </span>
-                Recent visits
-              </h2>
+          {newtabWidgets.pulse && (
+            <section className="uxp-pulse-strip" aria-label="Privacy and connection summary">
               <button
                 type="button"
-                className="uxp-mono-link"
-                onClick={() => onNavigate("browzzer://history")}
+                className="uxp-pulse-card"
+                onClick={() => onOpenDrawer?.("shield")}
+                title="Open Browzzer Shield"
               >
-                {recentVisitItems.length > 0 ? "Today" : "Suggested"}
+                <span className="uxp-pulse-kicker">
+                  <span className={`uxp-pulse-dot ${adblock.enabled ? "live" : ""}`} />
+                  Trackers Blocked
+                </span>
+                <strong>{adblock.blockedTotal.toLocaleString()}</strong>
+                <span className="uxp-pulse-sub">
+                  {adblock.enabled ? "Browzzer Shield active" : "Shield paused"}
+                </span>
               </button>
-            </div>
-            <div className="uxp-recent-grid">
-              {recentVisitItems.length > 0
-                ? recentVisitItems.map((item) => {
-                    const parts = formatUrlParts(item.url);
-                    return (
+              <button
+                type="button"
+                className="uxp-pulse-card"
+                onClick={() => onNavigate("browzzer://browsetime")}
+                title="Open Browse Time & Stats"
+              >
+                <span className="uxp-pulse-kicker">Est. Bandwidth Saved</span>
+                <strong>{formatBytes(adblock.blockedTotal * 32 * 1024)}</strong>
+                <span className="uxp-pulse-sub">~32 KB avg per blocked tracker</span>
+              </button>
+              <button
+                type="button"
+                className="uxp-pulse-card"
+                onClick={() => onOpenDrawer?.("vpn")}
+                title="Open Privacy VPN"
+              >
+                <span className="uxp-pulse-kicker">
+                  <span
+                    className={`uxp-pulse-dot ${
+                      vpnStatus?.phase === "connected" ? "live" : vpnStatus?.phase === "kill-switch-blocked" ? "warn" : ""
+                    }`}
+                  />
+                  Tunnel Pulse
+                </span>
+                <strong>
+                  {vpnStatus?.phase === "connected"
+                    ? vpnStatus.backend === "tor"
+                      ? "Tor 3-Hop Active"
+                      : vpnStatus.backend === "warp"
+                        ? "Fast Shield (WARP)"
+                        : "WireGuard Active"
+                    : vpnStatus?.phase === "kill-switch-blocked"
+                      ? "Kill Switch Armed"
+                      : "Direct Connection"}
+                </strong>
+                <span className="uxp-pulse-sub">
+                  {vpnStatus?.phase === "connected"
+                    ? vpnStatus.lastLeakCheck?.exitIp || "Encrypted & isolated"
+                    : "Click to enable VPN or Tor"}
+                </span>
+              </button>
+            </section>
+          )}
+
+          {newtabWidgets.favourites && (
+            <section className="uxp-section">
+              <div className="uxp-section-hdr">
+                <h2>
+                  <span className="uxp-section-icon">
+                    <IconStar size={13} />
+                  </span>
+                  Favourites
+                </h2>
+                <span className="uxp-mono-meta">{favouriteTiles.length} pinned</span>
+              </div>
+              <div className="uxp-fav-grid">
+                {favouriteTiles.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="uxp-fav-card"
+                    title={item.url}
+                    onClick={() => onNavigate(item.url)}
+                  >
+                    <span className="uxp-fav-icon">
+                      <SiteLogo pageUrl={item.url} size={20} />
+                    </span>
+                    <span className="uxp-fav-title">{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {newtabWidgets.jumpBackIn && (
+            <section className="uxp-section">
+              <div className="uxp-section-hdr">
+                <h2>
+                  <span className="uxp-section-icon">
+                    <IconClock size={13} />
+                  </span>
+                  Jump Back In
+                </h2>
+                <button
+                  type="button"
+                  className="uxp-mono-link"
+                  onClick={() => onNavigate("browzzer://history")}
+                >
+                  {recentVisitItems.length > 0 ? "Recent History" : "Suggested"}
+                </button>
+              </div>
+              <div className="uxp-recent-grid">
+                {recentVisitItems.length > 0
+                  ? recentVisitItems.map((item) => {
+                      const parts = formatUrlParts(item.url);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="uxp-recent-card"
+                          title={item.url}
+                          onClick={() => onNavigate(item.url)}
+                        >
+                          <span className="uxp-recent-icon">
+                            <SiteLogo pageUrl={item.url} size={16} />
+                          </span>
+                          <span className="uxp-recent-main">
+                            <span className="uxp-recent-title">{item.title || parts.host}</span>
+                            <span className="uxp-recent-host">{parts.host}</span>
+                          </span>
+                          <span className="uxp-recent-time">{formatRelativeAgo(item.visitedAt)}</span>
+                        </button>
+                      );
+                    })
+                  : fallbackRecents.map((item) => (
                       <button
                         key={item.id}
                         type="button"
@@ -2940,37 +3100,19 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                           <SiteLogo pageUrl={item.url} size={16} />
                         </span>
                         <span className="uxp-recent-main">
-                          <span className="uxp-recent-title">{item.title || parts.host}</span>
-                          <span className="uxp-recent-host">{parts.host}</span>
+                          <span className="uxp-recent-title">{item.title}</span>
+                          <span className="uxp-recent-host">{item.host}</span>
                         </span>
-                        <span className="uxp-recent-time">{formatRelativeAgo(item.visitedAt)}</span>
+                        <span className="uxp-recent-time">{item.ago}</span>
                       </button>
-                    );
-                  })
-                : fallbackRecents.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="uxp-recent-card"
-                      title={item.url}
-                      onClick={() => onNavigate(item.url)}
-                    >
-                      <span className="uxp-recent-icon">
-                        <SiteLogo pageUrl={item.url} size={16} />
-                      </span>
-                      <span className="uxp-recent-main">
-                        <span className="uxp-recent-title">{item.title}</span>
-                        <span className="uxp-recent-host">{item.host}</span>
-                      </span>
-                      <span className="uxp-recent-time">{item.ago}</span>
-                    </button>
-                  ))}
-            </div>
-          </section>
+                    ))}
+              </div>
+            </section>
+          )}
         </main>
 
         <footer className="uxp-footer">
-          <span>browzzer v1.1</span>
+          <span>browzzer v1.4.2</span>
           <button
             type="button"
             className="uxp-footer-hint"

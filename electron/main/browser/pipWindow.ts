@@ -3,6 +3,44 @@ import { BrowserWindow, WebContentsView } from "electron";
 
 const PIP_BAR_HEIGHT = 28;
 
+export const DETECT_PLAYING_VIDEO_SCRIPT = `(() => {
+  try {
+    const vids = Array.from(document.querySelectorAll("video"));
+    return vids.some((v) => !v.paused && !v.ended && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0);
+  } catch {
+    return false;
+  }
+})()`;
+
+export function shouldAutoDockPip(opts: {
+  nextTabId: string | null;
+  autoPipTabId: string | null;
+  currentPipTabId: string | null;
+}): boolean {
+  return Boolean(
+    opts.nextTabId &&
+      opts.autoPipTabId === opts.nextTabId &&
+      opts.currentPipTabId === opts.nextTabId,
+  );
+}
+
+export function canTriggerAutoPip(opts: {
+  enabled: boolean;
+  prevTabId: string | null;
+  nextTabId: string | null;
+  isInternal: boolean;
+  isHibernated: boolean;
+  isVisibleInStage: boolean;
+  isDismissed: boolean;
+  currentPipTabId: string | null;
+}): boolean {
+  if (!opts.enabled || !opts.prevTabId || opts.prevTabId === opts.nextTabId) return false;
+  if (opts.isInternal || opts.isHibernated || opts.isVisibleInStage || opts.isDismissed) {
+    return false;
+  }
+  return !opts.currentPipTabId;
+}
+
 const PIP_CHROME_HTML = `<!doctype html>
 <html>
 <head>

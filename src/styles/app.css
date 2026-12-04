@@ -5888,3 +5888,170 @@ body.is-resizing-panes * {
   line-height: 1.45;
   color: #94a3b8;
 }
+
+/* ── VPN Live Route Hop Pulse & New Tab Visual Pulse ─────────────────── */
+.vpn-hop-pulse {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+.vpn-hop-pulse.connected {
+  background: rgba(16, 185, 129, 0.06);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+.vpn-hop-pulse.blocked {
+  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+.vpn-hop-node {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.vpn-hop-pulse.connected .vpn-hop-node.exit {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #34d399;
+}
+.vpn-hop-wire {
+  position: relative;
+  flex: 1;
+  min-width: 28px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vpn-hop-pulse.connected .vpn-hop-wire {
+  background: rgba(16, 185, 129, 0.35);
+}
+.vpn-hop-dot {
+  position: absolute;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  opacity: 0;
+}
+.vpn-hop-pulse.connected .vpn-hop-dot,
+.vpn-hop-pulse.booting .vpn-hop-dot {
+  opacity: 1;
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.75);
+  animation: hopPulseSlide 1.8s ease-in-out infinite;
+}
+.vpn-hop-caption {
+  position: relative;
+  top: -10px;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+@keyframes hopPulseSlide {
+  0% { left: 4%; opacity: 0.25; }
+  50% { opacity: 1; }
+  100% { left: calc(100% - 10px); opacity: 0.25; }
+}
+
+.uxp-pulse-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin: 4px 0 6px;
+}
+.uxp-pulse-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease;
+}
+.uxp-pulse-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+.uxp-pulse-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.uxp-pulse-card strong {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.uxp-pulse-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.uxp-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--text-muted);
+}
+.uxp-pulse-dot.live {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+.uxp-pulse-dot.warn {
+  background: #f59e0b;
+}
+.uxp-widget-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.uxp-widget-toggles label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+[data-theme="light"] .app-shell:not([data-incognito="true"]) .vpn-hop-pulse {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+[data-theme="light"] .app-shell:not([data-incognito="true"]) .vpn-hop-node {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+[data-theme="light"] .app-shell:not([data-incognito="true"]) .vpn-hop-wire {
+  background: rgba(15, 23, 42, 0.15);
+}
+[data-theme="light"] .app-shell:not([data-incognito="true"]) .uxp-pulse-card {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.1);
+}

@@ -572,6 +572,8 @@ export interface BrowserSettings {
   httpsOnlyMode?: boolean;
   /** Automatically navigate to Onion-Location .onion mirrors when Tor is active */
   autoOnionRedirect?: boolean;
+  /** Automatically pop out playing video tabs into floating PiP when switching tabs */
+  autoPipOnTabSwitch?: boolean;
   /** Play subtle mechanical keyboard click-clack audio when typing in inputs */
   mechanicalKeySounds?: boolean;
   /** Position of workspaces and tabs navigation bar */
