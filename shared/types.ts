@@ -474,6 +474,8 @@ export interface BrowserSettings {
   adblockAllowedHosts?: string[];
   /** Hostnames exempt from Smart Tab Hibernation ("Never Sleep") */
   neverSleepHosts?: string[];
+  /** Play subtle mechanical keyboard click-clack audio when typing in inputs */
+  mechanicalKeySounds?: boolean;
   ai: AiProviderConfig;
 }
 
@@ -590,7 +592,8 @@ export interface IPCStateSnapshotMap {
   "history.state": { history: HistoryRecord[] };
   "settings.state": BrowserSettings;
   "window.state": { isFullscreen: boolean; isHtmlFullscreen: boolean; isMaximized: boolean };
-  "ui.command": { seq: number; kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" };
+  "ui.command": { seq: number; kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" };
+  "ui.keysound": { seq: number; phase: "down" | "up"; key: string };
   "browsetime.state": { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
   "spotify.state": SpotifyState;
   "smtc.state": SmtcState;
@@ -755,6 +758,7 @@ export interface DendriteInvokeMap {
   "window:minimize": Record<string, never>;
   "window:maximize-toggle": Record<string, never>;
   "window:toggle-fullscreen": Record<string, never>;
+  "window:set-fullscreen": { fullscreen: boolean };
   "window:close": Record<string, never>;
   "spotify:login": { clientId?: string };
   "spotify:logout": Record<string, never>;

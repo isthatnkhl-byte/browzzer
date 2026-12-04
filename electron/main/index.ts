@@ -198,6 +198,7 @@ function createAppWindow(): void {
   } | null = null;
   let isHtmlFullscreen = false;
   let uiCommandSeq = 0;
+  let uiKeysoundSeq = 0;
   const activeDownloads = new Map<string, DownloadItem>();
   const findState: FindInPageState = {
     activeTabId: null,
@@ -217,7 +218,7 @@ function createAppWindow(): void {
   };
 
   const publishUiCommand = (
-    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar",
+    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus",
   ) => {
     if (uiView && !uiView.webContents.isDestroyed()) {
       uiView.webContents.focus();
@@ -845,6 +846,7 @@ function createAppWindow(): void {
           ]
         : []),
       { id: "act:sidebar", title: "Toggle Sidebar Width", subtitle: "Compact / Expanded rail", keywords: "sidebar rail", action: { kind: "ui-command", uiKind: "toggle-sidebar" } },
+      { id: "act:focus", title: "Toggle Focus Mode", subtitle: "Ctrl+Shift+F (Tabs & Groups Only)", keywords: "focus zen minimal fullscreen leaf", action: { kind: "ui-command", uiKind: "toggle-focus" } },
       { id: "act:theme", title: `Switch to ${theme === "dark" ? "Light" : "Dark"} Theme`, subtitle: "Appearance", keywords: "theme dark light", action: { kind: "toggle-theme" } },
       { id: "act:sleep", title: "Sleep All Inactive Tabs", subtitle: "Free background memory", keywords: "hibernate sleep ram", action: { kind: "sleep-inactive" } },
       { id: "act:cleanup-ws", title: "Clean Up Workspace (Deduplicate & Group by Domain)", subtitle: "Organize open tabs automatically", keywords: "cleanup deduplicate duplicate organize group tabs", action: { kind: "cleanup-workspace", archiveStaleMinutes: 0 } },
@@ -988,6 +990,11 @@ function createAppWindow(): void {
       findState.visible = true;
       ipc.publishState("find.state", { ...findState });
       publishUiCommand("open-find");
+      return true;
+    }
+
+    if (key === "f" && input.shift) {
+      publishUiCommand("toggle-focus");
       return true;
     }
 
@@ -1902,6 +1909,19 @@ function createAppWindow(): void {
     if (!sourceTab) return;
     sourceTab.setDirtyForm(Boolean(payload?.dirty));
   };
+  const onKeystrokeSoundFromTab = (
+    _event: Electron.IpcMainEvent,
+    payload: { phase?: string; key?: string },
+  ) => {
+    if (store.getSettings().mechanicalKeySounds === false) return;
+    if (!payload || (payload.phase !== "down" && payload.phase !== "up")) return;
+    uiKeysoundSeq += 1;
+    ipc.publishState("ui.keysound", {
+      seq: uiKeysoundSeq,
+      phase: payload.phase,
+      key: typeof payload.key === "string" ? payload.key : "",
+    });
+  };
   const onAutofillBlurFromTab = (event: Electron.IpcMainEvent) => {
     const sourceTab = tabPool.findTabByWebContents(event.sender);
     if (!sourceTab) return;
@@ -2036,7 +2056,8 @@ function createAppWindow(): void {
           act.uiKind === "focus-omnibox" ||
           act.uiKind === "open-find" ||
           act.uiKind === "toggle-ai" ||
-          act.uiKind === "toggle-sidebar"
+          act.uiKind === "toggle-sidebar" ||
+          act.uiKind === "toggle-focus"
         ) {
           publishUiCommand(act.uiKind);
         }
@@ -2101,6 +2122,7 @@ function createAppWindow(): void {
   ipcMain.on("browzzer:autofill-focus", onAutofillFocusFromTab);
   ipcMain.on("browzzer:autofill-blur", onAutofillBlurFromTab);
   ipcMain.on("browzzer:form-dirty", onFormDirtyFromTab);
+  ipcMain.on("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
   ipcMain.on("browzzer:popover-action", onPopoverAction);
   mainWindow.once("closed", () => {
     ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
@@ -2109,6 +2131,7 @@ function createAppWindow(): void {
     ipcMain.removeListener("browzzer:autofill-focus", onAutofillFocusFromTab);
     ipcMain.removeListener("browzzer:autofill-blur", onAutofillBlurFromTab);
     ipcMain.removeListener("browzzer:form-dirty", onFormDirtyFromTab);
+    ipcMain.removeListener("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
     ipcMain.removeListener("browzzer:popover-action", onPopoverAction);
   });
 
@@ -2718,6 +2741,11 @@ function createAppWindow(): void {
   ipc.handle("window:toggle-fullscreen", () => {
     if (!mainWindow) return;
     mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    publishWindowState();
+  });
+  ipc.handle("window:set-fullscreen", (p) => {
+    if (!mainWindow) return;
+    mainWindow.setFullScreen(Boolean(p.fullscreen));
     publishWindowState();
   });
   ipc.handle("window:close", () => mainWindow?.close());

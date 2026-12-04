@@ -62,6 +62,7 @@ import {
   IconLayoutFocusTop,
   IconLayoutMultiCols,
   IconLayoutRows,
+  IconLeaf,
   IconLock,
   IconMediaGrid,
   IconMoon,
@@ -77,7 +78,6 @@ import {
   IconSettings,
   IconShield,
   IconSidebar,
-  IconSplit,
   IconStar,
   IconSwap,
   IconTerminal,
@@ -89,6 +89,11 @@ import {
 } from "./components/Icons";
 import { InternalPages } from "./components/InternalPages";
 import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
+import {
+  isEditableInputElement,
+  isTypingKeyForSound,
+  playMechanicalKeySound,
+} from "./audio/mechanicalSound";
 
 const ACCENT_TOKENS: Record<
   BrowserSettings["accentPreset"],
@@ -165,6 +170,7 @@ export const App: React.FC = () => {
     mobileEmulation: "none",
     hibernationTimeoutMinutes: 20,
     askDownloadLocation: false,
+    mechanicalKeySounds: true,
     ai: {
       provider: "anthropic",
       model: "claude-sonnet-4-5",
@@ -255,6 +261,24 @@ export const App: React.FC = () => {
     isHtmlFullscreen: false,
     isMaximized: false,
   });
+  const [focusMode, setFocusMode] = useState(false);
+  const prevWindowFullscreenRef = useRef(false);
+  const mechanicalSoundEnabledRef = useRef(true);
+  mechanicalSoundEnabledRef.current = settings.mechanicalKeySounds !== false;
+  const toggleFocusMode = () => {
+    setFocusMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveDrawer(null);
+        setShowSmtc(false);
+        setOmniboxFocused(false);
+      }
+      void api.invoke("window:set-fullscreen", { fullscreen: next });
+      return next;
+    });
+  };
+  const toggleFocusRef = useRef(toggleFocusMode);
+  toggleFocusRef.current = toggleFocusMode;
   const [omniboxText, setOmniboxText] = useState("");
   const [omniboxFocused, setOmniboxFocused] = useState(false);
   const omniboxInputRef = useRef<HTMLInputElement | null>(null);
@@ -332,12 +356,24 @@ export const App: React.FC = () => {
     void api.getStateSnapshot("extensions.state").then((d) => d && setExtensions(d.extensions));
     void api.getStateSnapshot("chat.state").then((d) => d && setChat(d));
     void api.getStateSnapshot("chat.userRequests").then((d) => d && setUserRequests(d.requests));
-    void api.getStateSnapshot("window.state").then((d) => d && setWindowState(d));
+    const applyWindowState = (d: {
+      isFullscreen: boolean;
+      isHtmlFullscreen: boolean;
+      isMaximized: boolean;
+    }) => {
+      if (prevWindowFullscreenRef.current && !d.isFullscreen) {
+        setFocusMode(false);
+      }
+      prevWindowFullscreenRef.current = d.isFullscreen;
+      setWindowState(d);
+    };
+
+    void api.getStateSnapshot("window.state").then((d) => d && applyWindowState(d));
     void api.getStateSnapshot("browsetime.state").then((d) => d && setBrowseTime(d));
 
     const applyUiCommand = (cmd: {
       seq: number;
-      kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar";
+      kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus";
     }) => {
       if (!cmd) return;
       if (cmd.kind === "focus-omnibox") {
@@ -355,6 +391,8 @@ export const App: React.FC = () => {
         setShowAiSidebar((v) => !v);
       } else if (cmd.kind === "toggle-sidebar") {
         setSidebarCompact((v) => !v);
+      } else if (cmd.kind === "toggle-focus") {
+        toggleFocusRef.current();
       }
     };
 
@@ -384,8 +422,13 @@ export const App: React.FC = () => {
       api.subscribeState("extensions.state", (d) => setExtensions(d.extensions)),
       api.subscribeState("chat.state", setChat),
       api.subscribeState("chat.userRequests", (d) => setUserRequests(d.requests)),
-      api.subscribeState("window.state", setWindowState),
+      api.subscribeState("window.state", applyWindowState),
       api.subscribeState("ui.command", applyUiCommand),
+      api.subscribeState("ui.keysound", (ev) => {
+        if (mechanicalSoundEnabledRef.current) {
+          playMechanicalKeySound(ev.phase, ev.key);
+        }
+      }),
       api.subscribeState("browsetime.state", setBrowseTime),
       api.subscribeState("smtc.state", setSmtcState),
       api.subscribeState("ytmusic.state", (d) => setYtMusicOpen(d.isOpen)),
@@ -397,6 +440,28 @@ export const App: React.FC = () => {
       }),
     ];
     return () => unsubs.forEach((u) => u());
+  }, []);
+
+  // Play tactile mechanical key sounds for Browser UI inputs (omnibox, find, internal pages, chat)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!mechanicalSoundEnabledRef.current) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!isEditableInputElement(e.target) || !isTypingKeyForSound(e.key)) return;
+      playMechanicalKeySound("down", e.key);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!mechanicalSoundEnabledRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!isEditableInputElement(e.target) || !isTypingKeyForSound(e.key)) return;
+      playMechanicalKeySound("up", e.key);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
   }, []);
 
   // Theme & Accent synchronization
@@ -585,6 +650,7 @@ export const App: React.FC = () => {
     hasActiveError,
     settings.showBookmarksBar,
     windowState.isHtmlFullscreen,
+    focusMode,
     // Re-push bounds when setup modal closes — ResizeObserver won't fire
     // because viewport div size doesn't change, leaving new tab at 0x0.
     pendingWorkspaceSetup,
@@ -1045,10 +1111,12 @@ export const App: React.FC = () => {
     navigateActive(item.targetUrl || item.queryText);
   };
 
+  const hideChromeForFocus = windowState.isHtmlFullscreen || focusMode;
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${focusMode ? "focus-mode" : ""}`}>
       {/* Custom Frameless Titlebar */}
-      {!windowState.isHtmlFullscreen && (
+      {!hideChromeForFocus && (
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand-pill">
@@ -1339,6 +1407,13 @@ export const App: React.FC = () => {
                 onClick={() => navigateActive("browzzer://downloads")}
               >
                 <IconDownload size={16} />
+              </button>
+              <button
+                className={`rail-util-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
+                title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
+                onClick={toggleFocusMode}
+              >
+                <IconLeaf size={16} />
               </button>
             </>
           ) : (
@@ -1662,6 +1737,13 @@ export const App: React.FC = () => {
                 >
                   <IconSettings size={15} />
                 </button>
+                <button
+                  className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
+                  title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
+                  onClick={toggleFocusMode}
+                >
+                  <IconLeaf size={15} />
+                </button>
               </div>
             </>
           )}
@@ -1670,7 +1752,7 @@ export const App: React.FC = () => {
 
         {/* Center Browser Column */}
         <main className="center-column">
-          {!windowState.isHtmlFullscreen && (
+          {!hideChromeForFocus && (
           <div className="nav-toolbar">
             <button
               className="icon-btn"
@@ -1879,11 +1961,15 @@ export const App: React.FC = () => {
               </>
             )}
             <button
-              className={`icon-btn ${splitTabId ? "active" : ""}`}
-              title="Split View"
-              onClick={() => void api.invoke("tabs:toggle-split", {})}
+              className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
+              title={
+                focusMode
+                  ? "Exit Focus Mode (Ctrl+Shift+F)"
+                  : "Focus Mode — Fullscreen with Tabs & Groups only (Ctrl+Shift+F)"
+              }
+              onClick={toggleFocusMode}
             >
-              <IconSplit />
+              <IconLeaf size={16} />
             </button>
             {extensions.length > 0 && (
               <div className="toolbar-ext-group">
@@ -1941,7 +2027,7 @@ export const App: React.FC = () => {
           </div>
           )}
 
-          {!windowState.isHtmlFullscreen && settings.showBookmarksBar && (
+          {!hideChromeForFocus && settings.showBookmarksBar && (
             <div className="bookmarks-bar">
               {bookmarks.length === 0 ? (
                 <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
@@ -1974,7 +2060,7 @@ export const App: React.FC = () => {
           )}
 
           {/* Non-overlapping Chrome Drawers (automatically resize WebContentsView cleanly) */}
-          {!windowState.isHtmlFullscreen && combinedSuggestions.length > 0 && omniboxFocused && (
+          {!hideChromeForFocus && combinedSuggestions.length > 0 && omniboxFocused && (
             <div className="drawer-band">
               <SuggestionList
                 items={combinedSuggestions}
@@ -1984,7 +2070,7 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {showSmtc && (
+          {!hideChromeForFocus && showSmtc && (
             <SmtcController
               smtcState={smtcState}
               onClose={() => setShowSmtc(false)}
@@ -3468,7 +3554,7 @@ export const App: React.FC = () => {
         </main>
 
         {/* Right AI Sidebar */}
-        {!windowState.isHtmlFullscreen && showAiSidebar && (
+        {!hideChromeForFocus && showAiSidebar && (
           <AiSidebar
             chat={chat}
             requests={userRequests}

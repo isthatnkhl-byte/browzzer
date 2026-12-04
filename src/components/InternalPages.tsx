@@ -33,6 +33,7 @@ import {
 import browzzerWordmark from "../assets/browzzer-wordmark.png";
 import { ParticleWordmark } from "./ParticleWordmark";
 import { SuggestionList } from "./SuggestionList";
+import { playMechanicalKeySound } from "../audio/mechanicalSound";
 
 interface InternalPagesProps {
   url: string;
@@ -477,6 +478,33 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 <option value="android">Android Mode (Pixel Chrome)</option>
                 <option value="ios">iOS Mode (iPhone Safari)</option>
               </select>
+            </div>
+            <div className="row-between">
+              <div>
+                <span>Mechanical Keyboard Click-Clack Sound</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Low-pitched authentic tactile switch audio when typing into browser or webpage inputs.
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => {
+                    playMechanicalKeySound("down", "a");
+                    setTimeout(() => playMechanicalKeySound("up", "a"), 72);
+                  }}
+                >
+                  Test Sound
+                </button>
+                <input
+                  type="checkbox"
+                  checked={settings.mechanicalKeySounds !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ mechanicalKeySounds: e.target.checked })
+                  }
+                />
+              </div>
             </div>
           </div>
         )}
@@ -1054,7 +1082,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     return (
       <div className="internal-page">
         <div className="history-toolbar">
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div className="history-header-top">
             <h2 style={{ margin: 0 }}>History &amp; Data Usage</h2>
             <div className="settings-tabs" style={{ padding: 3 }} role="tablist">
               <button
@@ -1076,47 +1104,51 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             </div>
           </div>
 
-          {historyDataTab === "history" ? (
-            <div className="history-actions">
-              <label className="history-search">
-                <IconSearch size={13} />
-                <input
-                  value={historyQuery}
-                  onChange={(e) => setHistoryQuery(e.target.value)}
-                  placeholder="Filter by title or URL..."
-                />
-              </label>
-              <button
-                className={`pill-btn ${historyViewMode === "cards" ? "primary" : ""}`}
-                onClick={() => setHistoryViewMode("cards")}
-              >
-                Visual Cards
-              </button>
-              <button
-                className={`pill-btn ${historyViewMode === "timeline" ? "primary" : ""}`}
-                onClick={() => setHistoryViewMode("timeline")}
-              >
-                List Timeline
-              </button>
-              <button
-                className="pill-btn"
-                onClick={() => openClearDialog("")}
-                disabled={history.length === 0}
-              >
-                Clear History...
-              </button>
-            </div>
-          ) : (
-            <div className="history-actions">
-              <button
-                className="pill-btn"
-                onClick={refreshDiskReport}
-                disabled={storageLoading}
-              >
-                {storageLoading ? "Scanning Disk..." : "Refresh Scan"}
-              </button>
-            </div>
-          )}
+          <div className="history-controls-row">
+            {historyDataTab === "history" ? (
+              <>
+                <label className="history-search">
+                  <IconSearch size={13} />
+                  <input
+                    value={historyQuery}
+                    onChange={(e) => setHistoryQuery(e.target.value)}
+                    placeholder="Filter by title or URL..."
+                  />
+                </label>
+                <div className="history-actions">
+                  <button
+                    className={`pill-btn ${historyViewMode === "cards" ? "primary" : ""}`}
+                    onClick={() => setHistoryViewMode("cards")}
+                  >
+                    Visual Cards
+                  </button>
+                  <button
+                    className={`pill-btn ${historyViewMode === "timeline" ? "primary" : ""}`}
+                    onClick={() => setHistoryViewMode("timeline")}
+                  >
+                    List Timeline
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => openClearDialog("")}
+                    disabled={history.length === 0}
+                  >
+                    Clear History...
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="history-actions" style={{ marginLeft: "auto" }}>
+                <button
+                  className="pill-btn"
+                  onClick={refreshDiskReport}
+                  disabled={storageLoading}
+                >
+                  {storageLoading ? "Scanning Disk..." : "Refresh Scan"}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {clearModalOpen && (

@@ -248,6 +248,50 @@ window.addEventListener(
   true,
 );
 
+// Low mechanical keyboard click-clack triggers when typing inside webpage inputs.
+const IGNORED_SOUND_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Tab",
+  "Escape",
+]);
+function isEditableForKeySound(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA") return !(el as HTMLTextAreaElement).readOnly;
+  if (el.tagName === "INPUT") {
+    const inp = el as HTMLInputElement;
+    if (inp.readOnly || inp.disabled) return false;
+    const t = (inp.type || "text").toLowerCase();
+    return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "range" && t !== "color" && t !== "file";
+  }
+  return false;
+}
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
+    if (!isEditableForKeySound(e.target)) return;
+    ipcRenderer.send("browzzer:keystroke-sound", { phase: "down", key: e.key });
+  },
+  true,
+);
+window.addEventListener(
+  "keyup",
+  (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
+    if (!isEditableForKeySound(e.target)) return;
+    ipcRenderer.send("browzzer:keystroke-sound", { phase: "up", key: e.key });
+  },
+  true,
+);
+
 ipcRenderer.on("browzzer:vault-fill-generated", (_event, payload: { password: string }) => {
   if (!payload?.password) return;
   const scope = lastFocusedInput?.form ?? document;

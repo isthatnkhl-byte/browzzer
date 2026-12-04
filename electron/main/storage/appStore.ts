@@ -76,6 +76,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   mobileEmulation: "none",
   hibernationTimeoutMinutes: 20,
   askDownloadLocation: false,
+  mechanicalKeySounds: true,
   adblockAllowedHosts: [],
   networkConfig: {
     proxyMode: "direct",
