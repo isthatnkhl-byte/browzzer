@@ -49,11 +49,11 @@ import {
   BrowzzerEmblem,
   IconAppWindow,
   IconBack,
+  IconBarChart,
   IconBot,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconClock,
   IconClose,
   IconCommand,
   IconDownload,
@@ -2471,7 +2471,7 @@ export const App: React.FC = () => {
                   title="Browse Time & Stats"
                   onClick={() => navigateActive("browzzer://browsetime")}
                 >
-                  <IconClock size={15} />
+                  <IconBarChart size={15} />
                 </button>
                 <button
                   className="icon-btn"
