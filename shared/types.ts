@@ -267,6 +267,44 @@ export interface HistoryRecord {
   visitedAt: number;
 }
 
+export interface ClearHistoryOptions {
+  beforeTimestamp?: number;
+  sinceTimestamp?: number;
+  host?: string;
+}
+
+export interface DiskStorageEntry {
+  id: string;
+  label: string;
+  category: "cache" | "workspace" | "profile" | "extensions";
+  path: string;
+  bytes: number;
+  description: string;
+  workspaceId?: string;
+}
+
+export interface DiskStorageReport {
+  userDataDir: string;
+  dataDir: string;
+  totalBytes: number;
+  cacheBytes: number;
+  workspaceBytes: number;
+  profileBytes: number;
+  entries: DiskStorageEntry[];
+  scannedAt: number;
+}
+
+export interface FreeDiskStorageOptions {
+  clearCaches?: boolean;
+  workspaceIds?: string[];
+  clearHistoryOlderThanDays?: number;
+}
+
+export interface FreeDiskStorageResult {
+  freedBytes: number;
+  report: DiskStorageReport;
+}
+
 export interface DownloadRecord {
   id: string;
   filename: string;
@@ -681,7 +719,9 @@ export interface DendriteInvokeMap {
   "siteinfo:open": { anchorRect: LayoutViewportRect };
   "siteinfo:close": Record<string, never>;
   "vault:generate-password": Record<string, never>;
-  "history:clear": Record<string, never>;
+  "history:clear": ClearHistoryOptions;
+  "storage:inspect": Record<string, never>;
+  "storage:free": FreeDiskStorageOptions;
   "downloads:clear": Record<string, never>;
   "downloads:cancel": { id: string };
   "downloads:pause": { id: string };

@@ -1613,7 +1613,7 @@ export const App: React.FC = () => {
               <div className="rail-footer">
                 <button
                   className="icon-btn"
-                  title="History"
+                  title="History & Data Usage"
                   onClick={() => navigateActive("browzzer://history")}
                 >
                   <IconHistory size={15} />
@@ -3267,7 +3267,7 @@ export const App: React.FC = () => {
                                 }}
                                 onUpdateSettings={(patch) => void api.invoke("settings:update", patch)}
                                 onRemoveBookmark={(u) => void api.invoke("bookmarks:remove", { url: u })}
-                                onClearHistory={() => void api.invoke("history:clear", {})}
+                                onClearHistory={(opts) => void api.invoke("history:clear", opts ?? {})}
                                 onClearDownloads={() => void api.invoke("downloads:clear", {})}
                                 onResetBrowseTime={() => void api.invoke("browsetime:reset", {})}
                                 onCancelDownload={(id) => void api.invoke("downloads:cancel", { id })}
@@ -3404,7 +3404,7 @@ export const App: React.FC = () => {
                     }}
                     onUpdateSettings={(patch) => void api.invoke("settings:update", patch)}
                     onRemoveBookmark={(u) => void api.invoke("bookmarks:remove", { url: u })}
-                    onClearHistory={() => void api.invoke("history:clear", {})}
+                    onClearHistory={(opts) => void api.invoke("history:clear", opts ?? {})}
                     onClearDownloads={() => void api.invoke("downloads:clear", {})}
                     onResetBrowseTime={() => void api.invoke("browsetime:reset", {})}
                     onCancelDownload={(id) => void api.invoke("downloads:cancel", { id })}

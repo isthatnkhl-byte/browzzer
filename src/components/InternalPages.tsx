@@ -8,9 +8,12 @@ import type {
   BookmarkRecord,
   BrowseTimeRecord,
   BrowserSettings,
+  ClearHistoryOptions,
   DetectedBrowserSource,
+  DiskStorageReport,
   DownloadRecord,
   ExtensionInfo,
+  FreeDiskStorageResult,
   HistoryRecord,
   ImportResult,
   InstalledWebApp,
@@ -49,7 +52,7 @@ interface InternalPagesProps {
   onSuggestSearch?: (query: string) => Promise<string[]>;
   onUpdateSettings: (patch: Partial<BrowserSettings>) => void;
   onRemoveBookmark: (url: string) => void;
-  onClearHistory: () => void;
+  onClearHistory: (opts?: ClearHistoryOptions) => void;
   onClearDownloads: () => void;
   onResetBrowseTime?: () => void;
   onCancelDownload?: (id: string) => void;
@@ -136,6 +139,20 @@ function formatDuration(ms: number): string {
   return `${seconds}s`;
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function toDatetimeLocalValue(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export const InternalPages: React.FC<InternalPagesProps> = ({
   url,
   settings,
@@ -212,8 +229,40 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [backupPassphrase, setBackupPassphrase] = useState<string>("");
   const [vaultStatusMsg, setVaultStatusMsg] = useState<string>("");
   const [totpEpochSec, setTotpEpochSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [historyDataTab, setHistoryDataTab] = useState<"history" | "data">("history");
+  const [clearModalOpen, setClearModalOpen] = useState<boolean>(false);
+  const [clearRangePreset, setClearRangePreset] = useState<
+    "before-date" | "last-hour" | "last-24h" | "last-7d" | "last-30d" | "all"
+  >("last-24h");
+  const [clearUntilDate, setClearUntilDate] = useState<string>(() => toDatetimeLocalValue(Date.now()));
+  const [clearSiteHost, setClearSiteHost] = useState<string>("");
+  const [storageReport, setStorageReport] = useState<DiskStorageReport | null>(null);
+  const [storageLoading, setStorageLoading] = useState<boolean>(false);
+  const [freeCachesChecked, setFreeCachesChecked] = useState<boolean>(true);
+  const [freeWorkspaceIds, setFreeWorkspaceIds] = useState<string[]>([]);
+  const [freeOldHistoryChecked, setFreeOldHistoryChecked] = useState<boolean>(false);
+  const [freeStorageMsg, setFreeStorageMsg] = useState<string>("");
   const route = url.replace("browzzer://", "").toLowerCase();
   const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+
+  const refreshDiskReport = () => {
+    if (!api) return;
+    setStorageLoading(true);
+    void api
+      .invoke("storage:inspect", {})
+      .then((res) => {
+        if (res && typeof res === "object") {
+          setStorageReport(res as DiskStorageReport);
+        }
+      })
+      .finally(() => setStorageLoading(false));
+  };
+
+  useEffect(() => {
+    if (route === "history" && historyDataTab === "data") {
+      refreshDiskReport();
+    }
+  }, [route, historyDataTab]);
 
   useEffect(() => {
     if (route !== "settings" || !api) return;
@@ -946,6 +995,54 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         )
       : cleanHistory;
 
+    const allHosts = Array.from(
+      new Set(
+        history
+          .map((it) => formatUrlParts(it.url).host.toLowerCase())
+          .filter(Boolean),
+      ),
+    ).sort();
+
+    const buildClearPayload = (): ClearHistoryOptions => {
+      const now = Date.now();
+      const hostOpt = clearSiteHost ? { host: clearSiteHost } : {};
+      if (clearRangePreset === "all") return { ...hostOpt };
+      if (clearRangePreset === "last-hour") return { sinceTimestamp: now - 3600_000, ...hostOpt };
+      if (clearRangePreset === "last-24h") return { sinceTimestamp: now - 24 * 3600_000, ...hostOpt };
+      if (clearRangePreset === "last-7d") return { sinceTimestamp: now - 7 * 24 * 3600_000, ...hostOpt };
+      if (clearRangePreset === "last-30d") return { sinceTimestamp: now - 30 * 24 * 3600_000, ...hostOpt };
+      const parsedCutoff = new Date(clearUntilDate).getTime();
+      return {
+        beforeTimestamp: Number.isFinite(parsedCutoff) ? parsedCutoff + 59_999 : now,
+        ...hostOpt,
+      };
+    };
+
+    const previewPayload = buildClearPayload();
+    const matchingClearCount = history.filter((entry) => {
+      const targetHost = previewPayload.host?.toLowerCase().replace(/^www\./, "") || "";
+      let hostOk = true;
+      if (targetHost) {
+        hostOk = formatUrlParts(entry.url).host.toLowerCase() === targetHost;
+      }
+      const beforeOk =
+        typeof previewPayload.beforeTimestamp === "number"
+          ? entry.visitedAt <= previewPayload.beforeTimestamp
+          : true;
+      const sinceOk =
+        typeof previewPayload.sinceTimestamp === "number"
+          ? entry.visitedAt >= previewPayload.sinceTimestamp
+          : true;
+      return hostOk && beforeOk && sinceOk;
+    }).length;
+
+    const openClearDialog = (hostPrefill = "") => {
+      setClearSiteHost(hostPrefill.toLowerCase());
+      setClearRangePreset(hostPrefill ? "all" : "before-date");
+      setClearUntilDate(toDatetimeLocalValue(Date.now()));
+      setClearModalOpen(true);
+    };
+
     const grouped = new Map<string, HistoryRecord[]>();
     for (const item of filteredHistory.slice(0, 200)) {
       const label = getDayGroupLabel(item.visitedAt);
@@ -957,44 +1054,335 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     return (
       <div className="internal-page">
         <div className="history-toolbar">
-          <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-            <h2 style={{ margin: 0 }}>Browsing History</h2>
-            <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-              {filteredHistory.length} {filteredHistory.length === 1 ? "visit" : "visits"}
-            </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <h2 style={{ margin: 0 }}>History &amp; Data Usage</h2>
+            <div className="settings-tabs" style={{ padding: 3 }} role="tablist">
+              <button
+                role="tab"
+                aria-selected={historyDataTab === "history"}
+                className={`pill-btn ${historyDataTab === "history" ? "primary" : ""}`}
+                onClick={() => setHistoryDataTab("history")}
+              >
+                History ({filteredHistory.length})
+              </button>
+              <button
+                role="tab"
+                aria-selected={historyDataTab === "data"}
+                className={`pill-btn ${historyDataTab === "data" ? "primary" : ""}`}
+                onClick={() => setHistoryDataTab("data")}
+              >
+                Data Usage
+              </button>
+            </div>
           </div>
-          <div className="history-actions">
-            <label className="history-search">
-              <IconSearch size={13} />
-              <input
-                value={historyQuery}
-                onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder="Filter by title or URL..."
-              />
-            </label>
-            <button
-              className={`pill-btn ${historyViewMode === "cards" ? "primary" : ""}`}
-              onClick={() => setHistoryViewMode("cards")}
-            >
-              Visual Cards
-            </button>
-            <button
-              className={`pill-btn ${historyViewMode === "timeline" ? "primary" : ""}`}
-              onClick={() => setHistoryViewMode("timeline")}
-            >
-              List Timeline
-            </button>
-            <button
-              className="pill-btn"
-              onClick={onClearHistory}
-              disabled={history.length === 0}
-            >
-              Clear History
-            </button>
-          </div>
+
+          {historyDataTab === "history" ? (
+            <div className="history-actions">
+              <label className="history-search">
+                <IconSearch size={13} />
+                <input
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="Filter by title or URL..."
+                />
+              </label>
+              <button
+                className={`pill-btn ${historyViewMode === "cards" ? "primary" : ""}`}
+                onClick={() => setHistoryViewMode("cards")}
+              >
+                Visual Cards
+              </button>
+              <button
+                className={`pill-btn ${historyViewMode === "timeline" ? "primary" : ""}`}
+                onClick={() => setHistoryViewMode("timeline")}
+              >
+                List Timeline
+              </button>
+              <button
+                className="pill-btn"
+                onClick={() => openClearDialog("")}
+                disabled={history.length === 0}
+              >
+                Clear History...
+              </button>
+            </div>
+          ) : (
+            <div className="history-actions">
+              <button
+                className="pill-btn"
+                onClick={refreshDiskReport}
+                disabled={storageLoading}
+              >
+                {storageLoading ? "Scanning Disk..." : "Refresh Scan"}
+              </button>
+            </div>
+          )}
         </div>
 
-        {filteredHistory.length === 0 ? (
+        {clearModalOpen && (
+          <div
+            className="card"
+            role="dialog"
+            aria-label="Clear History Confirmation"
+            style={{
+              borderColor: "var(--accent)",
+              boxShadow: "0 12px 32px rgba(var(--accent-rgb), 0.16)",
+            }}
+          >
+            <div className="row-between">
+              <strong style={{ fontSize: 14 }}>
+                Clear History — Choose Cutoff Date &amp; Scope
+              </strong>
+              <button className="pill-btn" onClick={() => setClearModalOpen(false)}>
+                Cancel
+              </button>
+            </div>
+
+            <div className="row-between">
+              <span>Website Scope</span>
+              <select
+                className="field-select"
+                style={{ width: 260 }}
+                value={clearSiteHost}
+                onChange={(e) => setClearSiteHost(e.target.value)}
+              >
+                <option value="">All Websites in Active Workspace</option>
+                {allHosts.map((h) => (
+                  <option key={h} value={h}>
+                    Only {h}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="row-between">
+              <span>Time Range</span>
+              <select
+                className="field-select"
+                style={{ width: 260 }}
+                value={clearRangePreset}
+                onChange={(e) =>
+                  setClearRangePreset(
+                    e.target.value as
+                      | "before-date"
+                      | "last-hour"
+                      | "last-24h"
+                      | "last-7d"
+                      | "last-30d"
+                      | "all",
+                  )
+                }
+              >
+                <option value="before-date">Everything until selected date &amp; time</option>
+                <option value="last-hour">Last hour</option>
+                <option value="last-24h">Last 24 hours</option>
+                <option value="last-7d">Last 7 days</option>
+                <option value="last-30d">Last 30 days</option>
+                <option value="all">All time</option>
+              </select>
+            </div>
+
+            {clearRangePreset === "before-date" && (
+              <div className="row-between">
+                <span>Clear Visits Until</span>
+                <input
+                  type="datetime-local"
+                  className="field-input"
+                  style={{ width: 260 }}
+                  value={clearUntilDate}
+                  onChange={(e) => setClearUntilDate(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="row-between" style={{ paddingTop: 4 }}>
+              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                <strong>{matchingClearCount}</strong> of {history.length} visits match and will be removed.
+              </span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="pill-btn" onClick={() => setClearModalOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="pill-btn primary"
+                  disabled={matchingClearCount === 0}
+                  onClick={() => {
+                    onClearHistory(buildClearPayload());
+                    setClearModalOpen(false);
+                  }}
+                >
+                  Confirm &amp; Clear ({matchingClearCount})
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {historyDataTab === "data" ? (
+          <>
+            {storageReport ? (
+              <>
+                <div className="browsetime-kpi-grid">
+                  <div className="browsetime-kpi-card">
+                    <span className="browsetime-kpi-label">Total Storage Used</span>
+                    <span className="browsetime-kpi-value">
+                      {formatBytes(storageReport.totalBytes)}
+                    </span>
+                    <span className="browsetime-kpi-sub" title={storageReport.userDataDir}>
+                      On-disk Browzzer profile &amp; cache
+                    </span>
+                  </div>
+                  <div className="browsetime-kpi-card">
+                    <span className="browsetime-kpi-label">Disposable Cache Files</span>
+                    <span className="browsetime-kpi-value">
+                      {formatBytes(storageReport.cacheBytes)}
+                    </span>
+                    <span className="browsetime-kpi-sub">
+                      HTTP, JS Code &amp; GPU caches (safe to clear)
+                    </span>
+                  </div>
+                  <div className="browsetime-kpi-card">
+                    <span className="browsetime-kpi-label">Workspaces &amp; Site Data</span>
+                    <span className="browsetime-kpi-value">
+                      {formatBytes(storageReport.workspaceBytes)}
+                    </span>
+                    <span className="browsetime-kpi-sub">
+                      Cookies, logins, IndexedDB &amp; partitions
+                    </span>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="row-between">
+                    <strong>Free Disk Storage</strong>
+                    <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      Location: {storageReport.userDataDir}
+                    </span>
+                  </div>
+                  <label className="row-between" style={{ cursor: "pointer" }}>
+                    <span>
+                      Clear personal cache files ({formatBytes(storageReport.cacheBytes)}) — keeps logins, bookmarks &amp; history
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={freeCachesChecked}
+                      onChange={(e) => setFreeCachesChecked(e.target.checked)}
+                    />
+                  </label>
+                  <label className="row-between" style={{ cursor: "pointer" }}>
+                    <span>Trim browsing history older than 30 days</span>
+                    <input
+                      type="checkbox"
+                      checked={freeOldHistoryChecked}
+                      onChange={(e) => setFreeOldHistoryChecked(e.target.checked)}
+                    />
+                  </label>
+                  {workspaces.length > 0 && (
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        Also wipe workspace site cookies/storage:
+                      </span>
+                      {workspaces.map((ws) => {
+                        const checked = freeWorkspaceIds.includes(ws.id);
+                        return (
+                          <button
+                            key={ws.id}
+                            className={`pill-btn ${checked ? "primary" : ""}`}
+                            onClick={() =>
+                              setFreeWorkspaceIds((cur) =>
+                                cur.includes(ws.id)
+                                  ? cur.filter((id) => id !== ws.id)
+                                  : [...cur, ws.id],
+                              )
+                            }
+                          >
+                            {ws.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="row-between">
+                    <span style={{ fontSize: 12, color: "var(--ok)" }}>
+                      {freeStorageMsg || ""}
+                    </span>
+                    <button
+                      className="pill-btn primary"
+                      disabled={
+                        storageLoading ||
+                        (!freeCachesChecked && !freeOldHistoryChecked && freeWorkspaceIds.length === 0)
+                      }
+                      onClick={async () => {
+                        if (!api) return;
+                        setStorageLoading(true);
+                        setFreeStorageMsg("");
+                        try {
+                          const res = (await api.invoke("storage:free", {
+                            clearCaches: freeCachesChecked,
+                            workspaceIds: freeWorkspaceIds,
+                            ...(freeOldHistoryChecked ? { clearHistoryOlderThanDays: 30 } : {}),
+                          })) as FreeDiskStorageResult;
+                          if (res?.report) {
+                            setStorageReport(res.report);
+                            setFreeWorkspaceIds([]);
+                            setFreeStorageMsg(
+                              res.freedBytes > 0
+                                ? `Freed ${formatBytes(res.freedBytes)} of disk space.`
+                                : "Cache cleanup completed.",
+                            );
+                          }
+                        } finally {
+                          setStorageLoading(false);
+                        }
+                      }}
+                    >
+                      {storageLoading ? "Freeing Storage..." : "Free Storage Now"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <strong>Stored Data, Caches &amp; Databases on Disk</strong>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {storageReport.entries.map((item) => {
+                      const pct =
+                        storageReport.totalBytes > 0
+                          ? Math.min(100, Math.round((item.bytes / storageReport.totalBytes) * 100))
+                          : 0;
+                      return (
+                        <div key={item.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div className="row-between">
+                            <div>
+                              <strong style={{ fontSize: 12.5 }}>{item.label}</strong>
+                              <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                                {item.description} • {item.path}
+                              </div>
+                            </div>
+                            <span className="pill-btn" style={{ cursor: "default" }}>
+                              {formatBytes(item.bytes)} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="browsetime-bar-wrap">
+                            <div
+                              className="browsetime-bar-fill"
+                              style={{ width: `${Math.max(item.bytes > 0 ? 2 : 0, pct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="card">
+                <span style={{ color: "var(--text-muted)" }}>
+                  Scanning Browzzer caches and personal storage folders on disk...
+                </span>
+              </div>
+            )}
+          </>
+        ) : filteredHistory.length === 0 ? (
           <div className="card">
             <span style={{ color: "var(--text-muted)" }}>
               {history.length === 0
@@ -1027,7 +1415,18 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                           <SiteLogo pageUrl={items[0].url} size={16} />
                           <strong title={host}>{host}</strong>
                         </div>
-                        <span className="history-count-pill">{items.length}</span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span className="history-count-pill">{items.length}</span>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: "1px 7px", fontSize: 10.5 }}
+                            title={`Clear history for ${host}`}
+                            onClick={() => openClearDialog(host)}
+                          >
+                            Clear
+                          </button>
+                        </div>
                       </div>
                       <div className="history-domain-card-links">
                         {items.slice(0, 4).map((it) => (
@@ -2121,7 +2520,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 Bookmarks
               </button>
               <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://history")}>
-                History
+                History &amp; Data Usage
               </button>
               <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://browsetime")}>
                 Browse Time

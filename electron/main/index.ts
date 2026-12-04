@@ -67,6 +67,7 @@ import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { SmtcService } from "./smtc/smtcService";
 import { AppStore } from "./storage/appStore";
+import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
 import { VaultStore } from "./storage/vaultStore";
 
 export function normalizeUserAgentHeader(raw: string): string {
@@ -854,7 +855,7 @@ function createAppWindow(): void {
       { id: "act:nav-downloads", title: "Open Downloads", subtitle: "Ctrl+J", keywords: "files", action: { kind: "open-url", url: "browzzer://downloads" } },
       { id: "act:nav-extensions", title: "Open Extensions & Web Store", subtitle: "browzzer://extensions", keywords: "extensions crx plugins", action: { kind: "open-url", url: "browzzer://extensions" } },
       { id: "act:nav-apps", title: "Open Standalone Web Apps", subtitle: "browzzer://apps", keywords: "pwa standalone desktop app", action: { kind: "open-url", url: "browzzer://apps" } },
-      { id: "act:nav-history", title: "Open History", subtitle: "Ctrl+H", keywords: "visited", action: { kind: "open-url", url: "browzzer://history" } },
+      { id: "act:nav-history", title: "Open History & Data Usage", subtitle: "Ctrl+H", keywords: "visited cache storage disk data", action: { kind: "open-url", url: "browzzer://history" } },
       { id: "act:nav-passwords", title: "Open Password Vault", subtitle: "browzzer://passwords", keywords: "vault logins", action: { kind: "open-url", url: "browzzer://passwords" } },
       { id: "act:nav-browsetime", title: "Open Browse Time & Stats", subtitle: "browzzer://browsetime", keywords: "analytics time", action: { kind: "open-url", url: "browzzer://browsetime" } },
     ];
@@ -2403,10 +2404,41 @@ function createAppWindow(): void {
     siteInfoPopover.hide();
     return { ok: true };
   });
-  ipc.handle("history:clear", () => {
-    const history = store.clearHistory();
+  ipc.handle("history:clear", (p) => {
+    const history = store.clearHistory(undefined, p);
     ipc.publishState("history.state", { history });
     return { history };
+  });
+  ipc.handle("storage:inspect", () => {
+    return inspectBrowzzerDiskUsage({
+      userDataDir: app.getPath("userData"),
+      dataDir,
+      workspaces: store.getWorkspaces().workspaces,
+    });
+  });
+  ipc.handle("storage:free", async (p) => {
+    const workspaces = store.getWorkspaces().workspaces;
+    const sessions = [
+      session.defaultSession,
+      ...workspaces.map((w) => getWorkspaceSession(w.id)),
+    ];
+    if (typeof p.clearHistoryOlderThanDays === "number" && p.clearHistoryOlderThanDays > 0) {
+      const cutoff = Date.now() - p.clearHistoryOlderThanDays * 24 * 60 * 60 * 1000;
+      for (const ws of workspaces) {
+        store.clearHistory(ws.id, { beforeTimestamp: cutoff });
+      }
+      store.flushSync();
+      ipc.publishState("history.state", { history: store.getHistory() });
+    }
+    return freeBrowzzerStorage({
+      userDataDir: app.getPath("userData"),
+      dataDir,
+      workspaces,
+      sessions,
+      clearCaches: p.clearCaches,
+      workspaceIds: p.workspaceIds,
+      clearWorkspaceStorageFn: (wsId) => clearWorkspaceSessionData(wsId, app.getPath("userData")),
+    });
   });
   ipc.handle("downloads:clear", () => {
     const downloads = store.clearDownloads();

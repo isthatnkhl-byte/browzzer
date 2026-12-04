@@ -5,6 +5,7 @@ import type {
   BookmarkRecord,
   BrowseTimeRecord,
   BrowserSettings,
+  ClearHistoryOptions,
   DownloadRecord,
   HistoryRecord,
   InstalledWebApp,
@@ -794,12 +795,43 @@ export class AppStore {
     return list;
   }
 
-  clearHistory(workspaceId?: string): HistoryRecord[] {
+  clearHistory(workspaceId?: string, opts?: ClearHistoryOptions): HistoryRecord[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
-    this.data.workspaceHistory[wsId] = [];
-    if (wsId === this.data.activeWorkspaceId) this.data.history = [];
+    const list = this.data.workspaceHistory[wsId] ?? [];
+    const hasFilter = Boolean(
+      opts &&
+        (typeof opts.beforeTimestamp === "number" ||
+          typeof opts.sinceTimestamp === "number" ||
+          Boolean(opts.host?.trim())),
+    );
+
+    let next: HistoryRecord[] = [];
+    if (hasFilter && opts) {
+      const targetHost = opts.host?.trim().toLowerCase().replace(/^www\./, "") || "";
+      next = list.filter((entry) => {
+        let hostMatch = true;
+        if (targetHost) {
+          try {
+            const parsed = new URL(entry.url);
+            const h = (parsed.hostname.replace(/^www\./, "") || parsed.protocol.replace(":", "")).toLowerCase();
+            hostMatch = h === targetHost;
+          } catch {
+            hostMatch = entry.url.toLowerCase().includes(targetHost);
+          }
+        }
+        const matchesBefore =
+          typeof opts.beforeTimestamp === "number" ? entry.visitedAt <= opts.beforeTimestamp : true;
+        const matchesSince =
+          typeof opts.sinceTimestamp === "number" ? entry.visitedAt >= opts.sinceTimestamp : true;
+        const shouldRemove = hostMatch && matchesBefore && matchesSince;
+        return !shouldRemove;
+      });
+    }
+
+    this.data.workspaceHistory[wsId] = next;
+    if (wsId === this.data.activeWorkspaceId) this.data.history = next;
     this.scheduleFlush();
-    return [];
+    return next;
   }
 
   getDownloads(): DownloadRecord[] {
