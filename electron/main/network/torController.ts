@@ -30,25 +30,37 @@ export function normalizeExitCountry(raw?: string): string | undefined {
  * Escapes Tor control quoted arguments safely.
  */
 function sanitizeTorValue(val: string): string {
-  if (/[\r\n\0]/.test(val)) {
+  if (/[\x00-\x1f\x7f]/.test(val)) {
     throw new Error("Invalid control character in Tor config value.");
   }
   return val;
 }
 
 /**
- * Builds a locked-down `torrc` file pinned strictly to 127.0.0.1 with per-auth
- * circuit isolation (`IsolateSOCKSAuth`) and CookieAuthentication for ControlPort.
+ * Builds a locked-down `torrc` file pinned strictly to 127.0.0.1 with per-auth &
+ * per-destination circuit isolation, strict loopback SocksPolicy, and CookieAuthentication.
+ * Refuses to fall back silently when censorship bridges are explicitly requested but missing.
  */
 export function renderTorrc(opts: TorrcOptions): string {
+  if (!Number.isInteger(opts.socksPort) || opts.socksPort < 1024 || opts.socksPort > 65535) {
+    throw new Error(`Invalid Tor SocksPort: ${opts.socksPort}`);
+  }
+  if (!Number.isInteger(opts.controlPort) || opts.controlPort < 1024 || opts.controlPort > 65535) {
+    throw new Error(`Invalid Tor ControlPort: ${opts.controlPort}`);
+  }
+
   const lines: string[] = [
     `SocksPort 127.0.0.1:${opts.socksPort} IsolateSOCKSAuth IsolateDestAddr IsolateDestPort`,
+    "SocksPolicy accept 127.0.0.1/32",
+    "SocksPolicy reject *",
     `ControlPort 127.0.0.1:${opts.controlPort}`,
     "CookieAuthentication 1",
+    "CookieAuthFileGroupReadable 0",
     `CookieAuthFile ${sanitizeTorValue(opts.cookieAuthFile)}`,
     `DataDirectory ${sanitizeTorValue(opts.dataDir)}`,
     "ClientOnly 1",
     "DNSPort 0",
+    "AutomapHostsOnResolve 1",
     "AvoidDiskWrites 1",
     "DisableDebuggerAttachment 1",
   ];
@@ -58,12 +70,19 @@ export function renderTorrc(opts: TorrcOptions): string {
     lines.push(`ExitNodes {${country}}`, "StrictNodes 1");
   }
 
-  if (opts.bridgeMode === "snowflake" && opts.lyrebirdPath && fs.existsSync(opts.lyrebirdPath)) {
-    lines.push(
-      "UseBridges 1",
-      `ClientTransportPlugin snowflake exec ${sanitizeTorValue(opts.lyrebirdPath)}`,
-      "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn",
-    );
+  if (opts.bridgeMode && opts.bridgeMode !== "none") {
+    if (!opts.lyrebirdPath || !fs.existsSync(opts.lyrebirdPath)) {
+      throw new Error(
+        `Requested ${opts.bridgeMode} censorship bridge transport (lyrebird) was not found; refusing to connect directly without bridges.`,
+      );
+    }
+    if (opts.bridgeMode === "snowflake") {
+      lines.push(
+        "UseBridges 1",
+        `ClientTransportPlugin snowflake exec ${sanitizeTorValue(opts.lyrebirdPath)}`,
+        "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn",
+      );
+    }
   }
 
   lines.push("");
@@ -83,7 +102,7 @@ export function parseTorBootstrapLine(line: string): number | null {
 
 /**
  * Authenticates over Tor's loopback ControlPort using the binary `control_auth_cookie`
- * and sends a command such as `SIGNAL NEWNYM` to rotate exit circuits on demand.
+ * and executes a single-line or multi-line (`250-` ... `250 OK`) ControlPort command.
  */
 export async function sendTorControlCommand(opts: {
   controlPort: number;
@@ -94,13 +113,18 @@ export async function sendTorControlCommand(opts: {
   if (!fs.existsSync(opts.cookieFile)) {
     throw new Error("Tor control auth cookie not ready yet.");
   }
-  const cookieHex = fs.readFileSync(opts.cookieFile).toString("hex");
+  const cookieBuf = fs.readFileSync(opts.cookieFile);
+  if (cookieBuf.length !== 32) {
+    throw new Error(`Invalid Tor control auth cookie size (${cookieBuf.length} bytes; expected 32).`);
+  }
+  const cookieHex = cookieBuf.toString("hex");
   const cleanCmd = sanitizeTorValue(opts.command).trim();
 
   return await new Promise<string>((resolve, reject) => {
     const socket = net.createConnection({ host: "127.0.0.1", port: opts.controlPort });
     let buffer = "";
     let step: "auth" | "cmd" | "done" = "auth";
+    const replyLines: string[] = [];
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new Error("Tor ControlPort timed out."));
@@ -128,6 +152,14 @@ export async function sendTorControlCommand(opts: {
           finishErr(new Error(`Tor ControlPort rejected command: ${line}`));
           return;
         }
+        // Multi-line intermediate reply ("250-...") -> accumulate until final "250 ..."
+        const isFinal250 = line === "250" || line.startsWith("250 ");
+        if (!isFinal250) {
+          if (step === "cmd") {
+            replyLines.push(line.slice(4));
+          }
+          continue;
+        }
         if (step === "auth") {
           step = "cmd";
           socket.write(`${cleanCmd}\r\n`);
@@ -136,7 +168,12 @@ export async function sendTorControlCommand(opts: {
           clearTimeout(timer);
           socket.write("QUIT\r\n");
           socket.end();
-          resolve(line);
+          if (replyLines.length === 0) {
+            resolve(line);
+          } else {
+            if (line.length > 4) replyLines.push(line.slice(4));
+            resolve(replyLines.join("\n"));
+          }
           return;
         }
       }

@@ -72,6 +72,7 @@ export interface VpnManagerOptions {
   onStateChanged: (snapshot: VpnStateSnapshot) => void;
   fetchFn?: typeof fetch;
   spawnFn?: typeof spawn;
+  torBootstrapTimeoutMs?: number;
 }
 
 export async function allocateLoopbackPort(): Promise<number> {
@@ -172,6 +173,8 @@ export function sweepStaleVpnRuntimeDirs(baseTmpDir = os.tmpdir()): number {
       if (isProcessAlive(ownerPid)) continue;
       const dirPath = path.join(baseTmpDir, entry.name);
       secureWipeFile(path.join(dirPath, "wireproxy.conf"));
+      secureWipeFile(path.join(dirPath, "torrc"));
+      secureWipeFile(path.join(dirPath, "tor-data", "control_auth_cookie"));
       try {
         fs.rmSync(dirPath, { recursive: true, force: true });
         swept += 1;
@@ -568,44 +571,70 @@ export class VpnManager {
     runtime.child = child;
 
     let bootstrapResolved = false;
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        if (!bootstrapResolved) {
-          reject(new Error("Tor bootstrap timed out after 45s."));
-        }
-      }, 45000);
+    const bootstrapTimeoutMs = Math.max(500, this.opts.torBootstrapTimeoutMs ?? 45000);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const cleanupListeners = () => {
+          child.stdout?.off("data", handleOutput);
+          child.stderr?.off("data", handleOutput);
+        };
 
-      const handleOutput = (buf: Buffer) => {
-        const text = buf.toString("utf8");
-        for (const line of text.split(/\r?\n/)) {
-          const pct = parseTorBootstrapLine(line);
-          if (pct !== null) {
-            runtime.bootstrapProgress = pct;
-            this.emitState();
-            if (pct >= 100 && !bootstrapResolved) {
-              bootstrapResolved = true;
-              clearTimeout(timeout);
-              resolve();
+        const timeout = setTimeout(() => {
+          if (!bootstrapResolved) {
+            cleanupListeners();
+            reject(new Error(`Tor bootstrap timed out after ${Math.round(bootstrapTimeoutMs / 1000)}s.`));
+          }
+        }, bootstrapTimeoutMs);
+
+        const handleOutput = (buf: Buffer) => {
+          const text = buf.toString("utf8");
+          for (const line of text.split(/\r?\n/)) {
+            const pct = parseTorBootstrapLine(line);
+            if (pct !== null) {
+              runtime.bootstrapProgress = pct;
+              this.emitState();
+              if (pct >= 100 && !bootstrapResolved) {
+                bootstrapResolved = true;
+                clearTimeout(timeout);
+                cleanupListeners();
+                resolve();
+              }
             }
           }
-        }
-      };
+        };
 
-      child.stdout?.on("data", handleOutput);
-      child.stderr?.on("data", handleOutput);
-      child.once("error", (err) => {
-        if (!bootstrapResolved) {
-          clearTimeout(timeout);
-          reject(err);
-        }
+        child.stdout?.on("data", handleOutput);
+        child.stderr?.on("data", handleOutput);
+        child.once("error", (err) => {
+          if (!bootstrapResolved) {
+            clearTimeout(timeout);
+            cleanupListeners();
+            reject(err);
+          }
+        });
+        child.once("exit", (code) => {
+          if (!bootstrapResolved) {
+            clearTimeout(timeout);
+            cleanupListeners();
+            reject(new Error(`Tor exited during bootstrap (code ${code ?? "unknown"}).`));
+          }
+        });
       });
-      child.once("exit", (code) => {
-        if (!bootstrapResolved) {
-          clearTimeout(timeout);
-          reject(new Error(`Tor exited during bootstrap (code ${code ?? "unknown"}).`));
+    } catch (err) {
+      // Kill orphan bootstrapping Tor child so no stale process lingers behind Kill Switch
+      if (child.exitCode === null) {
+        try {
+          child.kill("SIGTERM");
+          await new Promise((r) => setTimeout(r, 150));
+          if (child.exitCode === null) child.kill("SIGKILL");
+        } catch {
+          // Ignore exit race
         }
-      });
-    });
+      }
+      runtime.child = null;
+      secureWipeFile(torrcPath);
+      throw err;
+    }
 
     this.attachChildLifecycleHandlers(runtime, child);
   }
@@ -876,6 +905,8 @@ export class VpnManager {
     }
 
     secureWipeFile(path.join(existing.runtimeDir, "wireproxy.conf"));
+    secureWipeFile(path.join(existing.runtimeDir, "torrc"));
+    secureWipeFile(path.join(existing.runtimeDir, "tor-data", "control_auth_cookie"));
     try {
       fs.rmSync(existing.runtimeDir, { recursive: true, force: true });
     } catch {

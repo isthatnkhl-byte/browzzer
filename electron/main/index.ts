@@ -916,6 +916,7 @@ function createAppWindow(): void {
   };
 
   const closeIncognitoSession = async () => {
+    await vpnManager.disconnectWorkspace(INCOGNITO_WORKSPACE_ID).catch(() => {});
     if (IS_INCOGNITO_PROCESS) {
       incognitoDownloads.length = 0;
       for (const originKey of Object.keys(incognitoSitePermissions)) {
@@ -3050,6 +3051,12 @@ function createAppWindow(): void {
     const activeWsId = getEffectiveWorkspaceId();
     const cur = store.getSettings(activeWsId).networkConfig;
     const merged = { ...cur, ...p.config };
+    if (
+      (merged.proxyMode === "manual" || merged.vpnMode === "off") &&
+      vpnManager.getWorkspaceStatus(activeWsId).backend !== "off"
+    ) {
+      await vpnManager.disconnectWorkspace(activeWsId);
+    }
     const updated = store.updateSettings({ networkConfig: merged }, activeWsId);
     const activeSes = resolveSession(activeWsId);
     const activePort = vpnManager.getWorkspaceStatus(activeWsId).localSocksPort;
@@ -3463,6 +3470,26 @@ function createAppWindow(): void {
       }
     }
   }
+  if (IS_INCOGNITO_PROCESS && store.getSettings().autoTorInIncognito) {
+    // Synchronously engage fail-closed Kill Switch BEFORE any tab can start external loading
+    const incSes = resolveSession(INCOGNITO_WORKSPACE_ID);
+    vpnManager.killSwitch.setEngaged(incSes, true);
+    void vpnManager
+      .connectWorkspace(INCOGNITO_WORKSPACE_ID, {
+        mode: "tor",
+        killSwitch: true,
+        webrtcStrict: true,
+      })
+      .catch(() => {});
+  } else if (!IS_INCOGNITO_PROCESS) {
+    // Reset stale persisted tunnel states from prior sessions so Browzzer never boots onto a dead port
+    for (const ws of store.getWorkspaces().workspaces) {
+      const nc = store.getSettings(ws.id).networkConfig;
+      if (nc?.vpnMode && nc.vpnMode !== "off") {
+        store.updateSettings({ networkConfig: { ...nc, vpnMode: "off" } }, ws.id);
+      }
+    }
+  }
   if (tabPool.getWorkspaceTabCount(activeWsAtBoot) === 0) {
     tabPool.createTab({ url: "browzzer://newtab", workspaceId: activeWsAtBoot, focus: true });
   }
@@ -3482,15 +3509,6 @@ function createAppWindow(): void {
   tabPool.switchWorkspace(activeWsAtBoot);
   tabPool.startHibernationSweep(() => store.getSettings().hibernationTimeoutMinutes * 60_000);
   publishActiveWorkspaceData();
-  if (IS_INCOGNITO_PROCESS && store.getSettings().autoTorInIncognito) {
-    void vpnManager
-      .connectWorkspace(INCOGNITO_WORKSPACE_ID, {
-        mode: "tor",
-        killSwitch: true,
-        webrtcStrict: true,
-      })
-      .catch(() => {});
-  }
   ipc.publishState("downloads.state", { downloads: store.getDownloads() });
   ipc.publishState("chat.state", aiLoop.getState());
   ipc.publishState("chat.userRequests", { requests: userRequests.listViews() });
