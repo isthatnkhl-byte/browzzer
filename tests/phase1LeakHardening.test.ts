@@ -334,11 +334,11 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
       secureDnsServers: [],
     });
 
-    // Strict proxyBypassRules === "" (never "<local>") & strict port checks
+    // Strict proxyBypassRules === "<-loopback>" & strict port checks
     expect(buildTunnelProxyConfig(45000)).toEqual({
       mode: "fixed_servers",
       proxyRules: "socks5://127.0.0.1:45000",
-      proxyBypassRules: "",
+      proxyBypassRules: "<-loopback>",
     });
     for (const badPort of [0, 80, 1023, 65536, 12.5, NaN]) {
       expect(() => buildTunnelProxyConfig(badPort)).toThrow();
@@ -348,7 +348,7 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
     expect(ses.setProxy).toHaveBeenCalledWith({
       mode: "fixed_servers",
       proxyRules: "socks5://127.0.0.1:45000",
-      proxyBypassRules: "",
+      proxyBypassRules: "<-loopback>",
     });
   });
 

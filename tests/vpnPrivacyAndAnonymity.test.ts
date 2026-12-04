@@ -246,7 +246,7 @@ describe("Phase 1-4 Privacy VPN, Anonymity & Leak Hardening", () => {
     expect(ses.setProxy).toHaveBeenCalledWith({
       mode: "fixed_servers",
       proxyRules: "socks5://127.0.0.1:44123",
-      proxyBypassRules: "",
+      proxyBypassRules: "<-loopback>",
     });
 
     // LoopbackProxyAuthRegistry must NEVER send creds to non-loopback or wrong ports

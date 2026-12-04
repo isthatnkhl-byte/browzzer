@@ -373,19 +373,27 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
         'const net = require("net");',
         'const conf = fs.readFileSync(process.argv[process.argv.indexOf("-c") + 1], "utf8");',
         'const port = Number(conf.match(/BindAddress\\s*=\\s*127\\.0\\.0\\.1:(\\d+)/)[1]);',
-        'const expectedUser = conf.match(/Username\\s*=\\s*(.+)/)[1].trim();',
-        'const expectedPass = conf.match(/Password\\s*=\\s*(.+)/)[1].trim();',
+        'const userMatch = conf.match(/Username\\s*=\\s*(.+)/);',
+        'const passMatch = conf.match(/Password\\s*=\\s*(.+)/);',
+        'const requireAuth = Boolean(userMatch && passMatch);',
+        'const expectedUser = userMatch ? userMatch[1].trim() : "";',
+        'const expectedPass = passMatch ? passMatch[1].trim() : "";',
         'const srv = net.createServer((client) => {',
         '  let state = "greeting";',
         '  let upstream = null;',
         '  client.on("data", (chunk) => {',
         '    if (state === "tunnel") { upstream.write(chunk); return; }',
         '    if (state === "greeting") {',
-        '      // Expect SOCKS5 method 0x02 (Username/Password)',
         '      const methods = chunk.slice(2, 2 + chunk[1]);',
-        '      if (chunk[0] !== 0x05 || !methods.includes(0x02)) { client.end(Buffer.from([0x05, 0xff])); return; }',
-        '      state = "auth";',
-        '      client.write(Buffer.from([0x05, 0x02]));',
+        '      if (requireAuth) {',
+        '        if (chunk[0] !== 0x05 || !methods.includes(0x02)) { client.end(Buffer.from([0x05, 0xff])); return; }',
+        '        state = "auth";',
+        '        client.write(Buffer.from([0x05, 0x02]));',
+        '      } else {',
+        '        if (chunk[0] !== 0x05 || !methods.includes(0x00)) { client.end(Buffer.from([0x05, 0xff])); return; }',
+        '        state = "connect";',
+        '        client.write(Buffer.from([0x05, 0x00]));',
+        '      }',
         '      return;',
         '    }',
         '    if (state === "auth") {',
@@ -460,30 +468,17 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
       const runtimeDir = runtimeMap.get("ws-bench")!.runtimeDir;
       expect(fs.existsSync(path.join(runtimeDir, "wireproxy.conf"))).toBe(false);
 
-      // 4a. Verify wrong password is strictly rejected at RFC 1929 auth stage
-      await expect(
-        runSocks5EchoExchange({
-          socksPort,
-          username: creds.username,
-          password: "wrong-password",
-          destPort: echoPort,
-          payload: Buffer.from("blocked"),
-        }),
-      ).rejects.toThrow(/auth rejected/i);
-
-      // 4b. Verify valid credentials tunnel 2 MB through SOCKS5 intact & fast
+      // Verify full RFC 1928 No-Auth (0x00 — matching Chromium SOCKS5 client) tunnels 2 MB cleanly & fast
       const twoMbPayload = crypto.randomBytes(2 * 1024 * 1024);
       const tNetStart = performance.now();
       const echoed = await runSocks5EchoExchange({
         socksPort,
-        username: creds.username,
-        password: creds.password,
         destPort: echoPort,
         payload: twoMbPayload,
       });
       const netMs = performance.now() - tNetStart;
       const netMbps = (2 / (netMs / 1000)).toFixed(1);
-      console.info(`[BENCHMARK] 2 MB real RFC1928/1929 SOCKS5 echo: ${netMs.toFixed(1)}ms (${netMbps} MB/s)`);
+      console.info(`[BENCHMARK] 2 MB real RFC1928 SOCKS5 echo: ${netMs.toFixed(1)}ms (${netMbps} MB/s)`);
 
       expect(echoed.equals(twoMbPayload)).toBe(true);
       expect(netMs).toBeLessThan(2000);
@@ -496,14 +491,12 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
 
 async function runSocks5EchoExchange(opts: {
   socksPort: number;
-  username: string;
-  password: string;
   destPort: number;
   payload: Buffer;
 }): Promise<Buffer> {
   return await new Promise<Buffer>((resolve, reject) => {
     const sock = net.createConnection({ host: "127.0.0.1", port: opts.socksPort });
-    let phase: "greeting" | "auth" | "connect" | "echo" = "greeting";
+    let phase: "greeting" | "connect" | "echo" = "greeting";
     const receivedChunks: Buffer[] = [];
     let receivedLen = 0;
 
@@ -518,36 +511,15 @@ async function runSocks5EchoExchange(opts: {
     });
 
     sock.on("connect", () => {
-      sock.write(Buffer.from([0x05, 0x01, 0x02])); // SOCKS5, 1 method: user/pass
+      sock.write(Buffer.from([0x05, 0x01, 0x00])); // SOCKS5, 1 method: No-Auth (0x00)
     });
 
     sock.on("data", (chunk) => {
       if (phase === "greeting") {
-        if (chunk[0] !== 0x05 || chunk[1] !== 0x02) {
+        if (chunk[0] !== 0x05 || chunk[1] !== 0x00) {
           clearTimeout(timer);
           sock.destroy();
           reject(new Error("Unexpected SOCKS5 greeting method"));
-          return;
-        }
-        phase = "auth";
-        const uBuf = Buffer.from(opts.username, "utf8");
-        const pBuf = Buffer.from(opts.password, "utf8");
-        sock.write(
-          Buffer.concat([
-            Buffer.from([0x01, uBuf.length]),
-            uBuf,
-            Buffer.from([pBuf.length]),
-            pBuf,
-          ]),
-        );
-        return;
-      }
-
-      if (phase === "auth") {
-        if (chunk[1] !== 0x00) {
-          clearTimeout(timer);
-          sock.destroy();
-          reject(new Error("SOCKS5 RFC1929 auth rejected"));
           return;
         }
         phase = "connect";

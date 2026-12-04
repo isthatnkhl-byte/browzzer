@@ -350,7 +350,7 @@ export function applyOnionHeaderHygiene(
 
 /**
  * Formats an Electron `proxyRules` directive pointing to a validated local SOCKS5 tunnel.
- * Empty `proxyBypassRules` guarantees localhost/private probes cannot silently escape.
+ * `<-loopback>` disables Chromium's implicit localhost bypass so local probes cannot escape.
  */
 export function buildTunnelProxyConfig(socksPort: number): {
   mode: "fixed_servers";
@@ -363,6 +363,6 @@ export function buildTunnelProxyConfig(socksPort: number): {
   return {
     mode: "fixed_servers",
     proxyRules: `socks5://127.0.0.1:${socksPort}`,
-    proxyBypassRules: "",
+    proxyBypassRules: "<-loopback>",
   };
 }

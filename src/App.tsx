@@ -236,7 +236,7 @@ export const App: React.FC = () => {
     visible: false,
   });
   const [shieldSyncNote, setShieldSyncNote] = useState<string>("");
-  const [shieldSubTab, setShieldSubTab] = useState<"vpn" | "log" | "network">("log");
+  const [shieldSubTab, setShieldSubTab] = useState<"log" | "network">("log");
   const [vpnState, setVpnState] = useState<VpnStateSnapshot>({
     activeWorkspaceId: "ws-default",
     workspaces: {},
@@ -315,7 +315,7 @@ export const App: React.FC = () => {
   const [remoteSuggestions, setRemoteSuggestions] = useState<string[]>([]);
   const [selectedSuggestIdx, setSelectedSuggestIdx] = useState(-1);
   const [activeDrawer, setActiveDrawer] = useState<
-    null | "shield" | "downloads" | "new-workspace" | "workspaces" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
+    null | "vpn" | "shield" | "downloads" | "new-workspace" | "workspaces" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
   >(null);
   const [newWsName, setNewWsName] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({
@@ -564,6 +564,13 @@ export const App: React.FC = () => {
     circuitEpoch: 0,
   };
 
+  const formatVpnError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    return raw
+      .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
+      .trim();
+  };
+
   const handleVpnConnect = async (mode: VpnBackendKind, profileId?: string) => {
     setVpnBusy(true);
     setVpnNote("");
@@ -579,13 +586,13 @@ export const App: React.FC = () => {
       setVpnLeakReport(null);
       setVpnNote(
         mode === "tor"
-          ? "Onion 3-hop tunnel connected."
+          ? "Anonymous Tor mode connected."
           : mode === "warp"
-            ? "Fast Shield (Cloudflare WARP) active."
-            : "WireGuard tunnel active.",
+            ? "Fast Shield VPN is protecting this workspace."
+            : "WireGuard VPN connected.",
       );
     } catch (err) {
-      setVpnNote(err instanceof Error ? err.message : String(err));
+      setVpnNote(formatVpnError(err));
     } finally {
       setVpnBusy(false);
     }
@@ -597,9 +604,9 @@ export const App: React.FC = () => {
     try {
       await api.invoke("vpn:disconnect", {});
       setVpnLeakReport(null);
-      setVpnNote("Disconnected tunnel cleanly.");
+      setVpnNote("VPN disconnected.");
     } catch (err) {
-      setVpnNote(err instanceof Error ? err.message : String(err));
+      setVpnNote(formatVpnError(err));
     } finally {
       setVpnBusy(false);
     }
@@ -607,11 +614,12 @@ export const App: React.FC = () => {
 
   const handleRunLeakCheck = async () => {
     setVpnBusy(true);
+    setVpnNote("");
     try {
       const report = (await api.invoke("vpn:check-leaks", {})) as VpnLeakCheckResult;
       setVpnLeakReport(report);
     } catch (err) {
-      setVpnNote(err instanceof Error ? err.message : String(err));
+      setVpnNote(formatVpnError(err));
     } finally {
       setVpnBusy(false);
     }
@@ -2598,30 +2606,31 @@ export const App: React.FC = () => {
               }`}
               title={
                 activeVpnStatus.phase === "connected"
-                  ? `${activeVpnStatus.exitLabel || activeVpnStatus.backend.toUpperCase()} active`
+                  ? `${activeVpnStatus.exitLabel || activeVpnStatus.backend.toUpperCase()} — Connected`
                   : activeVpnStatus.phase === "kill-switch-blocked"
-                    ? `Fail-closed Kill Switch blocked ${activeVpnStatus.killSwitchBlockedCount} request(s)`
-                    : "Privacy VPN & Onion Tunnel"
+                    ? "Internet paused for safety (Kill Switch)"
+                    : "Browzzer Private VPN"
               }
               onClick={() => {
-                setShieldSubTab("vpn");
-                setActiveDrawer((d) => (d === "shield" && shieldSubTab === "vpn" ? null : "shield"));
+                setActiveDrawer((d) => (d === "vpn" ? null : "vpn"));
               }}
             >
               <IconVpnTunnel size={13} />
               <span>
                 {activeVpnStatus.phase === "kill-switch-blocked"
-                  ? "Kill-Switch"
+                  ? "VPN Paused"
                   : activeVpnStatus.phase === "downloading-engine"
-                    ? "Installing..."
+                    ? "Setting up..."
                     : activeVpnStatus.phase === "bootstrapping"
-                      ? `${activeVpnStatus.backend === "tor" ? "Onion" : "VPN"} ${activeVpnStatus.bootstrapProgress ?? 0}%`
+                      ? activeVpnStatus.backend === "tor"
+                        ? `Tor ${activeVpnStatus.bootstrapProgress ?? 0}%`
+                        : "Connecting..."
                       : activeVpnStatus.phase === "connected"
                         ? activeVpnStatus.backend === "tor"
-                          ? "Onion"
+                          ? "Tor On"
                           : activeVpnStatus.backend === "warp"
-                            ? "WARP"
-                            : "WireGuard"
+                            ? "WARP On"
+                            : "VPN On"
                         : "VPN"}
               </span>
             </button>
@@ -3088,6 +3097,287 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {activeDrawer === "vpn" && (
+            <div className="drawer-band">
+              <div className="vpn-panel">
+                <div className="vpn-status-card">
+                  <div style={{ flex: 1 }}>
+                    <strong style={{ fontSize: 13 }}>
+                      {activeVpnStatus.phase === "connected"
+                        ? activeVpnStatus.backend === "tor"
+                          ? `Protected via Anonymous Tor${activeVpnStatus.exitCountry ? ` (${activeVpnStatus.exitCountry.toUpperCase()})` : ""}`
+                          : activeVpnStatus.backend === "warp"
+                            ? "Protected via Fast Shield (Cloudflare WARP)"
+                            : `Protected via ${activeVpnStatus.exitLabel || "WireGuard VPN"}`
+                        : activeVpnStatus.phase === "kill-switch-blocked"
+                          ? "Internet Paused for Safety (Kill Switch)"
+                          : activeVpnStatus.phase === "downloading-engine"
+                            ? "Downloading VPN engine (first-time setup)..."
+                            : activeVpnStatus.phase === "bootstrapping"
+                              ? activeVpnStatus.backend === "tor"
+                                ? `Connecting to Tor network (${activeVpnStatus.bootstrapProgress ?? 0}%)...`
+                                : "Starting secure connection..."
+                              : "VPN is Off"}
+                    </strong>
+                    <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                      {activeVpnStatus.phase === "connected"
+                        ? "All browsing traffic and DNS queries in this workspace are encrypted and private."
+                        : activeVpnStatus.phase === "kill-switch-blocked"
+                          ? "The VPN dropped unexpectedly, so requests were blocked to hide your real IP."
+                          : "Only protects Browzzer tabs in this workspace without affecting other apps."}
+                    </div>
+                    {(activeVpnStatus.phase === "downloading-engine" ||
+                      activeVpnStatus.phase === "bootstrapping") && (
+                      <div className="vpn-progress-track">
+                        <div
+                          className="vpn-progress-fill"
+                          style={{
+                            width: `${Math.max(12, activeVpnStatus.bootstrapProgress ?? 20)}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                    {activeVpnStatus.error && (
+                      <div style={{ fontSize: 11, color: "#ef4444", marginTop: 4 }}>
+                        {formatVpnError(activeVpnStatus.error)}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    {activeVpnStatus.phase === "disconnected" && (
+                      <button
+                        className="pill-btn primary"
+                        disabled={vpnBusy}
+                        onClick={() => void handleVpnConnect("warp")}
+                      >
+                        {vpnBusy ? "Connecting..." : "Connect Fast VPN"}
+                      </button>
+                    )}
+                    {activeVpnStatus.phase === "connected" && activeVpnStatus.backend === "tor" && (
+                      <button
+                        className="pill-btn"
+                        disabled={vpnBusy}
+                        onClick={() => void api.invoke("vpn:new-identity", {})}
+                      >
+                        New Tor IP (#{activeVpnStatus.circuitEpoch})
+                      </button>
+                    )}
+                    {activeVpnStatus.phase === "kill-switch-blocked" && (
+                      <button
+                        className="pill-btn primary"
+                        disabled={vpnBusy}
+                        onClick={() =>
+                          void handleVpnConnect(
+                            activeVpnStatus.backend === "off" ? "warp" : activeVpnStatus.backend,
+                            activeVpnStatus.profileId,
+                          )
+                        }
+                      >
+                        Reconnect
+                      </button>
+                    )}
+                    {(activeVpnStatus.backend !== "off" || activeVpnStatus.phase !== "disconnected") && (
+                      <button
+                        className={`pill-btn ${activeVpnStatus.phase === "kill-switch-blocked" ? "" : "warn"}`}
+                        disabled={vpnBusy}
+                        onClick={() => void handleVpnDisconnect()}
+                      >
+                        {activeVpnStatus.phase === "downloading-engine" ||
+                        activeVpnStatus.phase === "bootstrapping"
+                          ? "Cancel"
+                          : "Turn Off"}
+                      </button>
+                    )}
+                    <button
+                      className="pill-btn"
+                      disabled={vpnBusy}
+                      onClick={() => void handleRunLeakCheck()}
+                    >
+                      {activeVpnStatus.phase === "connected" ? "Verify Privacy" : "Check My IP"}
+                    </button>
+                    <button className="pill-btn" onClick={() => setActiveDrawer(null)}>
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                <div className="vpn-modes-grid">
+                  <button
+                    type="button"
+                    disabled={vpnBusy}
+                    className={`vpn-mode-card ${activeVpnStatus.backend === "warp" ? "active" : ""}`}
+                    onClick={() => void handleVpnConnect("warp")}
+                  >
+                    <strong>One-Click Fast Shield</strong>
+                    <small>
+                      Free &amp; full speed (Cloudflare WARP). Hides traffic on public Wi-Fi and from your ISP.
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vpnBusy}
+                    className={`vpn-mode-card ${activeVpnStatus.backend === "tor" ? "active" : ""}`}
+                    onClick={() => void handleVpnConnect("tor")}
+                  >
+                    <strong>Anonymous Onion (Tor)</strong>
+                    <small>
+                      Free 3-hop privacy network. Best when anonymity matters more than speed.
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vpnBusy}
+                    className={`vpn-mode-card ${activeVpnStatus.backend === "wireguard" ? "active" : ""}`}
+                    onClick={async () => {
+                      const res = (await api.invoke("vpn:import-wireguard", {})) as {
+                        imported?: boolean;
+                        profile?: { id: string };
+                      };
+                      if (res?.imported && res.profile?.id) {
+                        await handleVpnConnect("wireguard", res.profile.id);
+                      }
+                    }}
+                  >
+                    <strong>Custom VPN (.conf)</strong>
+                    <small>
+                      Import a free Proton VPN, Mullvad, or Work WireGuard `.conf` for fast country switching.
+                    </small>
+                  </button>
+                </div>
+
+                <div className="vpn-toggles-row">
+                  <label title="If the VPN drops, pause all tab connections instead of falling back to your real IP">
+                    <input
+                      type="checkbox"
+                      checked={vpnKillSwitchDraft}
+                      onChange={(e) => setVpnKillSwitchDraft(e.target.checked)}
+                    />
+                    <span>Auto-pause if VPN drops (Kill Switch)</span>
+                  </label>
+                  <label title="Prevents browser video/audio APIs from revealing your local or public IP">
+                    <input
+                      type="checkbox"
+                      checked={vpnWebRtcStrictDraft}
+                      onChange={(e) => setVpnWebRtcStrictDraft(e.target.checked)}
+                    />
+                    <span>Block WebRTC IP leaks</span>
+                  </label>
+                  <label title="Automatically start 3-hop Tor Onion protection whenever Incognito opens">
+                    <input
+                      type="checkbox"
+                      checked={vpnState.autoTorInIncognito}
+                      onChange={(e) => void api.invoke("vpn:set-incognito-tor", { enabled: e.target.checked })}
+                    />
+                    <span>Auto-Tor in Incognito</span>
+                  </label>
+                  <label>
+                    <span>Tor Country:</span>
+                    <select
+                      className="field-select"
+                      style={{ height: 24, fontSize: 11, padding: "0 6px" }}
+                      value={vpnExitCountryDraft}
+                      onChange={(e) => setVpnExitCountryDraft(e.target.value)}
+                    >
+                      <option value="">Auto (Fastest)</option>
+                      <option value="us">United States</option>
+                      <option value="nl">Netherlands</option>
+                      <option value="de">Germany</option>
+                      <option value="ch">Switzerland</option>
+                      <option value="jp">Japan</option>
+                      <option value="gb">United Kingdom</option>
+                    </select>
+                  </label>
+                  <label title="Use Snowflake bridges to bypass Tor blocking in censored networks">
+                    <input
+                      type="checkbox"
+                      checked={vpnTorBridgeDraft === "snowflake"}
+                      onChange={(e) => setVpnTorBridgeDraft(e.target.checked ? "snowflake" : "none")}
+                    />
+                    <span>Censorship bridge</span>
+                  </label>
+                </div>
+
+                {vpnState.profiles.filter((p) => p.backend === "wireguard").length > 0 && (
+                  <div className="vpn-profiles-list">
+                    {vpnState.profiles
+                      .filter((p) => p.backend === "wireguard")
+                      .map((prof) => (
+                        <div key={prof.id} className="vpn-profile-row">
+                          <div>
+                            <strong>{prof.name}</strong>{" "}
+                            <span style={{ color: "var(--text-muted)" }}>
+                              (WireGuard • {prof.endpointHost})
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              className="pill-btn primary"
+                              disabled={vpnBusy}
+                              onClick={() => void handleVpnConnect(prof.backend, prof.id)}
+                            >
+                              Connect
+                            </button>
+                            <button
+                              className="pill-btn"
+                              disabled={vpnBusy}
+                              onClick={() => void api.invoke("vpn:delete-profile", { profileId: prof.id })}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                {vpnLeakReport && (
+                  <div className="vpn-leak-report">
+                    {vpnLeakReport.proxyActive ? (
+                      <>
+                        <span className="vpn-leak-chip">Tunnel: Active</span>
+                        <span className={`vpn-leak-chip ${vpnLeakReport.dnsIsolated ? "" : "warn"}`}>
+                          DNS: {vpnLeakReport.dnsIsolated ? "No Leaks" : "Check DNS"}
+                        </span>
+                        <span className={`vpn-leak-chip ${vpnLeakReport.webrtcStrict ? "" : "warn"}`}>
+                          WebRTC: {vpnLeakReport.webrtcStrict ? "Blocked" : "Permitted"}
+                        </span>
+                        <span className={`vpn-leak-chip ${vpnLeakReport.killSwitchArmed ? "" : "warn"}`}>
+                          Kill Switch: {vpnLeakReport.killSwitchArmed ? "Armed" : "Off"}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="vpn-leak-chip warn">
+                        VPN is Off — Connect a mode above to protect your traffic
+                      </span>
+                    )}
+                    {vpnLeakReport.exitIp && (
+                      <span className="vpn-leak-chip">
+                        {vpnLeakReport.proxyActive ? "Visible IP" : "Your Public IP"}: {vpnLeakReport.exitIp}
+                        {vpnLeakReport.country ? ` (${vpnLeakReport.country})` : ""}
+                        {typeof vpnLeakReport.latencyMs === "number" ? ` • ${vpnLeakReport.latencyMs}ms` : ""}
+                      </span>
+                    )}
+                    {vpnLeakReport.isTorVerified && (
+                      <span className="vpn-leak-chip">Tor Network Verified</span>
+                    )}
+                    {vpnLeakReport.org && !vpnLeakReport.isTorVerified && (
+                      <span className="vpn-leak-chip">{vpnLeakReport.org}</span>
+                    )}
+                    {vpnLeakReport.warnings.length > 0 && vpnLeakReport.proxyActive && (
+                      <div style={{ width: "100%", color: "var(--text-muted)" }}>
+                        {vpnLeakReport.warnings.join(" ")}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {vpnNote && (
+                  <div style={{ fontSize: 11.5, color: "var(--accent)" }}>{vpnNote}</div>
+                )}
+              </div>
+            </div>
+          )}
+
           {activeDrawer === "shield" && (
             <div className="drawer-band">
               <div className="row-between">
@@ -3154,12 +3444,6 @@ export const App: React.FC = () => {
               )}
               <div className="shield-subtabs">
                 <button
-                  className={`pill-btn ${shieldSubTab === "vpn" ? "primary" : ""}`}
-                  onClick={() => setShieldSubTab("vpn")}
-                >
-                  Privacy VPN ({activeVpnStatus.phase === "connected" ? activeVpnStatus.backend.toUpperCase() : "Off"})
-                </button>
-                <button
                   className={`pill-btn ${shieldSubTab === "log" ? "primary" : ""}`}
                   onClick={() => setShieldSubTab("log")}
                 >
@@ -3172,221 +3456,7 @@ export const App: React.FC = () => {
                   Workspace Proxy &amp; DoH
                 </button>
               </div>
-              {shieldSubTab === "vpn" ? (
-                <div className="vpn-panel">
-                  <div className="vpn-status-card">
-                    <div>
-                      <strong style={{ fontSize: 12.5 }}>
-                        {activeVpnStatus.phase === "connected"
-                          ? `Connected: ${activeVpnStatus.exitLabel || activeVpnStatus.backend.toUpperCase()}`
-                          : activeVpnStatus.phase === "kill-switch-blocked"
-                            ? `Kill Switch Engaged (${activeVpnStatus.killSwitchBlockedCount} blocked)`
-                            : activeVpnStatus.phase === "bootstrapping" ||
-                                activeVpnStatus.phase === "downloading-engine"
-                              ? `Starting ${activeVpnStatus.backend.toUpperCase()} (${activeVpnStatus.bootstrapProgress ?? 0}%)`
-                              : "Direct Connection (VPN Off)"}
-                      </strong>
-                      <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
-                        Zero-cost local userspace tunnel on 127.0.0.1 — protects this workspace without touching OS routes.
-                      </div>
-                      {activeVpnStatus.error && (
-                        <div style={{ fontSize: 11, color: "#ef4444", marginTop: 3 }}>
-                          {activeVpnStatus.error}
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {activeVpnStatus.phase === "connected" && activeVpnStatus.backend === "tor" && (
-                        <button
-                          className="pill-btn"
-                          disabled={vpnBusy}
-                          onClick={() => void api.invoke("vpn:new-identity", {})}
-                        >
-                          New Identity (Circuit #{activeVpnStatus.circuitEpoch})
-                        </button>
-                      )}
-                      {activeVpnStatus.backend !== "off" && activeVpnStatus.phase !== "disconnected" ? (
-                        <button
-                          className="pill-btn warn"
-                          disabled={vpnBusy}
-                          onClick={() => void handleVpnDisconnect()}
-                        >
-                          Disconnect
-                        </button>
-                      ) : null}
-                      <button
-                        className="pill-btn"
-                        disabled={vpnBusy}
-                        onClick={() => void handleRunLeakCheck()}
-                      >
-                        Verify No Leaks
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="vpn-modes-grid">
-                    <button
-                      type="button"
-                      disabled={vpnBusy}
-                      className={`vpn-mode-card ${activeVpnStatus.backend === "warp" ? "active" : ""}`}
-                      onClick={() => void handleVpnConnect("warp")}
-                    >
-                      <strong>Fast Shield (WARP)</strong>
-                      <small>1-click free WireGuard edge. Full broadband speed, hides Wi-Fi &amp; ISP traffic.</small>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={vpnBusy}
-                      className={`vpn-mode-card ${activeVpnStatus.backend === "tor" ? "active" : ""}`}
-                      onClick={() => void handleVpnConnect("tor")}
-                    >
-                      <strong>Onion Mode (Tor)</strong>
-                      <small>3-hop anonymous routing + per-tab circuit isolation &amp; exit country control.</small>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={vpnBusy}
-                      className={`vpn-mode-card ${activeVpnStatus.backend === "wireguard" ? "active" : ""}`}
-                      onClick={async () => {
-                        const res = (await api.invoke("vpn:import-wireguard", {})) as {
-                          imported?: boolean;
-                          profile?: { id: string };
-                        };
-                        if (res?.imported && res.profile?.id) {
-                          await handleVpnConnect("wireguard", res.profile.id);
-                        }
-                      }}
-                    >
-                      <strong>Import WireGuard .conf</strong>
-                      <small>Drop in Proton Free, Mullvad, or Tailscale .conf (shell hooks auto-stripped).</small>
-                    </button>
-                  </div>
-
-                  <div className="vpn-toggles-row">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={vpnKillSwitchDraft}
-                        onChange={(e) => setVpnKillSwitchDraft(e.target.checked)}
-                      />
-                      <span>Fail-Closed Kill Switch</span>
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={vpnWebRtcStrictDraft}
-                        onChange={(e) => setVpnWebRtcStrictDraft(e.target.checked)}
-                      />
-                      <span>Block WebRTC UDP IP Leaks</span>
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={vpnState.autoTorInIncognito}
-                        onChange={(e) => void api.invoke("vpn:set-incognito-tor", { enabled: e.target.checked })}
-                      />
-                      <span>Auto-Onion in Incognito</span>
-                    </label>
-                    <label>
-                      <span>Tor Exit:</span>
-                      <select
-                        className="field-select"
-                        style={{ height: 24, fontSize: 11, padding: "0 6px" }}
-                        value={vpnExitCountryDraft}
-                        onChange={(e) => setVpnExitCountryDraft(e.target.value)}
-                      >
-                        <option value="">Automatic (3-Hop)</option>
-                        <option value="us">United States (us)</option>
-                        <option value="nl">Netherlands (nl)</option>
-                        <option value="de">Germany (de)</option>
-                        <option value="ch">Switzerland (ch)</option>
-                        <option value="jp">Japan (jp)</option>
-                        <option value="gb">United Kingdom (gb)</option>
-                      </select>
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={vpnTorBridgeDraft === "snowflake"}
-                        onChange={(e) => setVpnTorBridgeDraft(e.target.checked ? "snowflake" : "none")}
-                      />
-                      <span>Snowflake Censorship Bridge</span>
-                    </label>
-                  </div>
-
-                  {vpnState.profiles.length > 0 && (
-                    <div className="vpn-profiles-list">
-                      {vpnState.profiles.map((prof) => (
-                        <div key={prof.id} className="vpn-profile-row">
-                          <div>
-                            <strong>{prof.name}</strong>{" "}
-                            <span style={{ color: "var(--text-muted)" }}>
-                              ({prof.backend.toUpperCase()} • {prof.endpointHost})
-                            </span>
-                          </div>
-                          <div style={{ display: "flex", gap: 6 }}>
-                            <button
-                              className="pill-btn primary"
-                              disabled={vpnBusy}
-                              onClick={() => void handleVpnConnect(prof.backend, prof.id)}
-                            >
-                              Connect
-                            </button>
-                            <button
-                              className="pill-btn"
-                              disabled={vpnBusy}
-                              onClick={() => void api.invoke("vpn:delete-profile", { profileId: prof.id })}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {vpnLeakReport && (
-                    <div className="vpn-leak-report">
-                      <span className={`vpn-leak-chip ${vpnLeakReport.proxyActive ? "" : "warn"}`}>
-                        Proxy: {vpnLeakReport.proxyActive ? "127.0.0.1 SOCKS5" : "Direct"}
-                      </span>
-                      <span className={`vpn-leak-chip ${vpnLeakReport.dnsIsolated ? "" : "warn"}`}>
-                        DNS: {vpnLeakReport.dnsIsolated ? "Isolated" : "Standard"}
-                      </span>
-                      <span className={`vpn-leak-chip ${vpnLeakReport.webrtcStrict ? "" : "warn"}`}>
-                        WebRTC UDP: {vpnLeakReport.webrtcStrict ? "Blocked" : "Permitted"}
-                      </span>
-                      <span className={`vpn-leak-chip ${vpnLeakReport.killSwitchArmed ? "" : "warn"}`}>
-                        Kill Switch: {vpnLeakReport.killSwitchArmed ? "Armed" : "Off"}
-                      </span>
-                      <span className="vpn-leak-chip">
-                        Keys: {vpnState.engines.encryptionAvailable ? "OS Encrypted" : "Protected"}
-                      </span>
-                      {vpnLeakReport.exitIp && (
-                        <span className="vpn-leak-chip">
-                          Exit IP: {vpnLeakReport.exitIp} {vpnLeakReport.country ? `(${vpnLeakReport.country})` : ""}
-                          {typeof vpnLeakReport.latencyMs === "number" ? ` • ${vpnLeakReport.latencyMs}ms` : ""}
-                        </span>
-                      )}
-                      {vpnLeakReport.isTorVerified && (
-                        <span className="vpn-leak-chip">Tor Exit Verified</span>
-                      )}
-                      {vpnLeakReport.org && !vpnLeakReport.isTorVerified && (
-                        <span className="vpn-leak-chip">{vpnLeakReport.org}</span>
-                      )}
-                      {vpnLeakReport.warnings.length > 0 && (
-                        <div style={{ width: "100%", color: "var(--text-muted)" }}>
-                          {vpnLeakReport.warnings.join(" ")}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {vpnNote && (
-                    <div style={{ fontSize: 11, color: "var(--accent)" }}>{vpnNote}</div>
-                  )}
-                </div>
-              ) : shieldSubTab === "log" ? (
+              {shieldSubTab === "log" ? (
                 <div className="shield-log-panel">
                   <div className="row-between" style={{ fontSize: 11 }}>
                     <span style={{ color: "var(--text-muted)" }}>

@@ -59,15 +59,29 @@ export function isPrivateOrLoopbackPeerHost(rawHost: string): boolean {
   return false;
 }
 
-function normalizeWarpEndpoint(rawV4?: string, rawHost?: string): string {
+function normalizeWarpEndpoint(
+  rawV4?: string,
+  rawHost?: string,
+  ports?: number[],
+): string {
   const fallback = "engage.cloudflareclient.com:2408";
+  const preferredPort =
+    Array.isArray(ports)
+      ? ports.find((p) => Number.isInteger(p) && p >= 1 && p <= 65535) ?? 2408
+      : 2408;
+
   const candidate = (rawV4 || rawHost || fallback).trim();
   if (!candidate) return fallback;
-  const withPort = candidate.includes(":") && !candidate.endsWith("]")
-    ? candidate
-    : candidate.startsWith("[")
-      ? `${candidate}:2408`
-      : `${candidate}:2408`;
+
+  let withPort = candidate;
+  if (candidate.endsWith(":0")) {
+    withPort = `${candidate.slice(0, -2)}:${preferredPort}`;
+  } else if (candidate.startsWith("[") && candidate.endsWith("]")) {
+    withPort = `${candidate}:${preferredPort}`;
+  } else if (!candidate.includes(":")) {
+    withPort = `${candidate}:${preferredPort}`;
+  }
+
   const parsed = parseWireGuardEndpoint(withPort);
   if (isPrivateOrLoopbackPeerHost(parsed.host)) {
     throw new Error(`Refusing private/loopback WARP endpoint returned by API: ${parsed.host}`);
@@ -151,7 +165,7 @@ export async function registerAnonymousWarpProfile(opts?: {
           interface?: { addresses?: { v4?: string; v6?: string } };
           peers?: Array<{
             public_key?: string;
-            endpoint?: { v4?: string; v6?: string; host?: string };
+            endpoint?: { v4?: string; v6?: string; host?: string; ports?: number[] };
           }>;
         };
       };
@@ -162,7 +176,11 @@ export async function registerAnonymousWarpProfile(opts?: {
         throw new Error("WARP response omitted a valid peer public key.");
       }
 
-      const endpointNormalized = normalizeWarpEndpoint(peer?.endpoint?.v4, peer?.endpoint?.host);
+      const endpointNormalized = normalizeWarpEndpoint(
+        peer?.endpoint?.v4,
+        peer?.endpoint?.host,
+        peer?.endpoint?.ports,
+      );
       const rawV4 = (data?.config?.interface?.addresses?.v4 || "172.16.0.2").trim();
       const rawV6 = (data?.config?.interface?.addresses?.v6 || "").trim();
 

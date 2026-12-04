@@ -349,8 +349,8 @@ export function renderWireproxyConfig(
   cfg: ParsedWireGuardConfig,
   opts: {
     socksPort: number;
-    socksUsername: string;
-    socksPassword: string;
+    socksUsername?: string;
+    socksPassword?: string;
   },
 ): string {
   if (!Number.isInteger(opts.socksPort) || opts.socksPort < 1024 || opts.socksPort > 65535) {
@@ -382,10 +382,14 @@ export function renderWireproxyConfig(
     "",
     "[Socks5]",
     `BindAddress = 127.0.0.1:${opts.socksPort}`,
-    `Username = ${sanitizeScalar(opts.socksUsername)}`,
-    `Password = ${sanitizeScalar(opts.socksPassword)}`,
-    "",
   );
+  if (opts.socksUsername && opts.socksPassword) {
+    lines.push(
+      `Username = ${sanitizeScalar(opts.socksUsername)}`,
+      `Password = ${sanitizeScalar(opts.socksPassword)}`,
+    );
+  }
+  lines.push("");
 
   return lines.join("\n");
 }

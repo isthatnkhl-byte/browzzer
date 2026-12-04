@@ -98,6 +98,34 @@ describe("Phase 3 Deep Audit & Benchmarks (Cloudflare WARP & Zero False-Green Le
       registerAnonymousWarpProfile({ fetchFn: reflectFetch as unknown as typeof fetch }),
     ).rejects.toThrow(/omitted a valid peer public key/i);
 
+    // Verify real Cloudflare response shape with `:0` port & `ports: [2408, 500]`
+    const zeroPortFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          id: "warp-zero-port",
+          config: {
+            interface: { addresses: { v4: "172.16.0.2", v6: "2606:4700:110::2" } },
+            peers: [
+              {
+                public_key: serverKeys.publicKey,
+                endpoint: {
+                  v4: "162.159.192.5:0",
+                  v6: "[2606:4700:d0::a29f:c005]:0",
+                  host: "engage.cloudflareclient.com:2408",
+                  ports: [2408, 500, 1701, 4500],
+                },
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const zeroPortRes = await registerAnonymousWarpProfile({
+      fetchFn: zeroPortFetch as unknown as typeof fetch,
+    });
+    expect(parseWireGuardConfig(zeroPortRes.rawWireGuardConfig).endpoint).toBe("162.159.192.5:2408");
+
     // Transient HTTP 503 retries gracefully and succeeds on second attempt
     let attempts = 0;
     const retryFetch = vi.fn(async () => {
@@ -236,6 +264,12 @@ describe("Phase 3 Deep Audit & Benchmarks (Cloudflare WARP & Zero False-Green Le
     });
 
     try {
+      // 0. Pre-tunnel failure (e.g. missing WireGuard profile) must NOT leave Kill Switch orphaned!
+      await expect(vpn.connectWorkspace("ws-main", { mode: "wireguard" })).rejects.toThrow(
+        /No WireGuard profile/i,
+      );
+      expect(vpn.killSwitch.isEngaged(sesWarp as unknown as Session)).toBe(false);
+
       // 1. Concurrent WARP calls coalesce to 1 API request
       const regResults = await Promise.all([
         vpn.registerWarp(),

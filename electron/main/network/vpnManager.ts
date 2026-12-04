@@ -364,12 +364,7 @@ export class VpnManager {
 
     await this.teardownTunnel(workspaceId, false);
 
-    // Arm fail-closed Kill Switch immediately before sidecar download/bootstrap
-    this.killSwitch.setEngaged(targetSession, killSwitchEnabled, () => {
-      this.emitState();
-    });
-    this.opts.applyWebRtcStrictForWorkspace(workspaceId, webrtcStrict);
-
+    // Validate / register profile BEFORE locking Kill Switch so pre-tunnel errors never leave Kill Switch stuck
     let profileId = opts.profileId;
     if (opts.mode === "warp") {
       let existingWarp = this.keyStore.getWarpProfile();
@@ -382,11 +377,16 @@ export class VpnManager {
     if (opts.mode === "wireguard" && !profileId) {
       const firstWg = this.keyStore.listProfiles().find((p) => p.backend === "wireguard");
       if (!firstWg) {
-        this.killSwitch.setEngaged(targetSession, false);
         throw new Error("No WireGuard profile imported yet. Import a .conf file first.");
       }
       profileId = firstWg.id;
     }
+
+    // Arm fail-closed Kill Switch immediately before allocating tunnel / bootstrapping daemon
+    this.killSwitch.setEngaged(targetSession, killSwitchEnabled, () => {
+      this.emitState();
+    });
+    this.opts.applyWebRtcStrictForWorkspace(workspaceId, webrtcStrict);
 
     const socksPort = await allocateLoopbackPort();
     const controlPort = opts.mode === "tor" ? await allocateLoopbackPort() : undefined;
@@ -494,10 +494,10 @@ export class VpnManager {
     this.emitState();
 
     const confPath = path.join(runtime.runtimeDir, "wireproxy.conf");
+    // Chromium's SOCKS5 client only negotiates No-Auth (0x00) cleanly; bind strictly to
+    // ephemeral 127.0.0.1:<port> so external machines cannot reach the socket.
     const rendered = renderWireproxyConfig(parsed, {
       socksPort: runtime.socksPort,
-      socksUsername: runtime.socksUsername,
-      socksPassword: runtime.socksPassword,
     });
     fs.writeFileSync(confPath, rendered, { encoding: "utf8", mode: 0o600 });
 
@@ -802,27 +802,57 @@ export class VpnManager {
       }
 
       if (!probeHandled) {
-        try {
-          const res = await sessionFetch.call(
-            targetSession,
-            "https://1.1.1.1/cdn-cgi/trace",
-            { signal: AbortSignal.timeout(8000) },
-          );
-          if (res.ok) {
-            latencyMs = Math.max(1, Math.round(performance.now() - tProbeStart));
-            const trace = parseCloudflareTrace(await res.text());
-            if (trace.ip && net.isIP(trace.ip) !== 0) {
-              exitIp = trace.ip;
+        for (const traceUrl of ["https://1.1.1.1/cdn-cgi/trace", "https://cloudflare.com/cdn-cgi/trace"]) {
+          try {
+            const res = await sessionFetch.call(
+              targetSession,
+              traceUrl,
+              { signal: AbortSignal.timeout(8000) },
+            );
+            if (res.ok) {
+              latencyMs = Math.max(1, Math.round(performance.now() - tProbeStart));
+              const trace = parseCloudflareTrace(await res.text());
+              if (trace.ip && net.isIP(trace.ip) !== 0) {
+                exitIp = trace.ip;
+              }
+              country = trace.loc;
+              if (trace.warp && trace.warp !== "off") {
+                org = `Cloudflare WARP (${trace.warp})`;
+              } else if (runtime?.backend === "warp" && trace.warp === "off") {
+                warnings.push("Cloudflare trace reports warp=off; traffic is not traversing WARP edge.");
+              }
+              probeHandled = true;
+              break;
             }
-            country = trace.loc;
-            if (trace.warp && trace.warp !== "off") {
-              org = `Cloudflare WARP (${trace.warp})`;
-            } else if (runtime?.backend === "warp" && trace.warp === "off") {
-              warnings.push("Cloudflare trace reports warp=off; traffic is not traversing WARP edge.");
-            }
+          } catch {
+            // Try fallback trace host
           }
-        } catch {
-          warnings.push("Exit IP probe failed (offline or blocked by kill switch).");
+        }
+        if (!probeHandled) {
+          try {
+            const ipRes = await sessionFetch.call(
+              targetSession,
+              "https://api.ipify.org?format=json",
+              { signal: AbortSignal.timeout(6000) },
+            );
+            if (ipRes.ok) {
+              latencyMs = Math.max(1, Math.round(performance.now() - tProbeStart));
+              const ipData = (await ipRes.json()) as { ip?: string };
+              if (typeof ipData.ip === "string" && net.isIP(ipData.ip) !== 0) {
+                exitIp = ipData.ip;
+                probeHandled = true;
+              }
+            }
+          } catch {
+            // Fall through cleanly
+          }
+        }
+        if (!probeHandled) {
+          warnings.push(
+            runtime
+              ? "Exit IP probe failed (offline or blocked by kill switch)."
+              : "Could not reach IP check server (check internet connection).",
+          );
         }
       }
     }
