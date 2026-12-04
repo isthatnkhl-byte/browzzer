@@ -52,19 +52,19 @@ export const BrowzzerEmblem: React.FC<IconProps> = ({ size = 20 }) => (
 export const WorkspaceBadge: React.FC<{ name: string; color: string; size?: number }> = ({
   name,
   color,
-  size = 19,
+  size = 20,
 }) => {
   const lower = name.toLowerCase();
   return (
     <span
       className="ws-badge"
-      style={{
-        width: size,
-        height: size,
-        color,
-        background: `${color}1f`,
-        borderColor: `${color}3d`,
-      }}
+      style={
+        {
+          width: size,
+          height: size,
+          "--ws-color": color,
+        } as React.CSSProperties
+      }
     >
       {lower.includes("research") ? (
         <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">

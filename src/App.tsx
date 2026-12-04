@@ -56,7 +56,6 @@ import {
   IconClock,
   IconClose,
   IconCommand,
-  IconContainer,
   IconDownload,
   IconExpand,
   IconExternal,
@@ -2156,17 +2155,20 @@ export const App: React.FC = () => {
                       onClick={() => void api.invoke("workspaces:select", { workspaceId: ws.id })}
                       title={`${ws.name}${ws.isolatedSession !== false ? " • Isolated session container" : ""}`}
                     >
-                      <WorkspaceBadge name={ws.name} color={ws.accentHex} />
-                      <span style={{ fontSize: 12.5, fontWeight: ws.id === activeWorkspaceId ? 600 : 500, flex: 1, textAlign: "left" }}>
+                      <WorkspaceBadge
+                        name={ws.name}
+                        color={
+                          ws.id === "ws-general" && ws.accentHex === "#7c3aed"
+                            ? (ACCENT_TOKENS[settings.accentPreset]?.hex ?? ws.accentHex)
+                            : ws.accentHex
+                        }
+                        size={20}
+                      />
+                      <span className="ws-item-label" style={{ fontWeight: ws.id === activeWorkspaceId ? 600 : 500 }}>
                         {ws.name}
                       </span>
-                      {ws.isolatedSession !== false && (
-                        <span className="ws-isolated-pill" title="Isolated cookie & login session">
-                          <IconContainer size={11} />
-                        </span>
-                      )}
                       {ws.id === "ws-general" && (
-                        <span className="ws-default-pill" title="Default workspace — cannot be deleted">
+                        <span className="ws-default-pill" title="Default workspace">
                           <IconHome size={11} />
                         </span>
                       )}
