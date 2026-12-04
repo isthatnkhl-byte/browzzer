@@ -1,8 +1,12 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import type https from "node:https";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
+  downloadBinaryWithProgress,
   isNewerSemver,
   normalizeVersionLabel,
   parseSemverTuple,
@@ -66,6 +70,79 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
 
       const reloaded = new AppStore(tmpDir);
       expect(reloaded.getSettings().tabLayout).toBe("top");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects stalled or truncated mid-stream update downloads instead of hanging at 28%", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-upd-stall-"));
+    try {
+      const stalledDest = path.join(tmpDir, "stalled.zip");
+      const fakeStallGet = ((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
+        const req = new EventEmitter() as EventEmitter & { destroy: (e?: Error) => void };
+        req.destroy = (err?: Error) => {
+          if (err) req.emit("error", err);
+        };
+        const res = new PassThrough() as PassThrough & {
+          statusCode: number;
+          headers: Record<string, string>;
+          complete: boolean;
+        };
+        res.statusCode = 200;
+        res.headers = { "content-length": "1000" };
+        res.complete = false;
+        setTimeout(() => {
+          cb(res);
+          res.write(Buffer.alloc(280, 0x50)); // 28% sent then silently stops
+        }, 10);
+        return req;
+      }) as unknown as typeof https.get;
+
+      await expect(
+        downloadBinaryWithProgress(
+          "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.0/Browzzer-win32-x64.zip",
+          stalledDest,
+          "Browzzer/1.3.5",
+          () => {},
+          1,
+          { idleTimeoutMs: 120, httpsGet: fakeStallGet },
+        ),
+      ).rejects.toThrow(/stalled/i);
+      expect(fs.existsSync(stalledDest)).toBe(false);
+
+      // Also verify premature close / incomplete content-length rejects cleanly
+      const truncatedDest = path.join(tmpDir, "truncated.zip");
+      const fakeTruncatedGet = ((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
+        const req = new EventEmitter() as EventEmitter & { destroy: (e?: Error) => void };
+        req.destroy = () => {};
+        const res = new PassThrough() as PassThrough & {
+          statusCode: number;
+          headers: Record<string, string>;
+          complete: boolean;
+        };
+        res.statusCode = 200;
+        res.headers = { "content-length": "1000" };
+        res.complete = false;
+        setTimeout(() => {
+          cb(res);
+          res.write(Buffer.alloc(280, 0x50));
+          res.emit("aborted");
+        }, 10);
+        return req;
+      }) as unknown as typeof https.get;
+
+      await expect(
+        downloadBinaryWithProgress(
+          "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.0/Browzzer-win32-x64.zip",
+          truncatedDest,
+          "Browzzer/1.3.5",
+          () => {},
+          1,
+          { idleTimeoutMs: 500, httpsGet: fakeTruncatedGet },
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.existsSync(truncatedDest)).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

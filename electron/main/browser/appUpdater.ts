@@ -223,16 +223,59 @@ function fetchJsonWithRedirects<T>(
   });
 }
 
-function downloadBinaryWithProgress(
+export function downloadBinaryWithProgress(
   url: string,
   destPath: string,
   userAgent: string,
   onProgress: (downloaded: number, total?: number) => void,
   maxRedirects = 6,
+  opts?: { idleTimeoutMs?: number; httpsGet?: typeof https.get },
 ): Promise<void> {
   assertTrustedUpdaterUrl(url);
+  const idleMs = opts?.idleTimeoutMs ?? 20000;
+  const httpGet = opts?.httpsGet ?? https.get;
+
   return new Promise((resolve, reject) => {
-    const req = https.get(
+    let settled = false;
+    let outStream: fs.WriteStream | null = null;
+    let chunkWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (chunkWatchdog) {
+        clearTimeout(chunkWatchdog);
+        chunkWatchdog = null;
+      }
+    };
+
+    const fail = (err: Error, reqRef?: ReturnType<typeof https.get>) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        reqRef?.destroy();
+      } catch {
+        // Ignore request destroy error
+      }
+      const finishReject = () => {
+        try {
+          if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+        } catch {
+          // Ignore partial unlink failure
+        }
+        reject(err);
+      };
+      if (outStream) {
+        try {
+          outStream.close(finishReject);
+        } catch {
+          finishReject();
+        }
+      } else {
+        finishReject();
+      }
+    };
+
+    const req = httpGet(
       url,
       {
         headers: {
@@ -241,6 +284,17 @@ function downloadBinaryWithProgress(
         },
       },
       (res) => {
+        const armWatchdog = () => {
+          if (chunkWatchdog) clearTimeout(chunkWatchdog);
+          chunkWatchdog = setTimeout(() => {
+            fail(
+              new Error(`Update download stalled (no data received for ${Math.round(idleMs / 1000)}s)`),
+              req,
+            );
+          }, idleMs);
+        };
+        armWatchdog();
+
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (
@@ -248,16 +302,18 @@ function downloadBinaryWithProgress(
           location &&
           maxRedirects > 0
         ) {
+          cleanup();
+          settled = true;
           res.resume();
           const nextUrl = new URL(location, url).toString();
           resolve(
-            downloadBinaryWithProgress(nextUrl, destPath, userAgent, onProgress, maxRedirects - 1),
+            downloadBinaryWithProgress(nextUrl, destPath, userAgent, onProgress, maxRedirects - 1, opts),
           );
           return;
         }
         if (status < 200 || status >= 300) {
           res.resume();
-          reject(new Error(`Download failed with HTTP ${status}`));
+          fail(new Error(`Download failed with HTTP ${status}`), req);
           return;
         }
 
@@ -265,25 +321,48 @@ function downloadBinaryWithProgress(
         const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : undefined;
         let downloaded = 0;
         const out = fs.createWriteStream(destPath);
+        outStream = out;
+
         res.on("data", (chunk: Buffer) => {
+          armWatchdog();
           downloaded += chunk.length;
           onProgress(downloaded, total);
         });
+        res.on("aborted", () => {
+          fail(new Error(`Download stream aborted prematurely at ${downloaded} bytes.`), req);
+        });
+        res.on("error", (err) => {
+          fail(err instanceof Error ? err : new Error(String(err)), req);
+        });
+        res.on("close", () => {
+          if (!res.complete && !settled) {
+            fail(new Error(`Download connection closed prematurely (${downloaded} bytes received).`), req);
+          }
+        });
+
         res.pipe(out);
         out.on("finish", () => {
+          if (settled) return;
+          cleanup();
+          if (total && downloaded < total) {
+            fail(new Error(`Incomplete update download (${downloaded} / ${total} bytes).`), req);
+            return;
+          }
+          settled = true;
           out.close(() => resolve());
         });
         out.on("error", (err) => {
-          out.close();
-          reject(err);
+          fail(err instanceof Error ? err : new Error(String(err)), req);
         });
       },
     );
-    // Idle socket timeout (35s of zero incoming bytes) instead of total request wall-time limit
-    req.setTimeout(35000, () => {
-      req.destroy(new Error("Update download stalled (no data received for 35s)"));
+
+    chunkWatchdog = setTimeout(() => {
+      fail(new Error("Update download timed out connecting to server."), req);
+    }, idleMs);
+    req.on("error", (err) => {
+      fail(err instanceof Error ? err : new Error(String(err)), req);
     });
-    req.on("error", reject);
   });
 }
 
@@ -482,27 +561,58 @@ export class AppUpdater {
         error: undefined,
       });
 
-      await downloadBinaryWithProgress(
-        assetUrl,
-        downloadPath,
-        `Browzzer/${this.state.currentVersion}`,
-        (downloaded, total) => {
-          const expectedTotal = total ?? this.state.assetSize;
-          const now = Date.now();
-          if (now - lastReportAt < 140 && (!expectedTotal || downloaded < expectedTotal)) return;
-          lastReportAt = now;
-          const pct =
-            expectedTotal && expectedTotal > 0
-              ? Math.min(99, Math.round((downloaded / expectedTotal) * 100))
-              : undefined;
-          this.setState({
-            status: "downloading",
-            downloadedBytes: downloaded,
-            assetSize: expectedTotal ?? this.state.assetSize,
-            progressPercent: pct,
-          });
-        },
-      );
+      let currentAssetUrl = assetUrl;
+      let lastDownloadErr: Error | null = null;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          await downloadBinaryWithProgress(
+            currentAssetUrl,
+            downloadPath,
+            `Browzzer/${this.state.currentVersion}`,
+            (downloaded, total) => {
+              const expectedTotal = total ?? this.state.assetSize;
+              const now = Date.now();
+              if (now - lastReportAt < 140 && (!expectedTotal || downloaded < expectedTotal)) return;
+              lastReportAt = now;
+              const pct =
+                expectedTotal && expectedTotal > 0
+                  ? Math.min(99, Math.round((downloaded / expectedTotal) * 100))
+                  : undefined;
+              this.setState({
+                status: "downloading",
+                downloadedBytes: downloaded,
+                assetSize: expectedTotal ?? this.state.assetSize,
+                progressPercent: pct,
+              });
+            },
+          );
+          lastDownloadErr = null;
+          break;
+        } catch (dlErr) {
+          lastDownloadErr = dlErr instanceof Error ? dlErr : new Error(String(dlErr));
+          this.log(`Download attempt ${attempt}/3 failed: ${lastDownloadErr.message}`);
+          try {
+            if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath);
+          } catch {
+            // Ignore cleanup failure
+          }
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 800 * attempt));
+            // Refresh release asset URL in case tag asset was replaced mid-download
+            const refreshed = await fetchJsonWithRedirects<GitHubReleasePayload>(
+              LATEST_RELEASE_API_URL,
+              `Browzzer/${this.state.currentVersion}`,
+            ).catch(() => null);
+            const nextAsset = selectReleaseAsset(refreshed?.assets);
+            if (nextAsset?.url) currentAssetUrl = nextAsset.url;
+            const nextSetup = selectReleaseSetupAsset(refreshed?.assets);
+            if (nextSetup?.url) this.setupAssetUrl = nextSetup.url;
+          }
+        }
+      }
+      if (lastDownloadErr) {
+        throw lastDownloadErr;
+      }
 
       // Basic signature validation (ZIP = "PK", EXE = "MZ")
       const fd = fs.openSync(downloadPath, "r");
