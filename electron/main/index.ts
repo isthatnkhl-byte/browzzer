@@ -81,6 +81,7 @@ import { SmtcService } from "./smtc/smtcService";
 import { AppStore } from "./storage/appStore";
 import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
 import { VaultStore } from "./storage/vaultStore";
+import { VpnManager } from "./network/vpnManager";
 
 export function normalizeUserAgentHeader(raw: string): string {
   return raw
@@ -161,6 +162,7 @@ function readIncognitoBaselineSettings(defaultUserDataDir: string): Partial<impo
         : [],
       hibernationTimeoutMinutes:
         typeof s.hibernationTimeoutMinutes === "number" ? s.hibernationTimeoutMinutes : 20,
+      autoTorInIncognito: typeof s.autoTorInIncognito === "boolean" ? s.autoTorInIncognito : false,
       theme: "dark",
     };
   } catch {
@@ -187,6 +189,16 @@ function cleanupStaleIncognitoTempDirs(): void {
     // Ignore tmpdir scan issues
   }
 }
+
+const PERSISTENT_TUNNELS_DIR = path.join(app.getPath("userData"), "browzzer-data", "tunnels");
+let activeVpnShutdown: (() => Promise<void>) | null = null;
+let activeVpnLoginHandler:
+  | ((
+      event: electron.Event,
+      authInfo: { isProxy?: boolean; host?: string; port?: number },
+      callback: (username?: string, password?: string) => void,
+    ) => boolean)
+  | null = null;
 
 let incognitoTempUserDataDir: string | null = null;
 let incognitoBaselineSettings: Partial<import("../../shared/types").BrowserSettings> | undefined;
@@ -332,6 +344,48 @@ function createAppWindow(): void {
   });
 
   let tabPool!: TabPoolManager;
+  let resolveSession!: (workspaceId: string) => electron.Session;
+
+  const vpnManager = new VpnManager({
+    dataDir,
+    tunnelsDir: PERSISTENT_TUNNELS_DIR,
+    resolveSession: (wsId) => resolveSession(wsId),
+    getActiveWorkspaceId: () => getEffectiveWorkspaceId(),
+    getNetworkConfig: (wsId) => store.getSettings(wsId).networkConfig,
+    updateNetworkConfig: (wsId, patch) => {
+      if (isIncognitoWorkspace(wsId)) return;
+      const cur = store.getSettings(wsId).networkConfig ?? {
+        proxyMode: "direct",
+        dohPreset: "system",
+      };
+      const updated = store.updateSettings({ networkConfig: { ...cur, ...patch } }, wsId);
+      if (wsId === getEffectiveWorkspaceId()) {
+        ipc.publishState("settings.state", updated);
+      }
+    },
+    applySessionNetwork: async (wsId, cfg) => {
+      const sesForWs = resolveSession(wsId);
+      const socksPort = vpnManager.getWorkspaceStatus(wsId).localSocksPort;
+      await applyWorkspaceProxy(sesForWs, cfg, socksPort);
+      applyGlobalDohConfig(cfg);
+    },
+    applyWebRtcStrictForWorkspace: (wsId, strict) => {
+      tabPool?.applyWebRtcPolicyForWorkspace(wsId, strict);
+    },
+    getAutoTorInIncognito: () => Boolean(store.getSettings().autoTorInIncognito),
+    onStateChanged: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        ipc.publishState("vpn.state", snapshot);
+      }
+    },
+  });
+
+  vpnManager.killSwitch.registerShellWebContents(uiView.webContents.id);
+  adblock.setKillSwitchGuard((sesForReq, details) =>
+    vpnManager.killSwitch.shouldBlockRequest(sesForReq, details),
+  );
+  activeVpnShutdown = () => vpnManager.shutdownAll();
+  activeVpnLoginHandler = (ev, authInfo, cb) => vpnManager.proxyAuth.handleAppLogin(ev, authInfo, cb);
   let tabsRestored = false;
   let incognitoActive = IS_INCOGNITO_PROCESS;
   let incognitoSelected = IS_INCOGNITO_PROCESS;
@@ -502,9 +556,11 @@ function createAppWindow(): void {
       wsSettings.adblockAllowedHosts ?? [],
     );
     const activeSes = resolveSession(activeWsId);
-    void applyWorkspaceProxy(activeSes, wsSettings.networkConfig);
+    const activeVpnPort = vpnManager.getWorkspaceStatus(activeWsId).localSocksPort;
+    void applyWorkspaceProxy(activeSes, wsSettings.networkConfig, activeVpnPort);
     applyGlobalDohConfig(wsSettings.networkConfig);
     ipc.publishState("settings.state", wsSettings);
+    ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
     ipc.publishState("bookmarks.state", { bookmarks: store.getBookmarks(activeWsId) });
     ipc.publishState("history.state", { history: store.getHistory(activeWsId) });
     publishBrowseTime();
@@ -779,6 +835,7 @@ function createAppWindow(): void {
     adblock,
     uiShellWcId: uiView?.webContents && !uiView.webContents.isDestroyed() ? uiView.webContents.id : 0,
     normalizeUserAgent: normalizeUserAgentHeader,
+    getVpnMode: (targetSes: electron.Session) => vpnManager.getVpnModeForSession(targetSes),
     onDownload: handleWillDownload,
     checkPermission: checkSitePermission,
     onPermissionRequest: requestSitePermission,
@@ -913,7 +970,7 @@ function createAppWindow(): void {
     publishActiveWorkspaceData();
   };
 
-  const resolveSession = (workspaceId: string): electron.Session => {
+  resolveSession = (workspaceId: string): electron.Session => {
     if (isIncognitoWorkspace(workspaceId)) {
       const incSes = getIncognitoSession();
       ensureSessionHooks(incSes, buildSessionHooks());
@@ -2986,13 +3043,70 @@ function createAppWindow(): void {
     return res;
   });
   ipc.handle("network:apply-workspace", async (p) => {
-    const activeWsId = store.getWorkspaces().activeWorkspaceId;
-    const updated = store.updateSettings({ networkConfig: p.config }, activeWsId);
+    const activeWsId = getEffectiveWorkspaceId();
+    const cur = store.getSettings(activeWsId).networkConfig;
+    const merged = { ...cur, ...p.config };
+    const updated = store.updateSettings({ networkConfig: merged }, activeWsId);
     const activeSes = resolveSession(activeWsId);
-    await applyWorkspaceProxy(activeSes, p.config);
-    applyGlobalDohConfig(p.config);
+    const activePort = vpnManager.getWorkspaceStatus(activeWsId).localSocksPort;
+    await applyWorkspaceProxy(activeSes, merged, activePort);
+    applyGlobalDohConfig(merged);
+    const strictWebRtc =
+      isIncognitoWorkspace(activeWsId) ||
+      (Boolean(merged.vpnMode && merged.vpnMode !== "off") && merged.vpnWebRtcStrict !== false);
+    tabPool.applyWebRtcPolicyForWorkspace(activeWsId, strictWebRtc);
     ipc.publishState("settings.state", updated);
+    ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
     return { ok: true, settings: updated };
+  });
+  ipc.handle("vpn:connect", async (p) => {
+    const wsId = getEffectiveWorkspaceId();
+    return await vpnManager.connectWorkspace(wsId, p);
+  });
+  ipc.handle("vpn:disconnect", async () => {
+    const wsId = getEffectiveWorkspaceId();
+    return await vpnManager.disconnectWorkspace(wsId);
+  });
+  ipc.handle("vpn:new-identity", async () => {
+    const wsId = getEffectiveWorkspaceId();
+    return await vpnManager.rotateIdentity(wsId);
+  });
+  ipc.handle("vpn:import-wireguard", async (p) => {
+    let raw = p.rawConfig?.trim() || "";
+    let name = p.name?.trim() || "";
+    if (!raw && mainWindow && !mainWindow.isDestroyed()) {
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: "Import WireGuard Configuration (.conf)",
+        filters: [{ name: "WireGuard Config", extensions: ["conf", "txt"] }],
+        properties: ["openFile"],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { imported: false };
+      }
+      raw = fs.readFileSync(picked.filePaths[0], "utf8");
+      if (!name) {
+        name = path.basename(picked.filePaths[0], path.extname(picked.filePaths[0]));
+      }
+    }
+    const saved = vpnManager.importWireGuardProfile(raw, name);
+    return { imported: true, ...saved };
+  });
+  ipc.handle("vpn:delete-profile", (p) => {
+    return { deleted: vpnManager.deleteProfile(p.profileId) };
+  });
+  ipc.handle("vpn:register-warp", async () => {
+    const profile = await vpnManager.registerWarp();
+    return { ok: true, profile };
+  });
+  ipc.handle("vpn:check-leaks", async () => {
+    const wsId = getEffectiveWorkspaceId();
+    return await vpnManager.checkWorkspaceLeaks(wsId);
+  });
+  ipc.handle("vpn:set-incognito-tor", (p) => {
+    const updated = store.updateSettings({ autoTorInIncognito: Boolean(p.enabled) });
+    ipc.publishState("settings.state", updated);
+    ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
+    return { ok: true, autoTorInIncognito: Boolean(updated.autoTorInIncognito) };
   });
   ipc.handle("extensions:load-unpacked", async () => {
     if (!mainWindow) return { loaded: false };
@@ -3367,6 +3481,15 @@ function createAppWindow(): void {
   tabPool.switchWorkspace(activeWsAtBoot);
   tabPool.startHibernationSweep(() => store.getSettings().hibernationTimeoutMinutes * 60_000);
   publishActiveWorkspaceData();
+  if (IS_INCOGNITO_PROCESS && store.getSettings().autoTorInIncognito) {
+    void vpnManager
+      .connectWorkspace(INCOGNITO_WORKSPACE_ID, {
+        mode: "tor",
+        killSwitch: true,
+        webrtcStrict: true,
+      })
+      .catch(() => {});
+  }
   ipc.publishState("downloads.state", { downloads: store.getDownloads() });
   ipc.publishState("chat.state", aiLoop.getState());
   ipc.publishState("chat.userRequests", { requests: userRequests.listViews() });
@@ -3612,6 +3735,9 @@ if (!singleLock) {
       // Continue even if optional CDM initialization fails offline
     }
     createAppWindow();
+    app.on("login", (event, _webContents, _details, authInfo, callback) => {
+      activeVpnLoginHandler?.(event, authInfo, callback);
+    });
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createAppWindow();
     });
@@ -3623,8 +3749,12 @@ if (!singleLock) {
     event.preventDefault();
     quitFlushDone = true;
     void Promise.race([
-      Promise.allSettled([flushTouchedWorkspaceSessions(), clearAndRotateIncognitoSession()]),
-      new Promise<void>((resolve) => setTimeout(resolve, 450)),
+      Promise.allSettled([
+        activeVpnShutdown ? activeVpnShutdown() : Promise.resolve(),
+        flushTouchedWorkspaceSessions(),
+        clearAndRotateIncognitoSession(),
+      ]),
+      new Promise<void>((resolve) => setTimeout(resolve, 650)),
     ]).finally(() => {
       if (incognitoTempUserDataDir) {
         try {

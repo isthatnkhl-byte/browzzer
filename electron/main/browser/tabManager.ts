@@ -61,6 +61,7 @@ import {
   buildPopupBrowserWindowOptions,
   classifyWindowOpenRequest,
 } from "./popupHelper";
+import { enforceWebRtcPrivacyPolicy } from "../network/leakGuard";
 
 function popupTabContextMenu(opts: {
   wc: WebContents;
@@ -368,6 +369,13 @@ export class TabRuntime {
       .trim();
     this.chromeUserAgent = chromeUA;
     view.webContents.setUserAgent(chromeUA);
+
+    const initialNet = this.getSettings().networkConfig;
+    const strictWebRtc =
+      isIncognitoWorkspace(this.workspaceId) ||
+      (Boolean(initialNet?.vpnMode && initialNet.vpnMode !== "off") &&
+        initialNet?.vpnWebRtcStrict !== false);
+    enforceWebRtcPrivacyPolicy(view.webContents, strictWebRtc);
 
     this.view = view;
     if (typeof view.setBackgroundColor === "function") {
@@ -2860,6 +2868,15 @@ export class TabPoolManager {
       }
     }
     return undefined;
+  }
+
+  applyWebRtcPolicyForWorkspace(workspaceId: string, strict: boolean): void {
+    const effectiveStrict = isIncognitoWorkspace(workspaceId) ? true : strict;
+    for (const tab of this.tabs.values()) {
+      if (tab.workspaceId === workspaceId && tab.view) {
+        enforceWebRtcPrivacyPolicy(tab.view.webContents, effectiveStrict);
+      }
+    }
   }
 
   getStatePayload() {

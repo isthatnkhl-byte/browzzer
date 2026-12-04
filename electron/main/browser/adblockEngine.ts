@@ -424,6 +424,17 @@ export class AdblockEngine {
   private readonly onChanged: (stats: AdblockStats) => void;
   private detectedExtensions: Array<{ id: string; name: string }> = [];
   private heavyHydrationPromise: Promise<void> | null = null;
+  private killSwitchGuard:
+    | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
+    | null = null;
+
+  setKillSwitchGuard(
+    guard:
+      | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
+      | null,
+  ): void {
+    this.killSwitchGuard = guard;
+  }
 
   private scheduleStatsNotification(wcId: number | null, pageUrl: string): void {
     this.pendingStatsWcId = wcId;
@@ -615,6 +626,13 @@ export class AdblockEngine {
     if (this.attachedSessions.has(session)) return;
     this.attachedSessions.add(session);
     session.webRequest.onBeforeRequest((details, callback) => {
+      // Fail-closed VPN Kill Switch executes first across ALL resource types
+      // including mainFrame navigations even when adblock is disabled.
+      if (this.killSwitchGuard?.(session, details)) {
+        callback({ cancel: true });
+        return;
+      }
+
       if (!this.enabled || details.resourceType === "mainFrame") {
         callback({ cancel: false });
         return;

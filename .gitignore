@@ -26,12 +26,14 @@ IndexedDB/
 Cache/
 Code Cache/
 GPUCache/
-Network/
+/Network/
+browzzer-data/**/Network/
 Service Worker/
 Preferences
 Cookies*
 browzzer-store.json*
 browzzer-vault.json*
+browzzer-vpn-profiles.json*
 *.browzzer-vault
 *.sqlite
 *.sqlite-*

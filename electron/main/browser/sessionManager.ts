@@ -10,8 +10,9 @@ import {
   type Streams,
   type WebContents,
 } from "electron";
-import type { DohPreset, PermissionDecision, SitePermissionKind, WorkspaceNetworkConfig } from "../../../shared/types";
+import type { DohPreset, PermissionDecision, SitePermissionKind, VpnBackendKind, WorkspaceNetworkConfig } from "../../../shared/types";
 import type { AdblockEngine } from "./adblockEngine";
+import { applyOnionHeaderHygiene, buildTunnelProxyConfig } from "../network/leakGuard";
 
 export const DOH_PRESET_TEMPLATES: Record<Exclude<DohPreset, "system" | "custom">, string[]> = {
   cloudflare: ["https://cloudflare-dns.com/dns-query"],
@@ -25,6 +26,15 @@ export function resolveDohHostResolverConfig(config?: WorkspaceNetworkConfig): {
   secureDnsMode: "off" | "automatic" | "secure";
   secureDnsServers: string[];
 } {
+  // When a local SOCKS5 VPN/Onion tunnel is active, force Chromium to delegate
+  // hostname resolution over SOCKS5 rather than probing external DoH endpoints directly.
+  if (config?.vpnMode && config.vpnMode !== "off") {
+    return {
+      enableBuiltInResolver: false,
+      secureDnsMode: "off",
+      secureDnsServers: [],
+    };
+  }
   const preset = config?.dohPreset ?? "system";
   if (preset === "system") {
     return {
@@ -61,9 +71,19 @@ export function resolveDohHostResolverConfig(config?: WorkspaceNetworkConfig): {
 export async function applyWorkspaceProxy(
   targetSession: Session,
   config?: WorkspaceNetworkConfig,
+  activeVpnSocksPort?: number,
 ): Promise<void> {
   if (!targetSession || typeof targetSession.setProxy !== "function") return;
   try {
+    if (typeof activeVpnSocksPort === "number" && activeVpnSocksPort > 0) {
+      await targetSession.setProxy(buildTunnelProxyConfig(activeVpnSocksPort));
+      return;
+    }
+    // Fail closed: if workspace expects a VPN tunnel and no port is active yet,
+    // never silently fall back to "direct".
+    if (config?.vpnMode && config.vpnMode !== "off") {
+      return;
+    }
     if (config?.proxyMode === "manual" && config.proxyRules?.trim()) {
       await targetSession.setProxy({
         mode: "fixed_servers",
@@ -405,6 +425,7 @@ export interface SessionHookOptions {
   adblock: AdblockEngine;
   uiShellWcId: number;
   normalizeUserAgent: (raw: string) => string;
+  getVpnMode?: (targetSession: Session) => VpnBackendKind;
   onDownload: (event: any, item: DownloadItem, webContents: WebContents) => void;
   checkPermission?: (params: {
     webContents: WebContents | null;
@@ -536,6 +557,11 @@ export function ensureSessionHooks(
         mutated ??= { ...reqHeaders };
         mutated[headerKey] = val.replace(/"Electron";v="[^"]*"/gi, `"Google Chrome";v="${chromeMajor}"`);
       }
+    }
+    const vpnMode = opts.getVpnMode ? opts.getVpnMode(targetSession) : "off";
+    const onionHeaders = applyOnionHeaderHygiene(mutated ?? reqHeaders, vpnMode);
+    if (onionHeaders) {
+      mutated = onionHeaders;
     }
     callback(mutated ? { requestHeaders: mutated } : { cancel: false });
   });

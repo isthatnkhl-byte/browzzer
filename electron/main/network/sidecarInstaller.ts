@@ -1,0 +1,235 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { extractZipBuffer } from "../browser/extensionManager";
+
+export type SidecarKind = "wireproxy" | "tor";
+
+export interface SidecarSpec {
+  kind: SidecarKind;
+  version: string;
+  url: string;
+  sha256: string;
+  archiveType: "tar.gz" | "zip";
+  executableRelativePaths: string[];
+}
+
+export const SIDECAR_MANIFEST: Partial<Record<`${NodeJS.Platform}-${string}:${SidecarKind}`, SidecarSpec>> = {
+  "win32-x64:wireproxy": {
+    kind: "wireproxy",
+    version: "1.1.3",
+    url: "https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_windows_amd64.tar.gz",
+    sha256: "bce041ea9fe0f8a3351301dcbe29cdf6a523bb25cf9c62f17ebb5699a8051d0f",
+    archiveType: "tar.gz",
+    executableRelativePaths: ["wireproxy.exe"],
+  },
+  "linux-x64:wireproxy": {
+    kind: "wireproxy",
+    version: "1.1.3",
+    url: "https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_linux_amd64.tar.gz",
+    sha256: "e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c",
+    archiveType: "tar.gz",
+    executableRelativePaths: ["wireproxy"],
+  },
+  "darwin-arm64:wireproxy": {
+    kind: "wireproxy",
+    version: "1.1.3",
+    url: "https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_darwin_arm64.tar.gz",
+    sha256: "28d34342c48c309b628d9c06ab4efc05b82fba49821f360605c02139c02547a5",
+    archiveType: "tar.gz",
+    executableRelativePaths: ["wireproxy"],
+  },
+  "win32-x64:tor": {
+    kind: "tor",
+    version: "16.0.3",
+    url: "https://dist.torproject.org/torbrowser/16.0.3/tor-expert-bundle-windows-x86_64-16.0.3.tar.gz",
+    sha256: "b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1",
+    archiveType: "tar.gz",
+    executableRelativePaths: ["tor/tor.exe", "tor.exe"],
+  },
+};
+
+export function verifySha256(buf: Buffer, expectedHex: string): boolean {
+  const actual = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+  const normalizedExpected = expectedHex.trim().toLowerCase();
+  if (actual.length !== normalizedExpected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(actual, "utf8"), Buffer.from(normalizedExpected, "utf8"));
+}
+
+/**
+ * Pure-Node USTAR `.tar.gz` extractor enforcing strict path-traversal and size checks.
+ * Avoids invoking any external archive binary cleanly across platforms.
+ */
+export function extractTarGzBuffer(tarGzBuf: Buffer, destDir: string): void {
+  const tarBuf = zlib.gunzipSync(tarGzBuf, { maxOutputLength: 250 * 1024 * 1024 });
+  const resolvedDest = path.resolve(destDir);
+  fs.mkdirSync(resolvedDest, { recursive: true });
+
+  let offset = 0;
+  let totalExtracted = 0;
+  const MAX_EXTRACTED = 250 * 1024 * 1024;
+  let nextLongName: string | null = null;
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    offset += 512;
+
+    // Two consecutive zero blocks mark end-of-archive
+    if (header.every((b) => b === 0)) break;
+
+    const rawName = readTarString(header.subarray(0, 100));
+    const rawPrefix = readTarString(header.subarray(345, 500));
+    const sizeOctal = readTarString(header.subarray(124, 136)).trim();
+    const size = sizeOctal ? Number.parseInt(sizeOctal, 8) : 0;
+    const typeFlag = String.fromCharCode(header[156] || 0);
+
+    if (!Number.isFinite(size) || size < 0 || offset + size > tarBuf.length) {
+      throw new Error("Corrupt TAR archive entry.");
+    }
+
+    const paddedBlocks = Math.ceil(size / 512) * 512;
+    const payload = tarBuf.subarray(offset, offset + size);
+    offset += paddedBlocks;
+
+    // GNU LongLink ('L') name extension
+    if (typeFlag === "L") {
+      nextLongName = payload.toString("utf8").replace(/\0+$/, "");
+      continue;
+    }
+
+    const entryPathRaw = nextLongName ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
+    nextLongName = null;
+
+    if (!entryPathRaw || typeFlag === "g" || typeFlag === "x") continue;
+
+    // Strip leading ./ and normalize separators; reject traversal or absolute paths
+    const cleanRel = entryPathRaw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+    if (!cleanRel || cleanRel.startsWith("/") || /^[A-Za-z]:/.test(cleanRel) || cleanRel.includes("..")) {
+      throw new Error(`Unsafe TAR entry path blocked: ${entryPathRaw}`);
+    }
+
+    const outPath = path.resolve(resolvedDest, cleanRel);
+    const destPrefix = resolvedDest.endsWith(path.sep) ? resolvedDest : `${resolvedDest}${path.sep}`;
+    if (!outPath.startsWith(destPrefix)) {
+      throw new Error(`Path traversal attempt blocked in TAR entry: ${entryPathRaw}`);
+    }
+
+    if (typeFlag === "5" || cleanRel.endsWith("/")) {
+      fs.mkdirSync(outPath, { recursive: true });
+      continue;
+    }
+
+    if (typeFlag === "0" || typeFlag === "\0") {
+      totalExtracted += size;
+      if (totalExtracted > MAX_EXTRACTED) {
+        throw new Error("TAR archive exceeds maximum uncompressed size limit.");
+      }
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, payload, { mode: 0o755 });
+    }
+  }
+}
+
+function readTarString(buf: Buffer): string {
+  const zeroIdx = buf.indexOf(0);
+  const slice = zeroIdx >= 0 ? buf.subarray(0, zeroIdx) : buf;
+  return slice.toString("utf8");
+}
+
+export class SidecarInstaller {
+  private readonly tunnelsDir: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly platformArchKey: `${NodeJS.Platform}-${string}`;
+
+  constructor(opts: {
+    tunnelsDir: string;
+    fetchFn?: typeof fetch;
+    platformArchKey?: `${NodeJS.Platform}-${string}`;
+  }) {
+    this.tunnelsDir = opts.tunnelsDir;
+    this.fetchFn = opts.fetchFn ?? fetch;
+    this.platformArchKey = opts.platformArchKey ?? `${process.platform}-${process.arch}`;
+  }
+
+  getSpec(kind: SidecarKind): SidecarSpec | null {
+    return SIDECAR_MANIFEST[`${this.platformArchKey}:${kind}`] ?? null;
+  }
+
+  findInstalledBinary(kind: SidecarKind): string | null {
+    const spec = this.getSpec(kind);
+    const engineRoot = spec
+      ? path.join(this.tunnelsDir, `${kind}-${spec.version}`)
+      : path.join(this.tunnelsDir, kind);
+
+    if (spec) {
+      for (const rel of spec.executableRelativePaths) {
+        const candidate = path.join(engineRoot, rel);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+
+    // Fallback: check generic dir or PATH for preinstalled binaries
+    const exeName = process.platform === "win32" ? `${kind}.exe` : kind;
+    const directCandidate = path.join(this.tunnelsDir, kind, exeName);
+    if (fs.existsSync(directCandidate)) return directCandidate;
+
+    const pathEnv = process.env.PATH || "";
+    for (const dir of pathEnv.split(path.delimiter)) {
+      if (!dir) continue;
+      const p = path.join(dir, exeName);
+      try {
+        if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+      } catch {
+        // Ignore inaccessible PATH entry
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Locates an installed sidecar binary or downloads + SHA-256 verifies + extracts it on demand.
+   */
+  async ensureBinary(kind: SidecarKind): Promise<string> {
+    const existing = this.findInstalledBinary(kind);
+    if (existing) return existing;
+
+    const spec = this.getSpec(kind);
+    if (!spec) {
+      throw new Error(
+        `Automatic ${kind} download is not configured for ${this.platformArchKey}. Place ${kind} in ${this.tunnelsDir} or install it on PATH.`,
+      );
+    }
+
+    const res = await this.fetchFn(spec.url);
+    if (!res.ok) {
+      throw new Error(`Failed to download ${kind} (${res.status} ${res.statusText}).`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!verifySha256(buf, spec.sha256)) {
+      throw new Error(`SHA-256 checksum mismatch for ${kind} v${spec.version}; aborting installation.`);
+    }
+
+    const installDir = path.join(this.tunnelsDir, `${kind}-${spec.version}`);
+    const stagingDir = `${installDir}.staging-${Date.now()}`;
+    try {
+      if (spec.archiveType === "zip") {
+        extractZipBuffer(buf, stagingDir);
+      } else {
+        extractTarGzBuffer(buf, stagingDir);
+      }
+      fs.rmSync(installDir, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(installDir), { recursive: true });
+      fs.renameSync(stagingDir, installDir);
+    } catch (err) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      throw err;
+    }
+
+    const resolved = this.findInstalledBinary(kind);
+    if (!resolved) {
+      throw new Error(`${kind} binary not found after extracting verified archive.`);
+    }
+    return resolved;
+  }
+}

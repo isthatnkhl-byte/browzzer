@@ -345,12 +345,86 @@ export interface BrowseTimeRecord {
 
 export type DohPreset = "system" | "cloudflare" | "quad9" | "google" | "nextdns" | "custom";
 
+export type VpnBackendKind = "off" | "warp" | "wireguard" | "tor";
+
+export type VpnConnectionPhase =
+  | "disconnected"
+  | "downloading-engine"
+  | "bootstrapping"
+  | "connected"
+  | "reconnecting"
+  | "kill-switch-blocked"
+  | "error";
+
+export type TorBridgeMode = "none" | "snowflake" | "obfs4";
+
+export interface VpnProfile {
+  id: string;
+  name: string;
+  backend: "warp" | "wireguard";
+  endpointHost: string;
+  exitLabel: string;
+  hasPresharedKey?: boolean;
+  createdAt: number;
+}
+
+export interface VpnLeakCheckResult {
+  exitIp?: string;
+  country?: string;
+  org?: string;
+  proxyActive: boolean;
+  proxyRule?: string;
+  dnsIsolated: boolean;
+  webrtcStrict: boolean;
+  killSwitchArmed: boolean;
+  loopbackAuthActive: boolean;
+  passed: boolean;
+  checkedAt: number;
+  warnings: string[];
+}
+
+export interface VpnWorkspaceStatus {
+  workspaceId: string;
+  backend: VpnBackendKind;
+  phase: VpnConnectionPhase;
+  profileId?: string;
+  exitLabel?: string;
+  exitCountry?: string;
+  bootstrapProgress?: number;
+  localSocksPort?: number;
+  latencyMs?: number;
+  killSwitchActive: boolean;
+  killSwitchBlockedCount: number;
+  webrtcStrict: boolean;
+  circuitEpoch: number;
+  error?: string;
+  lastLeakCheck?: VpnLeakCheckResult;
+}
+
+export interface VpnStateSnapshot {
+  activeWorkspaceId: string;
+  workspaces: Record<string, VpnWorkspaceStatus>;
+  profiles: VpnProfile[];
+  autoTorInIncognito: boolean;
+  engines: {
+    wireproxyInstalled: boolean;
+    torInstalled: boolean;
+    encryptionAvailable: boolean;
+  };
+}
+
 export interface WorkspaceNetworkConfig {
   proxyMode: "direct" | "manual";
   proxyRules?: string;
   proxyBypassRules?: string;
   dohPreset: DohPreset;
   dohCustomUrl?: string;
+  vpnMode?: VpnBackendKind;
+  vpnProfileId?: string;
+  vpnKillSwitch?: boolean;
+  vpnWebRtcStrict?: boolean;
+  vpnExitCountry?: string;
+  torBridgeMode?: TorBridgeMode;
 }
 
 export interface BlockedRequestLogEntry {
@@ -481,6 +555,8 @@ export interface BrowserSettings {
   adblockAllowedHosts?: string[];
   /** Hostnames exempt from Smart Tab Hibernation ("Never Sleep") */
   neverSleepHosts?: string[];
+  /** Automatically route Incognito windows through the Onion (Tor) engine */
+  autoTorInIncognito?: boolean;
   /** Play subtle mechanical keyboard click-clack audio when typing in inputs */
   mechanicalKeySounds?: boolean;
   /** Position of workspaces and tabs navigation bar */
@@ -621,6 +697,7 @@ export interface IPCStateSnapshotMap {
   "chat.state": ChatLoopState;
   "chat.userRequests": { requests: UserRequestView[] };
   "adblock.state": AdblockStats;
+  "vpn.state": VpnStateSnapshot;
   "find.state": FindInPageState;
   "extensions.state": { extensions: ExtensionInfo[] };
   "downloads.state": { downloads: DownloadRecord[] };
@@ -780,6 +857,21 @@ export interface DendriteInvokeMap {
   "adblock:clear-logs": Record<string, never>;
   "adblock:update-lists": Record<string, never>;
   "network:apply-workspace": { config: WorkspaceNetworkConfig };
+  "vpn:connect": {
+    mode: VpnBackendKind;
+    profileId?: string;
+    exitCountry?: string;
+    killSwitch?: boolean;
+    webrtcStrict?: boolean;
+    torBridgeMode?: TorBridgeMode;
+  };
+  "vpn:disconnect": Record<string, never>;
+  "vpn:new-identity": Record<string, never>;
+  "vpn:import-wireguard": { rawConfig?: string; name?: string };
+  "vpn:delete-profile": { profileId: string };
+  "vpn:register-warp": Record<string, never>;
+  "vpn:check-leaks": Record<string, never>;
+  "vpn:set-incognito-tor": { enabled: boolean };
   "extensions:load-unpacked": Record<string, never>;
   "extensions:remove": { extensionId: string };
   "extensions:toggle-pin": { extensionId: string };
