@@ -114,6 +114,12 @@ export const IconNewTabMark: React.FC<IconProps> = ({ size = 42 }) => (
   </svg>
 );
 
+export const IconChevronLeft: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="15 6 9 12 15 18" />
+  </svg>
+);
+
 export const IconChevronRight: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
     <polyline points="9 6 15 12 9 18" />

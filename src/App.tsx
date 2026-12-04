@@ -46,6 +46,8 @@ import {
   IconBack,
   IconBot,
   IconChevronDown,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
   IconClose,
   IconCommand,
@@ -250,6 +252,7 @@ export const App: React.FC = () => {
   const [sidebarCompact, setSidebarCompact] = useState(true);
   const [showAiSidebar, setShowAiSidebar] = useState(true);
   const [showSmtc, setShowSmtc] = useState(false);
+  const [topMenuExpanded, setTopMenuExpanded] = useState(false);
   const [smtcState, setSmtcState] = useState<SmtcState>({
     status: "NoSession",
     title: "",
@@ -1414,62 +1417,81 @@ export const App: React.FC = () => {
                   </button>
                 )}
                 <button
-                  className={`top-util-chip ${activeDrawer === "sessions" ? "active" : ""}`}
-                  title="Saved Sessions & Collections"
-                  aria-label="Saved Sessions and Collections"
-                  onClick={() =>
-                    setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
-                  }
+                  className={`top-menu-toggle-btn ${topMenuExpanded ? "expanded" : ""}`}
+                  title={topMenuExpanded ? "Collapse top menu" : "Expand top tools menu"}
+                  aria-label={topMenuExpanded ? "Collapse top menu" : "Expand top menu"}
+                  aria-expanded={topMenuExpanded}
+                  onClick={() => setTopMenuExpanded((v) => !v)}
                 >
-                  <IconLayers size={13} />
-                  {savedSessions.length > 0 && <span className="top-util-dot" />}
+                  {topMenuExpanded ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
+                  {!topMenuExpanded &&
+                    (smtcState.status === "Playing" ||
+                      ytMusicOpen ||
+                      activeDrawer === "sessions" ||
+                      activeDrawer === "audio-mixer" ||
+                      activeDrawer === "vault") && <span className="top-util-dot" />}
                 </button>
-                <button
-                  className={`top-util-chip ${activeDrawer === "audio-mixer" ? "active" : ""}`}
-                  title="Tab Media & Audio Hub"
-                  aria-label="Tab Media and Audio Hub"
-                  onClick={() =>
-                    setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
-                  }
-                >
-                  <IconVolume size={13} />
-                  {audibleTabs.length > 0 && <span className="top-util-dot" />}
-                </button>
-                <button
-                  className={`top-util-chip ${activeDrawer === "vault" ? "active" : ""}`}
-                  title="Workspace Password Vault"
-                  aria-label="Workspace Password Vault"
-                  onClick={() =>
-                    setActiveDrawer((d) => (d === "vault" ? null : "vault"))
-                  }
-                >
-                  <IconKey size={13} />
-                  {activeOriginVaultEntries.length > 0 && <span className="top-util-dot" />}
-                </button>
-                <button
-                  className={`top-util-chip ${ytMusicOpen ? "active" : ""}`}
-                  title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
-                  aria-label="YouTube Music Panel"
-                  onClick={() => void api.invoke("ytmusic:toggle", {})}
-                >
-                  <IconMusic size={13} />
-                </button>
-                <button
-                  className={`top-util-chip ${showAiSidebar ? "active" : ""}`}
-                  title="Toggle AI Companion (Ctrl+I)"
-                  aria-label="Toggle AI Companion"
-                  onClick={() => setShowAiSidebar((v) => !v)}
-                >
-                  <IconBot size={14} />
-                </button>
-                <button
-                  className="top-util-chip"
-                  title="Switch back to Left Vertical Sidebar"
-                  aria-label="Switch to Left Sidebar"
-                  onClick={() => void api.invoke("settings:update", { tabLayout: "left" })}
-                >
-                  <IconSidebar size={14} />
-                </button>
+                {topMenuExpanded && (
+                  <div className="top-menu-tray">
+                    <button
+                      className={`top-util-chip ${activeDrawer === "sessions" ? "active" : ""}`}
+                      title="Saved Sessions & Collections"
+                      aria-label="Saved Sessions and Collections"
+                      onClick={() =>
+                        setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
+                      }
+                    >
+                      <IconLayers size={13} />
+                      {savedSessions.length > 0 && <span className="top-util-dot" />}
+                    </button>
+                    <button
+                      className={`top-util-chip ${activeDrawer === "audio-mixer" ? "active" : ""}`}
+                      title="Tab Media & Audio Hub"
+                      aria-label="Tab Media and Audio Hub"
+                      onClick={() =>
+                        setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
+                      }
+                    >
+                      <IconVolume size={13} />
+                      {audibleTabs.length > 0 && <span className="top-util-dot" />}
+                    </button>
+                    <button
+                      className={`top-util-chip ${activeDrawer === "vault" ? "active" : ""}`}
+                      title="Workspace Password Vault"
+                      aria-label="Workspace Password Vault"
+                      onClick={() =>
+                        setActiveDrawer((d) => (d === "vault" ? null : "vault"))
+                      }
+                    >
+                      <IconKey size={13} />
+                      {activeOriginVaultEntries.length > 0 && <span className="top-util-dot" />}
+                    </button>
+                    <button
+                      className={`top-util-chip ${ytMusicOpen ? "active" : ""}`}
+                      title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
+                      aria-label="YouTube Music Panel"
+                      onClick={() => void api.invoke("ytmusic:toggle", {})}
+                    >
+                      <IconMusic size={13} />
+                    </button>
+                    <button
+                      className={`top-util-chip ${showAiSidebar ? "active" : ""}`}
+                      title="Toggle AI Companion (Ctrl+I)"
+                      aria-label="Toggle AI Companion"
+                      onClick={() => setShowAiSidebar((v) => !v)}
+                    >
+                      <IconBot size={14} />
+                    </button>
+                    <button
+                      className="top-util-chip"
+                      title="Switch back to Left Vertical Sidebar"
+                      aria-label="Switch to Left Sidebar"
+                      onClick={() => void api.invoke("settings:update", { tabLayout: "left" })}
+                    >
+                      <IconSidebar size={14} />
+                    </button>
+                  </div>
+                )}
               </>
             )}
             <button
@@ -1541,71 +1563,90 @@ export const App: React.FC = () => {
             </button>
           )}
           <button
-            className="pill-btn"
-            title="Command Palette (Ctrl+K)"
-            onClick={() => void api.invoke("command-palette:open", {})}
+            className={`top-menu-toggle-btn ${topMenuExpanded ? "expanded" : ""}`}
+            title={topMenuExpanded ? "Collapse top menu" : "Show Ctrl+K, Sessions, Audio, Vault, Media, YT Music & AI Companion"}
+            aria-label={topMenuExpanded ? "Collapse top menu" : "Expand top menu"}
+            aria-expanded={topMenuExpanded}
+            onClick={() => setTopMenuExpanded((v) => !v)}
           >
-            <IconCommand size={13} />
-            <span>Ctrl+K</span>
+            {topMenuExpanded ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
+            {!topMenuExpanded &&
+              (smtcState.status === "Playing" ||
+                ytMusicOpen ||
+                activeDrawer === "sessions" ||
+                activeDrawer === "audio-mixer" ||
+                activeDrawer === "vault") && <span className="top-util-dot" />}
           </button>
-          <button
-            className={`pill-btn ${activeDrawer === "sessions" ? "primary" : ""}`}
-            title="Saved Sessions & Collections"
-            onClick={() =>
-              setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
-            }
-          >
-            <IconLayers size={13} />
-            {savedSessions.length > 0 && <span>{savedSessions.length}</span>}
-          </button>
-          <button
-            className={`pill-btn ${activeDrawer === "audio-mixer" ? "primary" : ""}`}
-            title="Tab Media & Audio Hub"
-            onClick={() =>
-              setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
-            }
-          >
-            <IconVolume size={13} />
-            {audibleTabs.length > 0 && <span>{audibleTabs.length}</span>}
-          </button>
-          <button
-            className={`pill-btn ${activeDrawer === "vault" ? "primary" : ""}`}
-            title="Workspace Password Vault"
-            onClick={() => setActiveDrawer((d) => (d === "vault" ? null : "vault"))}
-          >
-            <IconKey size={13} />
-            {activeOriginVaultEntries.length > 0 && <span>{activeOriginVaultEntries.length}</span>}
-          </button>
-          <button
-            className={`media-pill ${showSmtc ? "active" : ""} ${smtcState.status === "Playing" ? "playing" : ""}`}
-            title={
-              smtcState.title
-                ? `Windows Media: ${smtcState.title} — ${smtcState.artist}`
-                : "Windows Media Controller"
-            }
-            onClick={() => setShowSmtc((v) => !v)}
-          >
-            <IconMediaGrid size={12} />
-            {smtcState.status === "Playing" && <span className="media-pulse-dot" />}
-            <span className="media-pill-text">
-              {smtcState.title ? smtcState.title : "Media"}
-            </span>
-          </button>
-          <button
-            className={`ytmusic-pill ${ytMusicOpen ? "active" : ""}`}
-            title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
-            onClick={() => void api.invoke("ytmusic:toggle", {})}
-          >
-            <IconPlay size={10} />
-            <span>YT Music</span>
-          </button>
-          <button
-            className={`pill-btn ${showAiSidebar ? "primary" : ""}`}
-            onClick={() => setShowAiSidebar((v) => !v)}
-          >
-            <IconBot size={13} />
-            AI Companion
-          </button>
+          {topMenuExpanded && (
+            <div className="top-menu-tray">
+              <button
+                className="pill-btn"
+                title="Command Palette (Ctrl+K)"
+                onClick={() => void api.invoke("command-palette:open", {})}
+              >
+                <IconCommand size={13} />
+                <span>Ctrl+K</span>
+              </button>
+              <button
+                className={`pill-btn ${activeDrawer === "sessions" ? "primary" : ""}`}
+                title="Saved Sessions & Collections"
+                onClick={() =>
+                  setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
+                }
+              >
+                <IconLayers size={13} />
+                {savedSessions.length > 0 && <span>{savedSessions.length}</span>}
+              </button>
+              <button
+                className={`pill-btn ${activeDrawer === "audio-mixer" ? "primary" : ""}`}
+                title="Tab Media & Audio Hub"
+                onClick={() =>
+                  setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
+                }
+              >
+                <IconVolume size={13} />
+                {audibleTabs.length > 0 && <span>{audibleTabs.length}</span>}
+              </button>
+              <button
+                className={`pill-btn ${activeDrawer === "vault" ? "primary" : ""}`}
+                title="Workspace Password Vault"
+                onClick={() => setActiveDrawer((d) => (d === "vault" ? null : "vault"))}
+              >
+                <IconKey size={13} />
+                {activeOriginVaultEntries.length > 0 && <span>{activeOriginVaultEntries.length}</span>}
+              </button>
+              <button
+                className={`media-pill ${showSmtc ? "active" : ""} ${smtcState.status === "Playing" ? "playing" : ""}`}
+                title={
+                  smtcState.title
+                    ? `Windows Media: ${smtcState.title} — ${smtcState.artist}`
+                    : "Windows Media Controller"
+                }
+                onClick={() => setShowSmtc((v) => !v)}
+              >
+                <IconMediaGrid size={12} />
+                {smtcState.status === "Playing" && <span className="media-pulse-dot" />}
+                <span className="media-pill-text">
+                  {smtcState.title ? smtcState.title : "Media"}
+                </span>
+              </button>
+              <button
+                className={`ytmusic-pill ${ytMusicOpen ? "active" : ""}`}
+                title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
+                onClick={() => void api.invoke("ytmusic:toggle", {})}
+              >
+                <IconPlay size={10} />
+                <span>YT Music</span>
+              </button>
+              <button
+                className={`pill-btn ${showAiSidebar ? "primary" : ""}`}
+                onClick={() => setShowAiSidebar((v) => !v)}
+              >
+                <IconBot size={13} />
+                AI Companion
+              </button>
+            </div>
+          )}
           <div className="window-controls">
             <button
               className="win-btn"
