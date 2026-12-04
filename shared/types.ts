@@ -476,7 +476,35 @@ export interface BrowserSettings {
   neverSleepHosts?: string[];
   /** Play subtle mechanical keyboard click-clack audio when typing in inputs */
   mechanicalKeySounds?: boolean;
+  /** Position of workspaces and tabs navigation bar */
+  tabLayout?: "left" | "top";
   ai: AiProviderConfig;
+}
+
+export interface UpdateState {
+  currentVersion: string;
+  status:
+    | "idle"
+    | "checking"
+    | "available"
+    | "up-to-date"
+    | "downloading"
+    | "ready"
+    | "installing"
+    | "error";
+  latestVersion?: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  assetUrl?: string;
+  assetName?: string;
+  assetSize?: number;
+  downloadedBytes?: number;
+  progressPercent?: number;
+  error?: string;
+  lastCheckedAt?: number;
+  dismissedVersion?: string;
 }
 
 export interface SmtcState {
@@ -592,8 +620,12 @@ export interface IPCStateSnapshotMap {
   "history.state": { history: HistoryRecord[] };
   "settings.state": BrowserSettings;
   "window.state": { isFullscreen: boolean; isHtmlFullscreen: boolean; isMaximized: boolean };
-  "ui.command": { seq: number; kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" };
+  "ui.command": {
+    seq: number;
+    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout";
+  };
   "ui.keysound": { seq: number; phase: "down" | "up"; key: string };
+  "update.state": UpdateState;
   "browsetime.state": { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
   "spotify.state": SpotifyState;
   "smtc.state": SmtcState;
@@ -648,6 +680,7 @@ export interface DendriteInvokeMap {
     tabId?: string;
     groupId?: string;
     anchorRect: LayoutViewportRect;
+    placement?: "right" | "bottom";
   };
   "tabs:hover-preview-hide": Record<string, never>;
   "tabs:reorder": { tabId: string; targetTabId: string; position: "before" | "after" };
@@ -749,6 +782,10 @@ export interface DendriteInvokeMap {
   "apps:launch": { appId: string };
   "apps:remove": { appId: string };
   "settings:update": Partial<BrowserSettings>;
+  "update:check": Record<string, never>;
+  "update:download-and-install": Record<string, never>;
+  "update:dismiss": { version: string };
+  "update:open-release": Record<string, never>;
   "chat:send": { prompt: string; tabId?: string | null };
   "chat:steer": { instruction: string };
   "chat:stop": Record<string, never>;

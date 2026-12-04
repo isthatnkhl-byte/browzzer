@@ -30,6 +30,7 @@ import { AgentRateLimiter } from "./agent/rateLimiter";
 import { ToolExecutor } from "./agent/toolExecutor";
 import { UserRequestsManager } from "./agent/userRequests";
 import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine";
+import { AppUpdater } from "./browser/appUpdater";
 import { AutofillPopoverController, generateStrongPassword } from "./browser/autofillPopover";
 import { CommandPaletteController, type PaletteItem } from "./browser/commandPalette";
 import { DisplayMediaPickerController } from "./browser/displayMediaPicker";
@@ -218,7 +219,7 @@ function createAppWindow(): void {
   };
 
   const publishUiCommand = (
-    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus",
+    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout",
   ) => {
     if (uiView && !uiView.webContents.isDestroyed()) {
       uiView.webContents.focus();
@@ -226,6 +227,21 @@ function createAppWindow(): void {
     uiCommandSeq += 1;
     ipc.publishState("ui.command", { seq: uiCommandSeq, kind });
   };
+
+  const appUpdater = new AppUpdater({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    onChange: (nextUpdateState) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        ipc.publishState("update.state", nextUpdateState);
+      }
+    },
+    onQuitForInstall: () => {
+      app.quit();
+    },
+  });
+  ipc.publishState("update.state", appUpdater.getState());
 
   mainWindow.on("enter-full-screen", publishWindowState);
   mainWindow.on("leave-full-screen", publishWindowState);
@@ -846,6 +862,7 @@ function createAppWindow(): void {
           ]
         : []),
       { id: "act:sidebar", title: "Toggle Sidebar Width", subtitle: "Compact / Expanded rail", keywords: "sidebar rail", action: { kind: "ui-command", uiKind: "toggle-sidebar" } },
+      { id: "act:tab-layout", title: "Switch Tab Layout (Left Sidebar / Top Bar)", subtitle: "Change navigation position", keywords: "top left tabs bar sidebar layout position", action: { kind: "toggle-tab-layout" } },
       { id: "act:focus", title: "Toggle Focus Mode", subtitle: "Ctrl+Shift+F (Tabs & Groups Only)", keywords: "focus zen minimal fullscreen leaf", action: { kind: "ui-command", uiKind: "toggle-focus" } },
       { id: "act:theme", title: `Switch to ${theme === "dark" ? "Light" : "Dark"} Theme`, subtitle: "Appearance", keywords: "theme dark light", action: { kind: "toggle-theme" } },
       { id: "act:sleep", title: "Sleep All Inactive Tabs", subtitle: "Free background memory", keywords: "hibernate sleep ram", action: { kind: "sleep-inactive" } },
@@ -1302,17 +1319,22 @@ function createAppWindow(): void {
         imageDataUrl = await lead.capturePreview({ maxAgeMs: 1200 });
       }
       if (!tabHoverPreview.isRequestCurrent(seq)) return { ok: false };
-      await tabHoverPreview.show(seq, p.anchorRect, {
-        title: members.map((m) => m.currentTitle || m.currentUrl).join(" + "),
-        url: `${members.length} grouped tabs`,
-        faviconUrl: lead.currentFaviconUrl,
-        imageDataUrl,
-        statusBadge: `${members.length} Panes`,
-        isGroup: true,
-        groupSummary: members.slice(0, 4).map((m) => m.currentTitle || m.currentUrl),
-        theme,
-        accentHex,
-      });
+      await tabHoverPreview.show(
+        seq,
+        p.anchorRect,
+        {
+          title: members.map((m) => m.currentTitle || m.currentUrl).join(" + "),
+          url: `${members.length} grouped tabs`,
+          faviconUrl: lead.currentFaviconUrl,
+          imageDataUrl,
+          statusBadge: `${members.length} Panes`,
+          isGroup: true,
+          groupSummary: members.slice(0, 4).map((m) => m.currentTitle || m.currentUrl),
+          theme,
+          accentHex,
+        },
+        p.placement,
+      );
       return { ok: true };
     }
 
@@ -1361,18 +1383,23 @@ function createAppWindow(): void {
           : "";
     const memoryLabel = [memMb ? `${memMb} MB` : "", protectTag].filter(Boolean).join(" • ") || undefined;
 
-    await tabHoverPreview.show(seq, p.anchorRect, {
-      title: snap.title || snap.url,
-      url: displayUrl,
-      faviconUrl: snap.faviconUrl,
-      imageDataUrl,
-      statusBadge,
-      memoryLabel,
-      isInternal: tab.isInternalPage(),
-      isHibernated: snap.isHibernated,
-      theme,
-      accentHex,
-    });
+    await tabHoverPreview.show(
+      seq,
+      p.anchorRect,
+      {
+        title: snap.title || snap.url,
+        url: displayUrl,
+        faviconUrl: snap.faviconUrl,
+        imageDataUrl,
+        statusBadge,
+        memoryLabel,
+        isInternal: tab.isInternalPage(),
+        isHibernated: snap.isHibernated,
+        theme,
+        accentHex,
+      },
+      p.placement,
+    );
     return { ok: true };
   });
   ipc.handle("tabs:hover-preview-hide", () => {
@@ -2061,6 +2088,14 @@ function createAppWindow(): void {
         ) {
           publishUiCommand(act.uiKind);
         }
+      } else if (kind === "toggle-tab-layout") {
+        const activeWsId = store.getWorkspaces().activeWorkspaceId;
+        const cur = store.getSettings(activeWsId).tabLayout ?? "left";
+        const updated = store.updateSettings(
+          { tabLayout: cur === "top" ? "left" : "top" },
+          activeWsId,
+        );
+        ipc.publishState("settings.state", updated);
       } else if (kind === "toggle-theme") {
         const cur = store.getSettings().theme;
         const updated = store.updateSettings({ theme: cur === "light" ? "dark" : "light" });
@@ -2708,6 +2743,17 @@ function createAppWindow(): void {
     return updated;
   });
 
+  ipc.handle("update:check", () => appUpdater.checkForUpdates(true));
+  ipc.handle("update:download-and-install", () => appUpdater.downloadAndInstall());
+  ipc.handle("update:dismiss", (p) => appUpdater.dismissVersion(p.version));
+  ipc.handle("update:open-release", async () => {
+    const st = appUpdater.getState();
+    if (st.releaseUrl) {
+      await shell.openExternal(st.releaseUrl);
+    }
+    return { ok: true };
+  });
+
   ipc.handle("browsetime:reset", () => {
     store.resetBrowseTime();
     publishBrowseTime();
@@ -2924,6 +2970,7 @@ function createAppWindow(): void {
       tabHoverPreview.warmUp();
       void adblock.hydrateAsync().then(() => publishTabsAndAdblock());
       publishExtensions();
+      appUpdater.startAutoChecks();
     }, 120);
   };
   uiView.webContents.once("did-finish-load", revealWindowOnce);
@@ -2968,6 +3015,7 @@ function createAppWindow(): void {
     siteInfoPopover.destroy();
     autofillPopover.destroy();
     tabPool.stopHibernationSweep();
+    appUpdater.stopAutoChecks();
     smtc.dispose();
     if (ytMusicView && !ytMusicView.webContents.isDestroyed()) {
       ytMusicView.webContents.close();

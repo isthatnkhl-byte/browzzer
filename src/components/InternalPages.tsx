@@ -18,6 +18,7 @@ import type {
   ImportResult,
   InstalledWebApp,
   TabSnapshot,
+  UpdateState,
   VaultEntryView,
   Workspace,
 } from "../../shared/types";
@@ -47,6 +48,7 @@ interface InternalPagesProps {
   extensions: ExtensionInfo[];
   installedApps?: InstalledWebApp[];
   workspaces?: Workspace[];
+  updateState?: UpdateState;
   browseTime?: { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
   onNavigate: (input: string) => void;
   onFocusTab?: (tabId: string) => void;
@@ -166,6 +168,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   extensions,
   installedApps = [],
   workspaces = [],
+  updateState,
   browseTime,
   onNavigate,
   onFocusTab,
@@ -433,6 +436,30 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               </div>
             </div>
             <div className="row-between">
+              <div>
+                <span>Tabs &amp; Workspace Navigation Position</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Switch between classic vertical left rail or horizontal top tabs bar (or via Ctrl+K).
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className={`pill-btn ${(settings.tabLayout ?? "left") === "left" ? "primary" : ""}`}
+                  onClick={() => onUpdateSettings({ tabLayout: "left" })}
+                >
+                  Left Sidebar
+                </button>
+                <button
+                  type="button"
+                  className={`pill-btn ${settings.tabLayout === "top" ? "primary" : ""}`}
+                  onClick={() => onUpdateSettings({ tabLayout: "top" })}
+                >
+                  Top Tabs Bar
+                </button>
+              </div>
+            </div>
+            <div className="row-between">
               <span>Default Search Engine</span>
               <select
                 className="field-select"
@@ -598,6 +625,60 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
         {settingsTab === "system" && (
           <>
+            <div className="card">
+              <strong>Browzzer Updates (GitHub Releases)</strong>
+              <div className="row-between">
+                <div>
+                  <span>Installed Version: <strong>v{updateState?.currentVersion ?? "1.2.2"}</strong></span>
+                  <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    {updateState?.status === "available" && updateState.latestVersion
+                      ? `New update available: Browzzer v${updateState.latestVersion}`
+                      : updateState?.status === "downloading"
+                        ? `Downloading update (${updateState.progressPercent ?? 0}%)...`
+                        : updateState?.status === "installing"
+                          ? "Applying update and restarting Browzzer..."
+                          : updateState?.status === "checking"
+                            ? "Checking GitHub Releases..."
+                            : updateState?.status === "error"
+                              ? `Update check issue: ${updateState.error || "Unknown error"}`
+                              : updateState?.status === "up-to-date"
+                                ? "Browzzer is up to date."
+                                : "Checks automatically on launch when new releases are published."}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {(updateState?.status === "available" || updateState?.status === "ready") && (
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={() => api && void api.invoke("update:download-and-install", {})}
+                    >
+                      Update &amp; Restart (v{updateState.latestVersion})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    disabled={
+                      updateState?.status === "checking" ||
+                      updateState?.status === "downloading" ||
+                      updateState?.status === "installing"
+                    }
+                    onClick={() => api && void api.invoke("update:check", {})}
+                  >
+                    {updateState?.status === "checking" ? "Checking..." : "Check for Updates"}
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => api && void api.invoke("update:open-release", {})}
+                  >
+                    Release Notes
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div className="card">
               <strong>Default Browser &amp; Local File Handling</strong>
               <div className="row-between">

@@ -21,6 +21,7 @@ import type {
   SitePermissionKind,
   TabGroupRecord,
   TabSnapshot,
+  UpdateState,
   UserRequestAnswer,
   UserRequestView,
   VaultEntryView,
@@ -171,6 +172,7 @@ export const App: React.FC = () => {
     hibernationTimeoutMinutes: 20,
     askDownloadLocation: false,
     mechanicalKeySounds: true,
+    tabLayout: "left",
     ai: {
       provider: "anthropic",
       model: "claude-sonnet-4-5",
@@ -286,9 +288,13 @@ export const App: React.FC = () => {
   const [remoteSuggestions, setRemoteSuggestions] = useState<string[]>([]);
   const [selectedSuggestIdx, setSelectedSuggestIdx] = useState(-1);
   const [activeDrawer, setActiveDrawer] = useState<
-    null | "shield" | "downloads" | "new-workspace" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
+    null | "shield" | "downloads" | "new-workspace" | "workspaces" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
   >(null);
   const [newWsName, setNewWsName] = useState("");
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    currentVersion: "1.2.2",
+    status: "idle",
+  });
 
   const primaryViewportRef = useRef<HTMLDivElement | null>(null);
   const secondaryViewportRef = useRef<HTMLDivElement | null>(null);
@@ -370,10 +376,11 @@ export const App: React.FC = () => {
 
     void api.getStateSnapshot("window.state").then((d) => d && applyWindowState(d));
     void api.getStateSnapshot("browsetime.state").then((d) => d && setBrowseTime(d));
+    void api.getStateSnapshot("update.state").then((d) => d && setUpdateState(d));
 
     const applyUiCommand = (cmd: {
       seq: number;
-      kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus";
+      kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout";
     }) => {
       if (!cmd) return;
       if (cmd.kind === "focus-omnibox") {
@@ -393,6 +400,12 @@ export const App: React.FC = () => {
         setSidebarCompact((v) => !v);
       } else if (cmd.kind === "toggle-focus") {
         toggleFocusRef.current();
+      } else if (cmd.kind === "toggle-tab-layout") {
+        setSettings((prev) => {
+          const nextLayout = prev.tabLayout === "top" ? "left" : "top";
+          void api.invoke("settings:update", { tabLayout: nextLayout });
+          return { ...prev, tabLayout: nextLayout };
+        });
       }
     };
 
@@ -430,6 +443,7 @@ export const App: React.FC = () => {
         }
       }),
       api.subscribeState("browsetime.state", setBrowseTime),
+      api.subscribeState("update.state", setUpdateState),
       api.subscribeState("smtc.state", setSmtcState),
       api.subscribeState("ytmusic.state", (d) => setYtMusicOpen(d.isOpen)),
       api.subscribeState("peek.state", setPeekState),
@@ -572,6 +586,16 @@ export const App: React.FC = () => {
   const lastSentViewportKeyRef = useRef<string>("");
   const isInternalRoute = Boolean(activeTab?.url.startsWith("browzzer://"));
   const hasSuggestions = combinedSuggestions.length > 0;
+  const isTopTabs = settings.tabLayout === "top";
+  const updateBannerVisible = Boolean(
+    (updateState.status === "available" &&
+      updateState.latestVersion &&
+      updateState.dismissedVersion !== updateState.latestVersion) ||
+      updateState.status === "downloading" ||
+      updateState.status === "installing" ||
+      (updateState.status === "error" && Boolean(updateState.error)),
+  );
+
   const hasActiveError = Boolean(activeTab?.errorInfo);
 
   // Sync exact WebContentsView bounds with layout without overlapping Chrome chrome
@@ -649,6 +673,8 @@ export const App: React.FC = () => {
     isInternalRoute,
     hasActiveError,
     settings.showBookmarksBar,
+    settings.tabLayout,
+    updateBannerVisible,
     windowState.isHtmlFullscreen,
     focusMode,
     // Re-push bounds when setup modal closes — ResizeObserver won't fire
@@ -753,6 +779,7 @@ export const App: React.FC = () => {
   const scheduleTabHoverPreview = (
     target: { tabId?: string; groupId?: string },
     anchorEl: HTMLElement | null,
+    placement: "right" | "bottom" = "right",
   ) => {
     if (!anchorEl || dragStateRef.current || peekState.isOpen) return;
     if (hoverHideTimerRef.current) {
@@ -776,6 +803,7 @@ export const App: React.FC = () => {
       void api.invoke("tabs:hover-preview-show", {
         ...target,
         anchorRect,
+        placement,
       });
     };
 
@@ -843,14 +871,28 @@ export const App: React.FC = () => {
       const stage = viewportStageRef.current;
       if (stage) {
         const sRect = stage.getBoundingClientRect();
-        if (clientX >= sRect.left - 4) return null;
+        if (isTopTabs) {
+          if (clientY >= sRect.top - 4) return null;
+        } else if (clientX >= sRect.left - 4) {
+          return null;
+        }
       }
       const els = Array.from(document.querySelectorAll<HTMLElement>("[data-reorder-tab-id]"));
       for (const el of els) {
         const tid = el.dataset.reorderTabId;
         if (!tid || tid === draggedTabId) continue;
         const r = el.getBoundingClientRect();
-        if (clientY >= r.top - 4 && clientY <= r.bottom + 4) {
+        if (isTopTabs) {
+          if (
+            clientX >= r.left - 4 &&
+            clientX <= r.right + 4 &&
+            clientY >= r.top - 8 &&
+            clientY <= r.bottom + 8
+          ) {
+            const position = clientX < r.left + r.width / 2 ? "before" : "after";
+            return { targetTabId: tid, position };
+          }
+        } else if (clientY >= r.top - 4 && clientY <= r.bottom + 4) {
           const position = clientY < r.top + r.height / 2 ? "before" : "after";
           return { targetTabId: tid, position };
         }
@@ -981,7 +1023,7 @@ export const App: React.FC = () => {
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey);
     };
-  }, [Boolean(dragState), groupedTabIds, groupedTabs.length]);
+  }, [Boolean(dragState), groupedTabIds, groupedTabs.length, isTopTabs]);
 
   const [resizeState, setResizeState] = useState<{
     axis: "col" | "row";
@@ -1123,9 +1165,24 @@ export const App: React.FC = () => {
             <BrowzzerEmblem size={18} />
             <span>Browzzer</span>
           </div>
-          <span className="version-pill">v1.1</span>
+          <span className="version-pill">v{updateState.currentVersion}</span>
         </div>
         <div className="titlebar-right">
+          {(updateState.status === "available" ||
+            updateState.status === "downloading" ||
+            updateState.status === "installing") && (
+            <button
+              className="pill-btn update-banner-pill"
+              title={`Update to Browzzer v${updateState.latestVersion ?? ""}`}
+              onClick={() => void api.invoke("update:download-and-install", {})}
+            >
+              {updateState.status === "downloading"
+                ? `Updating ${updateState.progressPercent ?? 0}%`
+                : updateState.status === "installing"
+                  ? "Restarting..."
+                  : `Update v${updateState.latestVersion}`}
+            </button>
+          )}
           <button
             className="pill-btn"
             title="Command Palette (Ctrl+K)"
@@ -1220,8 +1277,8 @@ export const App: React.FC = () => {
       )}
 
       <div className="workspace-body">
-        {/* Left Vertical Workspaces & Tabs Rail (compact icon rail matches minimal bar; toggle expands full workspaces/tabs) */}
-        {!windowState.isHtmlFullscreen && (
+        {/* Left Vertical Workspaces & Tabs Rail (shown when tabLayout === "left") */}
+        {!windowState.isHtmlFullscreen && !isTopTabs && (
         <nav className={`left-rail ${sidebarCompact ? "compact" : ""}`}>
           {sidebarCompact ? (
             <>
@@ -1752,12 +1809,235 @@ export const App: React.FC = () => {
 
         {/* Center Browser Column */}
         <main className="center-column">
+          {!windowState.isHtmlFullscreen && isTopTabs && (
+            <div className="top-tabs-bar">
+              {(() => {
+                const curWs =
+                  workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
+                return (
+                  <button
+                    className={`top-ws-chip ${activeDrawer === "workspaces" ? "active" : ""}`}
+                    title="Switch or Manage Workspaces"
+                    onClick={() =>
+                      setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
+                    }
+                  >
+                    {curWs && (
+                      <WorkspaceBadge name={curWs.name} color={curWs.accentHex} />
+                    )}
+                    <span>{curWs?.name ?? "Workspace"}</span>
+                  </button>
+                );
+              })()}
+
+              {favorites.length > 0 && (
+                <>
+                  <div className="top-fav-strip" title="Workspace Favorites">
+                    {favorites.slice(0, 5).map((fav) => {
+                      const isFavActive =
+                        Boolean(fav.pinnedTabId && fav.pinnedTabId === activeTabId) ||
+                        activeTab?.url === fav.url;
+                      return (
+                        <button
+                          key={fav.id}
+                          className={`top-fav-btn ${isFavActive ? "active" : ""}`}
+                          title={`${fav.title} (Favorite)`}
+                          onClick={() =>
+                            void api.invoke("favorites:open", { favoriteId: fav.id })
+                          }
+                        >
+                          <SiteLogo faviconUrl={fav.faviconUrl} pageUrl={fav.url} size={14} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="top-tabs-divider" />
+                </>
+              )}
+
+              <div className="top-tabs-scroll">
+                {sidebarItems.map((item) => {
+                  if (item.kind === "group") {
+                    const { group, members } = item;
+                    const isActiveGroup = group.id === activeGroupId;
+                    const titleSummary = members.map((m) => m.title || m.url).join(" + ");
+                    return (
+                      <div
+                        key={group.id}
+                        className={`top-tab-item group-bundle ${isActiveGroup ? "active" : ""}`}
+                        onMouseEnter={(e) =>
+                          scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget, "bottom")
+                        }
+                        onMouseLeave={cancelTabHoverPreview}
+                        onClick={() => {
+                          hideTabHoverPreviewNow();
+                          void api.invoke("tabs:group-focus", { groupId: group.id });
+                        }}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            hideTabHoverPreviewNow();
+                            void api.invoke("tabs:group-close", { groupId: group.id });
+                          }
+                        }}
+                      >
+                        <div className="tab-group-cluster">
+                          {members.slice(0, 4).map((m) => (
+                            <SiteLogo key={m.id} faviconUrl={m.faviconUrl} pageUrl={m.url} size={8} />
+                          ))}
+                        </div>
+                        <span className="top-tab-title">{titleSummary}</span>
+                        <span className="tab-badge">{members.length}P</span>
+                        <button
+                          className="top-tab-close"
+                          title={`Close all ${members.length} grouped tabs`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void api.invoke("tabs:group-close", { groupId: group.id });
+                          }}
+                        >
+                          <IconClose size={10} />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  const t = item.tab;
+                  const isAgent = t.effectiveMode === "agent";
+                  const isTakeover = t.effectiveMode === "takeover";
+                  const isDraggingThis = Boolean(dragState?.active && dragState.tabId === t.id);
+                  const dropClass =
+                    dragState?.active && dragState.reorderTarget?.targetTabId === t.id
+                      ? `drop-${dragState.reorderTarget.position}`
+                      : "";
+                  return (
+                    <div
+                      key={t.id}
+                      data-reorder-tab-id={t.id}
+                      className={`top-tab-item ${t.id === activeTabId && !activeGroupId ? "active" : ""} ${
+                        isAgent ? "agent-owned" : ""
+                      } ${t.isHibernated ? "hibernated" : ""} ${isDraggingThis ? "dragging-source" : ""} ${dropClass}`}
+                      onMouseEnter={(e) =>
+                        scheduleTabHoverPreview({ tabId: t.id }, e.currentTarget, "bottom")
+                      }
+                      onMouseLeave={cancelTabHoverPreview}
+                      onPointerDown={(e) => beginTabDrag(t.id, e)}
+                      onClick={() => {
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:focus", { tabId: t.id });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:show-context-menu", { tabId: t.id });
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          hideTabHoverPreviewNow();
+                          void api.invoke("tabs:close", { tabId: t.id });
+                        }
+                      }}
+                    >
+                      {t.isLoading ? (
+                        <span className="tab-spinner" aria-label="Loading" />
+                      ) : (
+                        <SiteLogo faviconUrl={t.faviconUrl} pageUrl={t.url} size={14} />
+                      )}
+                      <span className="top-tab-title">{t.title || t.url}</span>
+                      {t.isHibernated && (
+                        <span className="tab-badge hibernate" title="Sleeping (RAM saved)">
+                          <IconMoon size={9} />
+                        </span>
+                      )}
+                      {t.isInPip && (
+                        <span className="tab-badge pip" title="Picture-in-Picture">
+                          <IconPip size={9} />
+                        </span>
+                      )}
+                      {(t.isAudible || t.isAudioMuted) && (
+                        <button
+                          className={`tab-audio-btn ${t.isAudioMuted ? "muted" : ""}`}
+                          title={t.isAudioMuted ? "Unmute Tab (Ctrl+M)" : "Mute Tab (Ctrl+M)"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void api.invoke("tabs:toggle-mute", { tabId: t.id });
+                          }}
+                        >
+                          <IconVolume size={12} muted={t.isAudioMuted} />
+                        </button>
+                      )}
+                      {(isAgent || isTakeover) && (
+                        <span className="tab-badge">{isAgent ? "AI" : "YOU"}</span>
+                      )}
+                      <button
+                        className="top-tab-close"
+                        title="Close Tab"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void api.invoke("tabs:close", { tabId: t.id });
+                        }}
+                      >
+                        <IconClose size={10} />
+                      </button>
+                    </div>
+                  );
+                })}
+                <button
+                  className="top-newtab-btn"
+                  title="New Tab (Ctrl+T)"
+                  onClick={() =>
+                    void api.invoke("tabs:create", {
+                      url: "browzzer://newtab",
+                      workspaceId: activeWorkspaceId,
+                      focus: true,
+                    })
+                  }
+                >
+                  <IconPlus size={13} />
+                </button>
+              </div>
+
+              <div className="top-tabs-actions">
+                <button
+                  className="icon-btn"
+                  title="Switch back to Left Sidebar"
+                  onClick={() => void api.invoke("settings:update", { tabLayout: "left" })}
+                >
+                  <IconSidebar size={14} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Settings"
+                  onClick={() => navigateActive("browzzer://settings")}
+                >
+                  <IconSettings size={14} />
+                </button>
+                <button
+                  className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
+                  title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
+                  onClick={toggleFocusMode}
+                >
+                  <IconLeaf size={15} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {!hideChromeForFocus && (
           <div className="nav-toolbar">
             <button
               className="icon-btn"
-              title="Toggle Workspaces & Expanded Sidebar"
-              onClick={() => setSidebarCompact((v) => !v)}
+              title={
+                isTopTabs
+                  ? "Workspaces & Navigation Options"
+                  : "Toggle Workspaces & Expanded Sidebar"
+              }
+              onClick={() =>
+                isTopTabs
+                  ? setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
+                  : setSidebarCompact((v) => !v)
+              }
             >
               <IconSidebar />
             </button>
@@ -2075,6 +2355,153 @@ export const App: React.FC = () => {
               smtcState={smtcState}
               onClose={() => setShowSmtc(false)}
             />
+          )}
+
+          {!hideChromeForFocus && updateBannerVisible && (
+            <div className="update-banner">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <span className="pill-btn update-banner-pill" style={{ cursor: "default", height: 24, padding: "0 9px", fontSize: 11 }}>
+                  {updateState.status === "downloading"
+                    ? "Downloading Update"
+                    : updateState.status === "installing"
+                      ? "Installing Update"
+                      : updateState.status === "error"
+                        ? "Update Notice"
+                        : "Update Available"}
+                </span>
+                <span>
+                  {updateState.status === "downloading"
+                    ? `Downloading Browzzer v${updateState.latestVersion ?? ""} (${updateState.progressPercent ?? 0}%)...`
+                    : updateState.status === "installing"
+                      ? `Applying update v${updateState.latestVersion ?? ""} and restarting...`
+                      : updateState.status === "error"
+                        ? updateState.error
+                        : `New update available: Browzzer v${updateState.latestVersion} (you are on v${updateState.currentVersion})`}
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {updateState.status === "downloading" && (
+                  <div className="update-progress-track">
+                    <div
+                      className="update-progress-fill"
+                      style={{ width: `${Math.max(4, updateState.progressPercent ?? 0)}%` }}
+                    />
+                  </div>
+                )}
+                {(updateState.status === "available" || updateState.status === "error") && (
+                  <>
+                    <button
+                      className="pill-btn primary"
+                      onClick={() => void api.invoke("update:download-and-install", {})}
+                    >
+                      Update &amp; Restart
+                    </button>
+                    <button
+                      className="pill-btn"
+                      onClick={() => void api.invoke("update:open-release", {})}
+                    >
+                      View Notes
+                    </button>
+                    {updateState.latestVersion && (
+                      <button
+                        className="pill-btn"
+                        onClick={() =>
+                          void api.invoke("update:dismiss", {
+                            version: updateState.latestVersion!,
+                          })
+                        }
+                      >
+                        Later
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeDrawer === "workspaces" && (
+            <div className="drawer-band">
+              <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
+                <strong>Workspaces &amp; Quick Pages</strong>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      navigateActive("browzzer://history");
+                    }}
+                  >
+                    History &amp; Data
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      navigateActive("browzzer://bookmarks");
+                    }}
+                  >
+                    Bookmarks
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      navigateActive("browzzer://downloads");
+                    }}
+                  >
+                    Downloads
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      navigateActive("browzzer://browsetime");
+                    }}
+                  >
+                    Browse Time
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setActiveDrawer(null);
+                      void api.invoke("settings:update", {
+                        tabLayout: isTopTabs ? "left" : "top",
+                      });
+                    }}
+                  >
+                    Switch to {isTopTabs ? "Left Sidebar" : "Top Tabs"}
+                  </button>
+                  <button
+                    className="pill-btn primary"
+                    onClick={() => setActiveDrawer("new-workspace")}
+                  >
+                    + New Workspace
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => setActiveDrawer(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {workspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    className={`pill-btn ${ws.id === activeWorkspaceId ? "primary" : ""}`}
+                    onClick={() => {
+                      void api.invoke("workspaces:select", { workspaceId: ws.id });
+                      setActiveDrawer(null);
+                    }}
+                  >
+                    <WorkspaceBadge name={ws.name} color={ws.accentHex} />
+                    <span>{ws.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
           {activeDrawer === "new-workspace" && (
@@ -3478,6 +3905,7 @@ export const App: React.FC = () => {
                     extensions={extensions}
                     installedApps={installedApps}
                     workspaces={workspaces}
+                    updateState={updateState}
                     browseTime={browseTime}
                     onNavigate={navigateActive}
                     onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}

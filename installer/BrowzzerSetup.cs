@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Browzzer Setup")]
 [assembly: AssemblyProduct("Browzzer")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
 
 namespace BrowzzerInstaller
 {
@@ -24,7 +24,7 @@ namespace BrowzzerInstaller
         private const string DefaultDownloadUrl =
             "https://github.com/isthatnkhl-byte/browzzer/releases/latest/download/Browzzer-win32-x64.zip";
         private const string AppDisplayName = "Browzzer";
-        private const string AppVersion = "1.1.0";
+        private const string AppVersion = "1.2.2";
 
         private Panel headerPanel;
         private Panel optionsPanel;

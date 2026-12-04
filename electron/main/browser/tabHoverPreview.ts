@@ -387,6 +387,7 @@ export class TabHoverPreviewController {
     seq: number,
     anchorRect: LayoutViewportRect,
     payload: TabHoverPreviewPayload,
+    placement: "right" | "bottom" = "right",
   ): Promise<void> {
     if (this.window.isDestroyed() || seq !== this.requestSeq) return;
     await this.ensureView();
@@ -396,9 +397,15 @@ export class TabHoverPreviewController {
     const cardW = 264;
     const cardH = payload.imageDataUrl || payload.isGroup ? 196 : 162;
 
-    const rawX = Math.round(anchorRect.x + anchorRect.width + 10);
+    const rawX =
+      placement === "bottom"
+        ? Math.round(anchorRect.x)
+        : Math.round(anchorRect.x + anchorRect.width + 10);
     const x = Math.max(8, Math.min(rawX, Math.max(8, winW - cardW - 12)));
-    const rawY = Math.round(anchorRect.y + anchorRect.height / 2 - cardH / 2);
+    const rawY =
+      placement === "bottom"
+        ? Math.round(anchorRect.y + anchorRect.height + 8)
+        : Math.round(anchorRect.y + anchorRect.height / 2 - cardH / 2);
     const y = Math.max(8, Math.min(rawY, Math.max(8, winH - cardH - 12)));
 
     const boundsKey = `${x},${y},${cardW},${cardH}`;

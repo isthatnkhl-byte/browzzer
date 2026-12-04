@@ -1,0 +1,527 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import type { UpdateState } from "../../../shared/types";
+
+export const UPDATE_REPO_OWNER = "isthatnkhl-byte";
+export const UPDATE_REPO_NAME = "browzzer";
+export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/latest`;
+export const LATEST_RELEASE_PAGE_URL = `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/latest`;
+
+export interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+  size?: number;
+}
+
+export interface GitHubReleasePayload {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  html_url?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubReleaseAsset[];
+}
+
+export function parseSemverTuple(raw: string): [number, number, number] {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/^v/i, "")
+    .split(/[-+]/)[0];
+  const parts = cleaned.split(".");
+  const major = Number.parseInt(parts[0] || "0", 10);
+  const minor = Number.parseInt(parts[1] || "0", 10);
+  const patch = Number.parseInt(parts[2] || "0", 10);
+  return [
+    Number.isFinite(major) && major >= 0 ? major : 0,
+    Number.isFinite(minor) && minor >= 0 ? minor : 0,
+    Number.isFinite(patch) && patch >= 0 ? patch : 0,
+  ];
+}
+
+export function normalizeVersionLabel(raw: string): string {
+  const [maj, min, pat] = parseSemverTuple(raw);
+  return `${maj}.${min}.${pat}`;
+}
+
+export function isNewerSemver(candidate: string, current: string): boolean {
+  const [cMaj, cMin, cPat] = parseSemverTuple(candidate);
+  const [curMaj, curMin, curPat] = parseSemverTuple(current);
+  if (cMaj !== curMaj) return cMaj > curMaj;
+  if (cMin !== curMin) return cMin > curMin;
+  return cPat > curPat;
+}
+
+export function selectReleaseAsset(
+  assets?: GitHubReleaseAsset[],
+): { name: string; url: string; size?: number } | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+  const preferredZip = assets.find(
+    (a) =>
+      typeof a.name === "string" &&
+      a.name.toLowerCase() === "browzzer-win32-x64.zip" &&
+      typeof a.browser_download_url === "string" &&
+      a.browser_download_url.startsWith("https://"),
+  );
+  if (preferredZip) {
+    return {
+      name: preferredZip.name!,
+      url: preferredZip.browser_download_url!,
+      size: typeof preferredZip.size === "number" ? preferredZip.size : undefined,
+    };
+  }
+  const anyZip = assets.find(
+    (a) =>
+      typeof a.name === "string" &&
+      a.name.toLowerCase().endsWith(".zip") &&
+      typeof a.browser_download_url === "string" &&
+      a.browser_download_url.startsWith("https://"),
+  );
+  if (anyZip) {
+    return {
+      name: anyZip.name!,
+      url: anyZip.browser_download_url!,
+      size: typeof anyZip.size === "number" ? anyZip.size : undefined,
+    };
+  }
+  const setupExe = assets.find(
+    (a) =>
+      typeof a.name === "string" &&
+      a.name.toLowerCase().endsWith(".exe") &&
+      typeof a.browser_download_url === "string" &&
+      a.browser_download_url.startsWith("https://"),
+  );
+  if (setupExe) {
+    return {
+      name: setupExe.name!,
+      url: setupExe.browser_download_url!,
+      size: typeof setupExe.size === "number" ? setupExe.size : undefined,
+    };
+  }
+  return null;
+}
+
+export function resolveExtractedAppRoot(extractDir: string): string | null {
+  if (!fs.existsSync(extractDir)) return null;
+  if (fs.existsSync(path.join(extractDir, "Browzzer.exe"))) {
+    return extractDir;
+  }
+  try {
+    for (const entry of fs.readdirSync(extractDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const sub = path.join(extractDir, entry.name);
+      if (fs.existsSync(path.join(sub, "Browzzer.exe"))) {
+        return sub;
+      }
+    }
+  } catch {
+    // Ignore unreadable extraction directory
+  }
+  return null;
+}
+
+function escapePsSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function fetchJsonWithRedirects<T>(
+  url: string,
+  userAgent: string,
+  maxRedirects = 5,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          "User-Agent": userAgent,
+          Accept: "application/vnd.github+json",
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        if (
+          (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) &&
+          location &&
+          maxRedirects > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(location, url).toString();
+          resolve(fetchJsonWithRedirects<T>(nextUrl, userAgent, maxRedirects - 1));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`GitHub release check returned HTTP ${status}`));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            resolve(JSON.parse(raw) as T);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Update check timed out"));
+    });
+    req.on("error", reject);
+  });
+}
+
+function downloadBinaryWithProgress(
+  url: string,
+  destPath: string,
+  userAgent: string,
+  onProgress: (downloaded: number, total?: number) => void,
+  maxRedirects = 6,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        headers: {
+          "User-Agent": userAgent,
+          Accept: "application/octet-stream",
+        },
+        timeout: 60000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        if (
+          (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) &&
+          location &&
+          maxRedirects > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(location, url).toString();
+          resolve(
+            downloadBinaryWithProgress(nextUrl, destPath, userAgent, onProgress, maxRedirects - 1),
+          );
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Download failed with HTTP ${status}`));
+          return;
+        }
+
+        const totalHeader = Number(res.headers["content-length"] || "0");
+        const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : undefined;
+        let downloaded = 0;
+        const out = fs.createWriteStream(destPath);
+        res.on("data", (chunk: Buffer) => {
+          downloaded += chunk.length;
+          onProgress(downloaded, total);
+        });
+        res.pipe(out);
+        out.on("finish", () => {
+          out.close(() => resolve());
+        });
+        out.on("error", (err) => {
+          out.close();
+          reject(err);
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Update download timed out"));
+    });
+    req.on("error", reject);
+  });
+}
+
+function runPowerShell(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], {
+      windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `PowerShell exited with code ${code}`));
+    });
+  });
+}
+
+export class AppUpdater {
+  private state: UpdateState;
+  private onChange: (state: UpdateState) => void;
+  private isPackaged: boolean;
+  private execPath: string;
+  private onQuitForInstall: () => void;
+  private initialTimer: ReturnType<typeof setTimeout> | null = null;
+  private intervalTimer: ReturnType<typeof setInterval> | null = null;
+  private activePromise: Promise<UpdateState> | null = null;
+
+  constructor(options: {
+    currentVersion: string;
+    isPackaged: boolean;
+    execPath: string;
+    onChange: (state: UpdateState) => void;
+    onQuitForInstall: () => void;
+  }) {
+    this.isPackaged = options.isPackaged;
+    this.execPath = options.execPath;
+    this.onChange = options.onChange;
+    this.onQuitForInstall = options.onQuitForInstall;
+    this.state = {
+      currentVersion: normalizeVersionLabel(options.currentVersion),
+      status: "idle",
+      releaseUrl: LATEST_RELEASE_PAGE_URL,
+    };
+  }
+
+  getState(): UpdateState {
+    return { ...this.state };
+  }
+
+  private setState(patch: Partial<UpdateState>): UpdateState {
+    this.state = { ...this.state, ...patch };
+    this.onChange(this.getState());
+    return this.getState();
+  }
+
+  startAutoChecks(): void {
+    this.stopAutoChecks();
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null;
+      void this.checkForUpdates();
+    }, 6000);
+    this.initialTimer.unref();
+
+    // Check every 4 hours while browser stays open
+    this.intervalTimer = setInterval(() => {
+      void this.checkForUpdates();
+    }, 4 * 60 * 60 * 1000);
+    this.intervalTimer.unref();
+  }
+
+  stopAutoChecks(): void {
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer);
+      this.initialTimer = null;
+    }
+    if (this.intervalTimer) {
+      clearInterval(this.intervalTimer);
+      this.intervalTimer = null;
+    }
+  }
+
+  dismissVersion(version: string): UpdateState {
+    return this.setState({ dismissedVersion: normalizeVersionLabel(version) });
+  }
+
+  async checkForUpdates(manual = false): Promise<UpdateState> {
+    if (this.state.status === "downloading" || this.state.status === "installing") {
+      return this.getState();
+    }
+    if (this.activePromise) {
+      return this.activePromise;
+    }
+
+    this.activePromise = (async () => {
+      this.setState({ status: "checking", error: undefined });
+      try {
+        const release = await fetchJsonWithRedirects<GitHubReleasePayload>(
+          LATEST_RELEASE_API_URL,
+          `Browzzer/${this.state.currentVersion}`,
+        );
+        if (!release || release.draft || !release.tag_name) {
+          return this.setState({
+            status: "up-to-date",
+            lastCheckedAt: Date.now(),
+            latestVersion: this.state.currentVersion,
+          });
+        }
+        const latestVersion = normalizeVersionLabel(release.tag_name);
+        const asset = selectReleaseAsset(release.assets);
+        const hasNewer = isNewerSemver(latestVersion, this.state.currentVersion);
+        const releaseUrl =
+          typeof release.html_url === "string" && release.html_url.startsWith("https://")
+            ? release.html_url
+            : LATEST_RELEASE_PAGE_URL;
+
+        return this.setState({
+          status: hasNewer ? "available" : "up-to-date",
+          latestVersion,
+          releaseName: release.name || `Browzzer v${latestVersion}`,
+          releaseNotes: typeof release.body === "string" ? release.body.slice(0, 1200) : undefined,
+          releaseUrl,
+          publishedAt: release.published_at,
+          assetUrl: asset?.url,
+          assetName: asset?.name,
+          assetSize: asset?.size,
+          lastCheckedAt: Date.now(),
+          error: undefined,
+          ...(manual ? { dismissedVersion: undefined } : {}),
+        });
+      } catch (err) {
+        return this.setState({
+          status: manual ? "error" : "idle",
+          error: manual ? (err instanceof Error ? err.message : String(err)) : undefined,
+          lastCheckedAt: Date.now(),
+        });
+      } finally {
+        this.activePromise = null;
+      }
+    })();
+
+    return this.activePromise;
+  }
+
+  async downloadAndInstall(): Promise<{ ok: boolean; error?: string }> {
+    if (this.state.status === "downloading" || this.state.status === "installing") {
+      return { ok: true };
+    }
+    if (!this.isPackaged) {
+      const msg =
+        "Running Browzzer in development mode from source. Download the packaged release from GitHub to install binaries.";
+      this.setState({ status: "error", error: msg });
+      return { ok: false, error: msg };
+    }
+
+    if (!this.state.assetUrl) {
+      await this.checkForUpdates(true);
+    }
+    const assetUrl = this.state.assetUrl;
+    const assetName = this.state.assetName || "Browzzer-win32-x64.zip";
+    if (!assetUrl) {
+      const msg = "No downloadable release package was found for the latest version.";
+      this.setState({ status: "error", error: msg });
+      return { ok: false, error: msg };
+    }
+
+    const workDir = path.join(os.tmpdir(), `browzzer-update-${Date.now()}`);
+    const downloadPath = path.join(workDir, assetName);
+    fs.mkdirSync(workDir, { recursive: true });
+
+    try {
+      let lastReportAt = 0;
+      this.setState({
+        status: "downloading",
+        downloadedBytes: 0,
+        progressPercent: 0,
+        error: undefined,
+      });
+
+      await downloadBinaryWithProgress(
+        assetUrl,
+        downloadPath,
+        `Browzzer/${this.state.currentVersion}`,
+        (downloaded, total) => {
+          const expectedTotal = total ?? this.state.assetSize;
+          const now = Date.now();
+          if (now - lastReportAt < 140 && (!expectedTotal || downloaded < expectedTotal)) return;
+          lastReportAt = now;
+          const pct =
+            expectedTotal && expectedTotal > 0
+              ? Math.min(99, Math.round((downloaded / expectedTotal) * 100))
+              : undefined;
+          this.setState({
+            status: "downloading",
+            downloadedBytes: downloaded,
+            assetSize: expectedTotal ?? this.state.assetSize,
+            progressPercent: pct,
+          });
+        },
+      );
+
+      // Basic signature validation (ZIP = "PK", EXE = "MZ")
+      const fd = fs.openSync(downloadPath, "r");
+      const header = Buffer.alloc(2);
+      const bytesRead = fs.readSync(fd, header, 0, 2, 0);
+      fs.closeSync(fd);
+      const magic = bytesRead === 2 ? header.toString("ascii") : "";
+
+      if (assetName.toLowerCase().endsWith(".exe")) {
+        if (magic !== "MZ") {
+          throw new Error("Downloaded installer file is invalid or incomplete.");
+        }
+        this.setState({ status: "installing", progressPercent: 100 });
+        const child = spawn(downloadPath, [], {
+          detached: true,
+          stdio: "ignore",
+        });
+        child.unref();
+        setTimeout(() => this.onQuitForInstall(), 350);
+        return { ok: true };
+      }
+
+      if (magic !== "PK") {
+        throw new Error("Downloaded update archive is invalid or incomplete.");
+      }
+
+      this.setState({ status: "installing", progressPercent: 100 });
+      const extractDir = path.join(workDir, "extracted");
+      fs.mkdirSync(extractDir, { recursive: true });
+
+      await runPowerShell([
+        "-Command",
+        `Expand-Archive -LiteralPath '${escapePsSingleQuoted(downloadPath)}' -DestinationPath '${escapePsSingleQuoted(extractDir)}' -Force`,
+      ]);
+
+      const sourceDir = resolveExtractedAppRoot(extractDir);
+      if (!sourceDir) {
+        throw new Error("Update archive did not contain Browzzer.exe.");
+      }
+
+      const installDir = path.dirname(this.execPath);
+      const psScriptPath = path.join(workDir, "apply-update.ps1");
+      const scriptContent = [
+        `$targetPid = ${process.pid}`,
+        `$sourceDir = '${escapePsSingleQuoted(sourceDir)}'`,
+        `$installDir = '${escapePsSingleQuoted(installDir)}'`,
+        `$exePath = '${escapePsSingleQuoted(this.execPath)}'`,
+        `$workDir = '${escapePsSingleQuoted(workDir)}'`,
+        `for ($i = 0; $i -lt 80; $i++) {`,
+        `  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }`,
+        `  Start-Sleep -Milliseconds 250`,
+        `}`,
+        `Start-Sleep -Milliseconds 400`,
+        `robocopy $sourceDir $installDir /MIR /R:4 /W:1 | Out-Null`,
+        `if (Test-Path $exePath) { Start-Process -FilePath $exePath }`,
+        `try { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,
+      ].join("\r\n");
+      fs.writeFileSync(psScriptPath, scriptContent, "utf8");
+
+      const updater = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", psScriptPath],
+        {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+      updater.unref();
+      setTimeout(() => this.onQuitForInstall(), 300);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setState({ status: "error", error: msg });
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures
+      }
+      return { ok: false, error: msg };
+    }
+  }
+}

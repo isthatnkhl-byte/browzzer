@@ -77,6 +77,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   hibernationTimeoutMinutes: 20,
   askDownloadLocation: false,
   mechanicalKeySounds: true,
+  tabLayout: "left",
   adblockAllowedHosts: [],
   networkConfig: {
     proxyMode: "direct",
