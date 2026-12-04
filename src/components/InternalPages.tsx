@@ -518,8 +518,15 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                   type="button"
                   className="pill-btn"
                   onClick={() => {
-                    playMechanicalKeySound("down", "a");
-                    setTimeout(() => playMechanicalKeySound("up", "a"), 72);
+                    const demo: Array<[string, string, number]> = [
+                      ["a", "KeyA", 0],
+                      [" ", "Space", 115],
+                      ["Enter", "Enter", 255],
+                    ];
+                    for (const [k, c, delay] of demo) {
+                      setTimeout(() => playMechanicalKeySound("down", k, c), delay);
+                      setTimeout(() => playMechanicalKeySound("up", k, c), delay + 68);
+                    }
                   }}
                 >
                   Test Sound

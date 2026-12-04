@@ -248,7 +248,7 @@ window.addEventListener(
   true,
 );
 
-// Low mechanical keyboard click-clack triggers when typing inside webpage inputs.
+// Per-key mechanical keyboard acoustics triggers when typing inside webpage inputs (including Shadow DOM).
 const IGNORED_SOUND_KEYS = new Set([
   "Shift",
   "Control",
@@ -257,28 +257,49 @@ const IGNORED_SOUND_KEYS = new Set([
   "CapsLock",
   "NumLock",
   "ScrollLock",
-  "Tab",
   "Escape",
 ]);
-function isEditableForKeySound(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
+function isSoundEditableNode(node: unknown): boolean {
+  const el = node as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
   if (el.isContentEditable) return true;
-  if (el.tagName === "TEXTAREA") return !(el as HTMLTextAreaElement).readOnly;
-  if (el.tagName === "INPUT") {
+  const tag = el.tagName.toUpperCase();
+  if (tag === "TEXTAREA") return !(el as HTMLTextAreaElement).readOnly && !(el as HTMLTextAreaElement).disabled;
+  if (tag === "INPUT") {
     const inp = el as HTMLInputElement;
     if (inp.readOnly || inp.disabled) return false;
     const t = (inp.type || "text").toLowerCase();
-    return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "range" && t !== "color" && t !== "file";
+    return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "reset" && t !== "range" && t !== "color" && t !== "file";
+  }
+  const role = typeof el.getAttribute === "function" ? el.getAttribute("role") : null;
+  if (role === "textbox" || role === "combobox" || role === "searchbox") {
+    return el.getAttribute("aria-readonly") !== "true";
+  }
+  return false;
+}
+function isEditableForKeySound(e: KeyboardEvent): boolean {
+  if (isSoundEditableNode(e.target)) return true;
+  if (typeof e.composedPath === "function") {
+    for (const node of e.composedPath()) {
+      if (isSoundEditableNode(node)) return true;
+    }
+  }
+  let active: Element | null = document.activeElement;
+  for (let i = 0; i < 8 && active; i += 1) {
+    if (isSoundEditableNode(active)) return true;
+    const sr = (active as HTMLElement).shadowRoot;
+    if (!sr?.activeElement) break;
+    active = sr.activeElement;
   }
   return false;
 }
 window.addEventListener(
   "keydown",
   (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
-    if (!isEditableForKeySound(e.target)) return;
-    ipcRenderer.send("browzzer:keystroke-sound", { phase: "down", key: e.key });
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
+    if (/^F\d{1,2}$/.test(e.key)) return;
+    if (!isEditableForKeySound(e)) return;
+    ipcRenderer.send("browzzer:keystroke-sound", { phase: "down", key: e.key, code: e.code });
   },
   true,
 );
@@ -286,8 +307,9 @@ window.addEventListener(
   "keyup",
   (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
-    if (!isEditableForKeySound(e.target)) return;
-    ipcRenderer.send("browzzer:keystroke-sound", { phase: "up", key: e.key });
+    if (/^F\d{1,2}$/.test(e.key)) return;
+    if (!isEditableForKeySound(e)) return;
+    ipcRenderer.send("browzzer:keystroke-sound", { phase: "up", key: e.key, code: e.code });
   },
   true,
 );

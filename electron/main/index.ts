@@ -1945,7 +1945,7 @@ function createAppWindow(): void {
   };
   const onKeystrokeSoundFromTab = (
     _event: Electron.IpcMainEvent,
-    payload: { phase?: string; key?: string },
+    payload: { phase?: string; key?: string; code?: string },
   ) => {
     if (store.getSettings().mechanicalKeySounds === false) return;
     if (!payload || (payload.phase !== "down" && payload.phase !== "up")) return;
@@ -1954,6 +1954,7 @@ function createAppWindow(): void {
       seq: uiKeysoundSeq,
       phase: payload.phase,
       key: typeof payload.key === "string" ? payload.key : "",
+      code: typeof payload.code === "string" ? payload.code : undefined,
     });
   };
   const onAutofillBlurFromTab = (event: Electron.IpcMainEvent) => {

@@ -95,6 +95,7 @@ import {
   isEditableInputElement,
   isTypingKeyForSound,
   playMechanicalKeySound,
+  warmUpMechanicalAudio,
 } from "./audio/mechanicalSound";
 
 const ACCENT_TOKENS: Record<
@@ -440,7 +441,7 @@ export const App: React.FC = () => {
       api.subscribeState("ui.command", applyUiCommand),
       api.subscribeState("ui.keysound", (ev) => {
         if (mechanicalSoundEnabledRef.current) {
-          playMechanicalKeySound(ev.phase, ev.key);
+          playMechanicalKeySound(ev.phase, ev.key, ev.code);
         }
       }),
       api.subscribeState("browsetime.state", setBrowseTime),
@@ -457,23 +458,31 @@ export const App: React.FC = () => {
     return () => unsubs.forEach((u) => u());
   }, []);
 
-  // Play tactile mechanical key sounds for Browser UI inputs (omnibox, find, internal pages, chat)
+  // Play tactile mechanical key sounds for Browser UI inputs & pre-warm AudioContext for webpages
   useEffect(() => {
+    warmUpMechanicalAudio();
+    const onUnlock = () => {
+      if (mechanicalSoundEnabledRef.current) warmUpMechanicalAudio();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!mechanicalSoundEnabledRef.current) return;
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!isEditableInputElement(e.target) || !isTypingKeyForSound(e.key)) return;
-      playMechanicalKeySound("down", e.key);
+      const path = typeof e.composedPath === "function" ? e.composedPath() : undefined;
+      if (!isEditableInputElement(e.target, path) || !isTypingKeyForSound(e.key)) return;
+      playMechanicalKeySound("down", e.key, e.code);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (!mechanicalSoundEnabledRef.current) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!isEditableInputElement(e.target) || !isTypingKeyForSound(e.key)) return;
-      playMechanicalKeySound("up", e.key);
+      const path = typeof e.composedPath === "function" ? e.composedPath() : undefined;
+      if (!isEditableInputElement(e.target, path) || !isTypingKeyForSound(e.key)) return;
+      playMechanicalKeySound("up", e.key, e.code);
     };
+    window.addEventListener("pointerdown", onUnlock, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     return () => {
+      window.removeEventListener("pointerdown", onUnlock, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };

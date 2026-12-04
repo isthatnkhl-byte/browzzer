@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { AppStore } from "../electron/main/storage/appStore";
 import {
+  getKeyAcousticProfile,
   isEditableInputElement,
   isTypingKeyForSound,
 } from "../src/audio/mechanicalSound";
@@ -85,5 +86,43 @@ describe("Mechanical Keyboard Sounds & Focus Mode Settings", () => {
         isContentEditable: false,
       } as unknown as EventTarget),
     ).toBe(false);
+    expect(
+      isEditableInputElement(
+        { tagName: "DIV", isContentEditable: false } as unknown as EventTarget,
+        [
+          {
+            tagName: "INPUT",
+            type: "search",
+            readOnly: false,
+            disabled: false,
+          } as unknown as EventTarget,
+        ],
+      ),
+    ).toBe(true);
+    expect(
+      isEditableInputElement({
+        tagName: "DIV",
+        isContentEditable: false,
+        getAttribute: (attr: string) => (attr === "role" ? "textbox" : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+  });
+
+  it("assigns distinct per-key acoustic profiles across space, enter, backspace, and alpha rows", () => {
+    const space = getKeyAcousticProfile(" ", "Space");
+    const enter = getKeyAcousticProfile("Enter", "Enter");
+    const backspace = getKeyAcousticProfile("Backspace", "Backspace");
+    const homeKey = getKeyAcousticProfile("f", "KeyF");
+    const numKey = getKeyAcousticProfile("5", "Digit5");
+
+    expect(space.category).toBe("space");
+    expect(enter.category).toBe("enter");
+    expect(backspace.category).toBe("backspace");
+    expect(homeKey.category).toBe("home-alpha");
+    expect(numKey.category).toBe("number");
+
+    expect(space.bodyStartHz).toBeLessThan(homeKey.bodyStartHz);
+    expect(homeKey.bodyStartHz).toBeLessThan(numKey.bodyStartHz);
+    expect(space.clickFreqHz).toBeLessThan(enter.clickFreqHz);
   });
 });

@@ -624,7 +624,7 @@ export interface IPCStateSnapshotMap {
     seq: number;
     kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout";
   };
-  "ui.keysound": { seq: number; phase: "down" | "up"; key: string };
+  "ui.keysound": { seq: number; phase: "down" | "up"; key: string; code?: string };
   "update.state": UpdateState;
   "browsetime.state": { records: BrowseTimeRecord[]; todayTotalMs: number; allTimeTotalMs: number };
   "spotify.state": SpotifyState;
