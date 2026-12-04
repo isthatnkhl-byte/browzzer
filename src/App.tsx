@@ -45,6 +45,7 @@ import {
   IconAppWindow,
   IconBack,
   IconBot,
+  IconChevronDown,
   IconClock,
   IconClose,
   IconCommand,
@@ -292,7 +293,7 @@ export const App: React.FC = () => {
   >(null);
   const [newWsName, setNewWsName] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({
-    currentVersion: "1.2.3",
+    currentVersion: "1.2.4",
     status: "idle",
   });
 
@@ -1156,9 +1157,389 @@ export const App: React.FC = () => {
   const hideChromeForFocus = windowState.isHtmlFullscreen || focusMode;
 
   return (
-    <div className={`app-shell ${focusMode ? "focus-mode" : ""}`}>
-      {/* Custom Frameless Titlebar */}
-      {!hideChromeForFocus && (
+    <div className={`app-shell ${focusMode ? "focus-mode" : ""} ${isTopTabs ? "top-tabs" : ""}`}>
+      {/* Chrome-inspired Unified Top Tab Strip + Draggable Window Header (when tabLayout === "top") */}
+      {!windowState.isHtmlFullscreen && isTopTabs && (
+        <header className="top-tabstrip-header">
+          <div className="top-tabstrip-left">
+            <button
+              className={`top-tabsearch-btn ${activeDrawer === "workspaces" ? "active" : ""}`}
+              title="Open Tabs, Workspaces & Quick Pages"
+              aria-label="Open tabs, workspaces and quick navigation drawer"
+              aria-expanded={activeDrawer === "workspaces"}
+              onClick={() =>
+                setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
+              }
+            >
+              <BrowzzerEmblem size={16} />
+              <IconChevronDown size={13} />
+            </button>
+
+            {!focusMode && (() => {
+              const curWs =
+                workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
+              return (
+                <button
+                  className={`top-ws-badge-pill ${activeDrawer === "workspaces" ? "active" : ""}`}
+                  title={`Workspace: ${curWs?.name ?? "Workspace"} (Click to switch)`}
+                  onClick={() =>
+                    setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
+                  }
+                >
+                  {curWs && (
+                    <WorkspaceBadge name={curWs.name} color={curWs.accentHex} size={16} />
+                  )}
+                  <span>{curWs?.name ?? "Workspace"}</span>
+                </button>
+              );
+            })()}
+
+            {!focusMode && favorites.length > 0 && (
+              <>
+                <div className="top-fav-strip" title="Workspace Favorites">
+                  {favorites.slice(0, 5).map((fav) => {
+                    const isFavActive =
+                      Boolean(fav.pinnedTabId && fav.pinnedTabId === activeTabId) ||
+                      activeTab?.url === fav.url;
+                    return (
+                      <button
+                        key={fav.id}
+                        className={`top-fav-btn ${isFavActive ? "active" : ""}`}
+                        title={`${fav.title} (Favorite)`}
+                        aria-label={`Open favorite ${fav.title}`}
+                        onClick={() =>
+                          void api.invoke("favorites:open", { favoriteId: fav.id })
+                        }
+                      >
+                        <SiteLogo faviconUrl={fav.faviconUrl} pageUrl={fav.url} size={14} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="top-tabs-divider" />
+              </>
+            )}
+          </div>
+
+          <div
+            className="top-tabs-scroll"
+            role="tablist"
+            aria-label="Open Browser Tabs"
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+          >
+            {sidebarItems.map((item) => {
+              if (item.kind === "group") {
+                const { group, members } = item;
+                const isActiveGroup = group.id === activeGroupId;
+                const titleSummary = members.map((m) => m.title || m.url).join(" + ");
+                return (
+                  <div
+                    key={group.id}
+                    role="tab"
+                    tabIndex={isActiveGroup ? 0 : -1}
+                    aria-selected={isActiveGroup}
+                    aria-label={`Tab group: ${titleSummary}`}
+                    className={`top-tab-item group-bundle ${isActiveGroup ? "active" : ""}`}
+                    onMouseEnter={(e) =>
+                      scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget, "bottom")
+                    }
+                    onMouseLeave={cancelTabHoverPreview}
+                    onClick={() => {
+                      hideTabHoverPreviewNow();
+                      void api.invoke("tabs:group-focus", { groupId: group.id });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        void api.invoke("tabs:group-focus", { groupId: group.id });
+                      }
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        hideTabHoverPreviewNow();
+                        void api.invoke("tabs:group-close", { groupId: group.id });
+                      }
+                    }}
+                  >
+                    <div className="tab-group-cluster">
+                      {members.slice(0, 4).map((m) => (
+                        <SiteLogo key={m.id} faviconUrl={m.faviconUrl} pageUrl={m.url} size={8} />
+                      ))}
+                    </div>
+                    <span className="top-tab-title">{titleSummary}</span>
+                    <span className="tab-badge">{members.length}P</span>
+                    <button
+                      className="top-tab-close"
+                      title={`Close all ${members.length} grouped tabs`}
+                      aria-label={`Close group ${titleSummary}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void api.invoke("tabs:group-close", { groupId: group.id });
+                      }}
+                    >
+                      <IconClose size={10} />
+                    </button>
+                  </div>
+                );
+              }
+
+              const t = item.tab;
+              const isTabActive = t.id === activeTabId && !activeGroupId;
+              const isAgent = t.effectiveMode === "agent";
+              const isTakeover = t.effectiveMode === "takeover";
+              const isDraggingThis = Boolean(dragState?.active && dragState.tabId === t.id);
+              const dropClass =
+                dragState?.active && dragState.reorderTarget?.targetTabId === t.id
+                  ? `drop-${dragState.reorderTarget.position}`
+                  : "";
+              return (
+                <div
+                  key={t.id}
+                  role="tab"
+                  tabIndex={isTabActive ? 0 : -1}
+                  aria-selected={isTabActive}
+                  aria-label={t.title || t.url}
+                  data-reorder-tab-id={t.id}
+                  className={`top-tab-item ${isTabActive ? "active" : ""} ${
+                    isAgent ? "agent-owned" : ""
+                  } ${t.isHibernated ? "hibernated" : ""} ${isDraggingThis ? "dragging-source" : ""} ${dropClass}`}
+                  onMouseEnter={(e) =>
+                    scheduleTabHoverPreview({ tabId: t.id }, e.currentTarget, "bottom")
+                  }
+                  onMouseLeave={cancelTabHoverPreview}
+                  onPointerDown={(e) => beginTabDrag(t.id, e)}
+                  onClick={() => {
+                    hideTabHoverPreviewNow();
+                    void api.invoke("tabs:focus", { tabId: t.id });
+                  }}
+                  onKeyDown={(e) => {
+                    const strip = e.currentTarget.parentElement;
+                    if (!strip) return;
+                    const tabEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+                    const idx = tabEls.indexOf(e.currentTarget);
+                    if (e.key === "ArrowRight" && tabEls.length > 1) {
+                      e.preventDefault();
+                      tabEls[(idx + 1) % tabEls.length]?.focus();
+                    } else if (e.key === "ArrowLeft" && tabEls.length > 1) {
+                      e.preventDefault();
+                      tabEls[(idx - 1 + tabEls.length) % tabEls.length]?.focus();
+                    } else if (e.key === "Home") {
+                      e.preventDefault();
+                      tabEls[0]?.focus();
+                    } else if (e.key === "End") {
+                      e.preventDefault();
+                      tabEls[tabEls.length - 1]?.focus();
+                    } else if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void api.invoke("tabs:focus", { tabId: t.id });
+                    } else if (e.key === "Delete") {
+                      e.preventDefault();
+                      void api.invoke("tabs:close", { tabId: t.id });
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    hideTabHoverPreviewNow();
+                    void api.invoke("tabs:show-context-menu", { tabId: t.id });
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      hideTabHoverPreviewNow();
+                      void api.invoke("tabs:close", { tabId: t.id });
+                    }
+                  }}
+                >
+                  {t.isLoading ? (
+                    <span className="tab-spinner" aria-label="Loading" />
+                  ) : (
+                    <SiteLogo faviconUrl={t.faviconUrl} pageUrl={t.url} size={14} />
+                  )}
+                  <span className="top-tab-title">{t.title || t.url}</span>
+                  {t.isHibernated && (
+                    <span className="tab-badge hibernate" title="Sleeping (RAM saved)">
+                      <IconMoon size={9} />
+                    </span>
+                  )}
+                  {t.isInPip && (
+                    <span className="tab-badge pip" title="Picture-in-Picture">
+                      <IconPip size={9} />
+                    </span>
+                  )}
+                  {(t.isAudible || t.isAudioMuted) && (
+                    <button
+                      className={`tab-audio-btn ${t.isAudioMuted ? "muted" : ""}`}
+                      title={t.isAudioMuted ? "Unmute Tab (Ctrl+M)" : "Mute Tab (Ctrl+M)"}
+                      aria-label={t.isAudioMuted ? "Unmute Tab" : "Mute Tab"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void api.invoke("tabs:toggle-mute", { tabId: t.id });
+                      }}
+                    >
+                      <IconVolume size={12} muted={t.isAudioMuted} />
+                    </button>
+                  )}
+                  {(isAgent || isTakeover) && (
+                    <span className="tab-badge">{isAgent ? "AI" : "YOU"}</span>
+                  )}
+                  <button
+                    className="top-tab-close"
+                    title="Close Tab"
+                    aria-label={`Close ${t.title || t.url}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void api.invoke("tabs:close", { tabId: t.id });
+                    }}
+                  >
+                    <IconClose size={10} />
+                  </button>
+                </div>
+              );
+            })}
+
+            <button
+              className="top-newtab-btn"
+              title="New Tab (Ctrl+T)"
+              aria-label="Open New Tab"
+              onClick={() =>
+                void api.invoke("tabs:create", {
+                  url: "browzzer://newtab",
+                  workspaceId: activeWorkspaceId,
+                  focus: true,
+                })
+              }
+            >
+              <IconPlus size={14} />
+            </button>
+          </div>
+
+          <div className="top-tabs-drag-fill" />
+
+          <div className="top-tabs-right">
+            {!focusMode && (
+              <>
+                {(updateState.status === "available" ||
+                  updateState.status === "downloading" ||
+                  updateState.status === "installing") && (
+                  <button
+                    className="pill-btn update-banner-pill"
+                    style={{ height: 26, padding: "0 9px", fontSize: 11 }}
+                    title={`Update to Browzzer v${updateState.latestVersion ?? ""}`}
+                    onClick={() => void api.invoke("update:download-and-install", {})}
+                  >
+                    {updateState.status === "downloading"
+                      ? `${updateState.progressPercent ?? 0}%`
+                      : updateState.status === "installing"
+                        ? "..."
+                        : `v${updateState.latestVersion}`}
+                  </button>
+                )}
+                <button
+                  className={`top-util-chip ${activeDrawer === "sessions" ? "active" : ""}`}
+                  title="Saved Sessions & Collections"
+                  aria-label="Saved Sessions and Collections"
+                  onClick={() =>
+                    setActiveDrawer((d) => (d === "sessions" ? null : "sessions"))
+                  }
+                >
+                  <IconLayers size={13} />
+                  {savedSessions.length > 0 && <span className="top-util-dot" />}
+                </button>
+                <button
+                  className={`top-util-chip ${activeDrawer === "audio-mixer" ? "active" : ""}`}
+                  title="Tab Media & Audio Hub"
+                  aria-label="Tab Media and Audio Hub"
+                  onClick={() =>
+                    setActiveDrawer((d) => (d === "audio-mixer" ? null : "audio-mixer"))
+                  }
+                >
+                  <IconVolume size={13} />
+                  {audibleTabs.length > 0 && <span className="top-util-dot" />}
+                </button>
+                <button
+                  className={`top-util-chip ${activeDrawer === "vault" ? "active" : ""}`}
+                  title="Workspace Password Vault"
+                  aria-label="Workspace Password Vault"
+                  onClick={() =>
+                    setActiveDrawer((d) => (d === "vault" ? null : "vault"))
+                  }
+                >
+                  <IconKey size={13} />
+                  {activeOriginVaultEntries.length > 0 && <span className="top-util-dot" />}
+                </button>
+                <button
+                  className={`top-util-chip ${ytMusicOpen ? "active" : ""}`}
+                  title={ytMusicOpen ? "Close YouTube Music Panel" : "Open YouTube Music Panel"}
+                  aria-label="YouTube Music Panel"
+                  onClick={() => void api.invoke("ytmusic:toggle", {})}
+                >
+                  <IconMusic size={13} />
+                </button>
+                <button
+                  className={`top-util-chip ${showAiSidebar ? "active" : ""}`}
+                  title="Toggle AI Companion (Ctrl+I)"
+                  aria-label="Toggle AI Companion"
+                  onClick={() => setShowAiSidebar((v) => !v)}
+                >
+                  <IconBot size={14} />
+                </button>
+                <button
+                  className="top-util-chip"
+                  title="Switch back to Left Vertical Sidebar"
+                  aria-label="Switch to Left Sidebar"
+                  onClick={() => void api.invoke("settings:update", { tabLayout: "left" })}
+                >
+                  <IconSidebar size={14} />
+                </button>
+              </>
+            )}
+            <button
+              className={`top-util-chip focus-leaf-btn ${focusMode ? "active" : ""}`}
+              title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
+              aria-label={focusMode ? "Exit Focus Mode" : "Enter Focus Mode"}
+              onClick={toggleFocusMode}
+            >
+              <IconLeaf size={14} />
+            </button>
+            {!focusMode && (
+              <div className="window-controls">
+                <button
+                  className="win-btn"
+                  title="Minimize"
+                  aria-label="Minimize window"
+                  onClick={() => void api.invoke("window:minimize", {})}
+                >
+                  <IconWinMinimize />
+                </button>
+                <button
+                  className="win-btn"
+                  title="Maximize / Restore"
+                  aria-label="Maximize or restore window"
+                  onClick={() => void api.invoke("window:maximize-toggle", {})}
+                >
+                  <IconWinMaximize />
+                </button>
+                <button
+                  className="win-btn close"
+                  title="Close"
+                  aria-label="Close window"
+                  onClick={() => void api.invoke("window:close", {})}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+      )}
+
+      {/* Custom Frameless Titlebar (when tabLayout === "left") */}
+      {!hideChromeForFocus && !isTopTabs && (
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand-pill">
@@ -1809,238 +2190,17 @@ export const App: React.FC = () => {
 
         {/* Center Browser Column */}
         <main className="center-column">
-          {!windowState.isHtmlFullscreen && isTopTabs && (
-            <div className="top-tabs-bar">
-              {(() => {
-                const curWs =
-                  workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
-                return (
-                  <button
-                    className={`top-ws-chip ${activeDrawer === "workspaces" ? "active" : ""}`}
-                    title="Switch or Manage Workspaces"
-                    onClick={() =>
-                      setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
-                    }
-                  >
-                    {curWs && (
-                      <WorkspaceBadge name={curWs.name} color={curWs.accentHex} />
-                    )}
-                    <span>{curWs?.name ?? "Workspace"}</span>
-                  </button>
-                );
-              })()}
-
-              {favorites.length > 0 && (
-                <>
-                  <div className="top-fav-strip" title="Workspace Favorites">
-                    {favorites.slice(0, 5).map((fav) => {
-                      const isFavActive =
-                        Boolean(fav.pinnedTabId && fav.pinnedTabId === activeTabId) ||
-                        activeTab?.url === fav.url;
-                      return (
-                        <button
-                          key={fav.id}
-                          className={`top-fav-btn ${isFavActive ? "active" : ""}`}
-                          title={`${fav.title} (Favorite)`}
-                          onClick={() =>
-                            void api.invoke("favorites:open", { favoriteId: fav.id })
-                          }
-                        >
-                          <SiteLogo faviconUrl={fav.faviconUrl} pageUrl={fav.url} size={14} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="top-tabs-divider" />
-                </>
-              )}
-
-              <div className="top-tabs-scroll">
-                {sidebarItems.map((item) => {
-                  if (item.kind === "group") {
-                    const { group, members } = item;
-                    const isActiveGroup = group.id === activeGroupId;
-                    const titleSummary = members.map((m) => m.title || m.url).join(" + ");
-                    return (
-                      <div
-                        key={group.id}
-                        className={`top-tab-item group-bundle ${isActiveGroup ? "active" : ""}`}
-                        onMouseEnter={(e) =>
-                          scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget, "bottom")
-                        }
-                        onMouseLeave={cancelTabHoverPreview}
-                        onClick={() => {
-                          hideTabHoverPreviewNow();
-                          void api.invoke("tabs:group-focus", { groupId: group.id });
-                        }}
-                        onMouseDown={(e) => {
-                          if (e.button === 1) {
-                            e.preventDefault();
-                            hideTabHoverPreviewNow();
-                            void api.invoke("tabs:group-close", { groupId: group.id });
-                          }
-                        }}
-                      >
-                        <div className="tab-group-cluster">
-                          {members.slice(0, 4).map((m) => (
-                            <SiteLogo key={m.id} faviconUrl={m.faviconUrl} pageUrl={m.url} size={8} />
-                          ))}
-                        </div>
-                        <span className="top-tab-title">{titleSummary}</span>
-                        <span className="tab-badge">{members.length}P</span>
-                        <button
-                          className="top-tab-close"
-                          title={`Close all ${members.length} grouped tabs`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void api.invoke("tabs:group-close", { groupId: group.id });
-                          }}
-                        >
-                          <IconClose size={10} />
-                        </button>
-                      </div>
-                    );
-                  }
-
-                  const t = item.tab;
-                  const isAgent = t.effectiveMode === "agent";
-                  const isTakeover = t.effectiveMode === "takeover";
-                  const isDraggingThis = Boolean(dragState?.active && dragState.tabId === t.id);
-                  const dropClass =
-                    dragState?.active && dragState.reorderTarget?.targetTabId === t.id
-                      ? `drop-${dragState.reorderTarget.position}`
-                      : "";
-                  return (
-                    <div
-                      key={t.id}
-                      data-reorder-tab-id={t.id}
-                      className={`top-tab-item ${t.id === activeTabId && !activeGroupId ? "active" : ""} ${
-                        isAgent ? "agent-owned" : ""
-                      } ${t.isHibernated ? "hibernated" : ""} ${isDraggingThis ? "dragging-source" : ""} ${dropClass}`}
-                      onMouseEnter={(e) =>
-                        scheduleTabHoverPreview({ tabId: t.id }, e.currentTarget, "bottom")
-                      }
-                      onMouseLeave={cancelTabHoverPreview}
-                      onPointerDown={(e) => beginTabDrag(t.id, e)}
-                      onClick={() => {
-                        hideTabHoverPreviewNow();
-                        void api.invoke("tabs:focus", { tabId: t.id });
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        hideTabHoverPreviewNow();
-                        void api.invoke("tabs:show-context-menu", { tabId: t.id });
-                      }}
-                      onMouseDown={(e) => {
-                        if (e.button === 1) {
-                          e.preventDefault();
-                          hideTabHoverPreviewNow();
-                          void api.invoke("tabs:close", { tabId: t.id });
-                        }
-                      }}
-                    >
-                      {t.isLoading ? (
-                        <span className="tab-spinner" aria-label="Loading" />
-                      ) : (
-                        <SiteLogo faviconUrl={t.faviconUrl} pageUrl={t.url} size={14} />
-                      )}
-                      <span className="top-tab-title">{t.title || t.url}</span>
-                      {t.isHibernated && (
-                        <span className="tab-badge hibernate" title="Sleeping (RAM saved)">
-                          <IconMoon size={9} />
-                        </span>
-                      )}
-                      {t.isInPip && (
-                        <span className="tab-badge pip" title="Picture-in-Picture">
-                          <IconPip size={9} />
-                        </span>
-                      )}
-                      {(t.isAudible || t.isAudioMuted) && (
-                        <button
-                          className={`tab-audio-btn ${t.isAudioMuted ? "muted" : ""}`}
-                          title={t.isAudioMuted ? "Unmute Tab (Ctrl+M)" : "Mute Tab (Ctrl+M)"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void api.invoke("tabs:toggle-mute", { tabId: t.id });
-                          }}
-                        >
-                          <IconVolume size={12} muted={t.isAudioMuted} />
-                        </button>
-                      )}
-                      {(isAgent || isTakeover) && (
-                        <span className="tab-badge">{isAgent ? "AI" : "YOU"}</span>
-                      )}
-                      <button
-                        className="top-tab-close"
-                        title="Close Tab"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void api.invoke("tabs:close", { tabId: t.id });
-                        }}
-                      >
-                        <IconClose size={10} />
-                      </button>
-                    </div>
-                  );
-                })}
-                <button
-                  className="top-newtab-btn"
-                  title="New Tab (Ctrl+T)"
-                  onClick={() =>
-                    void api.invoke("tabs:create", {
-                      url: "browzzer://newtab",
-                      workspaceId: activeWorkspaceId,
-                      focus: true,
-                    })
-                  }
-                >
-                  <IconPlus size={13} />
-                </button>
-              </div>
-
-              <div className="top-tabs-actions">
-                <button
-                  className="icon-btn"
-                  title="Switch back to Left Sidebar"
-                  onClick={() => void api.invoke("settings:update", { tabLayout: "left" })}
-                >
-                  <IconSidebar size={14} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Settings"
-                  onClick={() => navigateActive("browzzer://settings")}
-                >
-                  <IconSettings size={14} />
-                </button>
-                <button
-                  className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
-                  title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
-                  onClick={toggleFocusMode}
-                >
-                  <IconLeaf size={15} />
-                </button>
-              </div>
-            </div>
-          )}
-
           {!hideChromeForFocus && (
           <div className="nav-toolbar">
-            <button
-              className="icon-btn"
-              title={
-                isTopTabs
-                  ? "Workspaces & Navigation Options"
-                  : "Toggle Workspaces & Expanded Sidebar"
-              }
-              onClick={() =>
-                isTopTabs
-                  ? setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
-                  : setSidebarCompact((v) => !v)
-              }
-            >
-              <IconSidebar />
-            </button>
+            {!isTopTabs && (
+              <button
+                className="icon-btn"
+                title="Toggle Workspaces & Expanded Sidebar"
+                onClick={() => setSidebarCompact((v) => !v)}
+              >
+                <IconSidebar />
+              </button>
+            )}
             <button
               className="icon-btn"
               disabled={!activeTab?.canGoBack}
@@ -2501,6 +2661,30 @@ export const App: React.FC = () => {
                   </button>
                 ))}
               </div>
+              {workspaceTabs.length > 0 && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", paddingTop: 2 }}>
+                  <span style={{ fontSize: 11, color: "var(--text-muted)", marginRight: 4 }}>
+                    Open Tabs ({workspaceTabs.length}):
+                  </span>
+                  {workspaceTabs.slice(0, 10).map((t) => (
+                    <button
+                      key={t.id}
+                      className={`pill-btn ${t.id === activeTabId ? "primary" : ""}`}
+                      style={{ maxWidth: 210, overflow: "hidden" }}
+                      title={t.title || t.url}
+                      onClick={() => {
+                        void api.invoke("tabs:focus", { tabId: t.id });
+                        setActiveDrawer(null);
+                      }}
+                    >
+                      <SiteLogo faviconUrl={t.faviconUrl} pageUrl={t.url} size={12} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {t.title || t.url}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
