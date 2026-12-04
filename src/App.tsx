@@ -625,6 +625,77 @@ export const App: React.FC = () => {
     }
   };
 
+  const renderTabErrorCard = (targetTab: TabSnapshot) => {
+    const info = targetTab.errorInfo;
+    if (!info) return null;
+    const isHttpsGate = info.errorCode === "HTTPS_ONLY_UPGRADE_FAILED" && Boolean(info.httpsOnlyFallbackUrl);
+    return (
+      <div className="internal-page">
+        <div className="card" style={{ borderColor: "rgba(248, 113, 113, 0.45)" }}>
+          <div style={{ fontSize: 11, color: "var(--danger)" }}>{info.errorCode}</div>
+          <h2>{info.title}</h2>
+          <p style={{ color: "var(--text-secondary)", lineHeight: 1.5 }}>{info.description}</p>
+          {info.suggestions.length > 0 && (
+            <ul style={{ paddingLeft: 18, color: "var(--text-muted)", fontSize: 12 }}>
+              {info.suggestions.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ul>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+            {isHttpsGate ? (
+              <>
+                <button
+                  className="pill-btn primary"
+                  onClick={() => {
+                    if (targetTab.canGoBack) {
+                      void api.invoke("tabs:back", { tabId: targetTab.id });
+                    } else {
+                      navigateActive("browzzer://newtab");
+                    }
+                  }}
+                >
+                  Back to Safety
+                </button>
+                <button
+                  className="pill-btn warn"
+                  onClick={() =>
+                    void api.invoke("tabs:allow-http-once", {
+                      tabId: targetTab.id,
+                      url: info.httpsOnlyFallbackUrl!,
+                    })
+                  }
+                >
+                  Continue to HTTP anyway (Unsafe)
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="pill-btn primary"
+                  onClick={() =>
+                    void api.invoke("tabs:navigate", {
+                      tabId: targetTab.id,
+                      input: info.failedUrl,
+                    })
+                  }
+                >
+                  Retry Page
+                </button>
+                <button
+                  className="pill-btn"
+                  onClick={() => navigateActive("browzzer://newtab")}
+                >
+                  Back to New Tab
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
     [tabs, activeTabId],
@@ -2487,7 +2558,11 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="omnibox-site-btn"
-                title="Site Information & Permissions"
+                title={
+                  activeTab?.httpsUpgraded
+                    ? "Upgraded automatically to HTTPS (HTTPS-Only Mode) — Click for Site Permissions"
+                    : "Site Information & Permissions"
+                }
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   void api.invoke("siteinfo:open", {
@@ -2535,6 +2610,26 @@ export const App: React.FC = () => {
                 }}
                 placeholder="Search or enter URL…"
               />
+              {activeTab && activeTab.onionLocationUrl && (
+                <button
+                  type="button"
+                  className="onion-available-btn"
+                  disabled={vpnBusy}
+                  title={`Open private Onion mirror over Tor: ${activeTab.onionLocationUrl}`}
+                  onClick={async () => {
+                    setVpnBusy(true);
+                    try {
+                      await api.invoke("tabs:open-onion-location", { tabId: activeTab.id });
+                    } catch (err) {
+                      setVpnNote(formatVpnError(err));
+                    } finally {
+                      setVpnBusy(false);
+                    }
+                  }}
+                >
+                  .onion Available
+                </button>
+              )}
               {activeTab &&
                 !activeTab.url.startsWith("browzzer://") &&
                 (activeOriginInstalledApp || activeTab.pwaCandidate?.hasManifest) && (
@@ -3295,6 +3390,36 @@ export const App: React.FC = () => {
                     />
                     <span>Censorship bridge</span>
                   </label>
+                  <label title="Randomize Canvas/Audio noise and spoof GPU/CPU/screen metrics per session in Tor & Incognito">
+                    <input
+                      type="checkbox"
+                      checked={vpnState.antiFingerprintEnabled !== false}
+                      onChange={(e) =>
+                        void api.invoke("vpn:set-privacy-options", { antiFingerprint: e.target.checked })
+                      }
+                    />
+                    <span>Anti-fingerprinting (Tor &amp; Incognito)</span>
+                  </label>
+                  <label title="Upgrade all http:// sites to HTTPS first and warn before sending unencrypted HTTP traffic">
+                    <input
+                      type="checkbox"
+                      checked={vpnState.httpsOnlyMode !== false}
+                      onChange={(e) =>
+                        void api.invoke("vpn:set-privacy-options", { httpsOnlyMode: e.target.checked })
+                      }
+                    />
+                    <span>HTTPS-Only Mode</span>
+                  </label>
+                  <label title="Automatically switch to advertised Onion-Location .onion mirrors when Tor is active">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(vpnState.autoOnionRedirect)}
+                      onChange={(e) =>
+                        void api.invoke("vpn:set-privacy-options", { autoOnionRedirect: e.target.checked })
+                      }
+                    />
+                    <span>Auto-open .onion mirrors</span>
+                  </label>
                 </div>
 
                 {vpnState.profiles.filter((p) => p.backend === "wireguard").length > 0 && (
@@ -3359,6 +3484,9 @@ export const App: React.FC = () => {
                     )}
                     {vpnLeakReport.isTorVerified && (
                       <span className="vpn-leak-chip">Tor Network Verified</span>
+                    )}
+                    {activeVpnStatus.antiFingerprintActive && (
+                      <span className="vpn-leak-chip">Anti-Fingerprint Active</span>
                     )}
                     {vpnLeakReport.org && !vpnLeakReport.isTorVerified && (
                       <span className="vpn-leak-chip">{vpnLeakReport.org}</span>
@@ -4501,30 +4629,7 @@ export const App: React.FC = () => {
                                 </button>
                               </div>
                             )}
-                            {!paneTab.isInPip && paneTab.errorInfo && (
-                              <div className="internal-page">
-                                <div className="card" style={{ borderColor: "rgba(248, 113, 113, 0.45)" }}>
-                                  <div style={{ fontSize: 11, color: "var(--danger)" }}>
-                                    {paneTab.errorInfo.errorCode}
-                                  </div>
-                                  <h2>{paneTab.errorInfo.title}</h2>
-                                  <p style={{ color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                                    {paneTab.errorInfo.description}
-                                  </p>
-                                  <button
-                                    className="pill-btn primary"
-                                    onClick={() =>
-                                      void api.invoke("tabs:navigate", {
-                                        tabId: paneTab.id,
-                                        input: paneTab.errorInfo!.failedUrl,
-                                      })
-                                    }
-                                  >
-                                    Retry Page
-                                  </button>
-                                </div>
-                              </div>
-                            )}
+                            {!paneTab.isInPip && paneTab.errorInfo && renderTabErrorCard(paneTab)}
                             {!paneTab.errorInfo && paneTab.url.startsWith("browzzer://") && (
                               <InternalPages
                                 url={paneTab.url}
@@ -4627,45 +4732,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                 )}
-                {activeTab && !activeTab.isInPip && activeTab.errorInfo && (
-                  <div className="internal-page">
-                    <div className="card" style={{ borderColor: "rgba(248, 113, 113, 0.45)" }}>
-                      <div style={{ fontSize: 11, color: "var(--danger)" }}>
-                        {activeTab.errorInfo.errorCode}
-                      </div>
-                      <h2>{activeTab.errorInfo.title}</h2>
-                      <p style={{ color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                        {activeTab.errorInfo.description}
-                      </p>
-                      {activeTab.errorInfo.suggestions.length > 0 && (
-                        <ul style={{ paddingLeft: 18, color: "var(--text-muted)", fontSize: 12 }}>
-                          {activeTab.errorInfo.suggestions.map((s) => (
-                            <li key={s}>{s}</li>
-                          ))}
-                        </ul>
-                      )}
-                      <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
-                        <button
-                          className="pill-btn primary"
-                          onClick={() =>
-                            void api.invoke("tabs:navigate", {
-                              tabId: activeTab.id,
-                              input: activeTab.errorInfo!.failedUrl,
-                            })
-                          }
-                        >
-                          Retry Page
-                        </button>
-                        <button
-                          className="pill-btn"
-                          onClick={() => navigateActive("browzzer://newtab")}
-                        >
-                          Back to New Tab
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                {activeTab && !activeTab.isInPip && activeTab.errorInfo && renderTabErrorCard(activeTab)}
                 {activeTab && !activeTab.errorInfo && activeTab.url.startsWith("browzzer://") && (
                   <InternalPages
                     url={activeTab.url}

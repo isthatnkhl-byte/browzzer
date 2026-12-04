@@ -82,7 +82,7 @@ export function resolveUnreachableDomainSearchUrl(
   }
 
   const host = parsed.hostname.toLowerCase();
-  if (!host || isLocalOrLanHost(host) || SEARCH_ENGINE_HOSTS.has(host)) {
+  if (!host || host.endsWith(".onion") || isLocalOrLanHost(host) || SEARCH_ENGINE_HOSTS.has(host)) {
     return null;
   }
 
@@ -125,7 +125,7 @@ export function normalizeNavigationInput(
       return trimmed;
     }
     const host = trimmed.split(/[:/]/)[0].toLowerCase();
-    const scheme = isLocalOrLanHost(host) ? "http" : "https";
+    const scheme = host.endsWith(".onion") || isLocalOrLanHost(host) ? "http" : "https";
     return `${scheme}://${trimmed}`;
   }
   if (PROTOCOL_REGEX.test(trimmed)) {

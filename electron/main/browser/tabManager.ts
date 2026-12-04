@@ -62,6 +62,12 @@ import {
   classifyWindowOpenRequest,
 } from "./popupHelper";
 import { enforceWebRtcPrivacyPolicy, shouldUseStrictWebRtc } from "../network/leakGuard";
+import {
+  buildUpgradedHttpsUrl,
+  describeHttpsOnlyBlockedError,
+  parseOnionLocationHeader,
+  shouldAttemptHttpsUpgrade,
+} from "../network/httpsOnlyGuard";
 
 function sanitizeDesktopChromeUserAgent(rawUA: string): string {
   return rawUA
@@ -265,6 +271,10 @@ export class TabRuntime {
   private targetFps = 90;
   private zoomFactor = 1.0;
   private errorInfo: NavigationErrorInfo | null = null;
+  private onionLocationUrl: string | undefined;
+  private httpsUpgraded = false;
+  private pendingHttpsUpgrade: { originalHttpUrl: string; upgradedHttpsUrl: string } | null = null;
+  private lastAutoRedirectedPage = "";
   private takeoverAttempt = 0;
   private released = false;
   private lastRawNavigationInput: string | undefined;
@@ -285,6 +295,9 @@ export class TabRuntime {
   private readonly onShortcutInput: (tabId: string, input: Input) => boolean;
   private readonly onOpenUrlInTab: (url: string, workspaceId: string, split: boolean) => void;
   private readonly onDomReady: (workspaceId: string, wc: WebContents, url: string) => void;
+  private readonly allowedHttpHosts: Set<string>;
+  private readonly isHttpsOnlyActive: () => boolean;
+  private readonly isTorAutoOnionActive: () => boolean;
   private viewportBounds: LayoutViewportRect = { x: 0, y: 0, width: 1280, height: 800 };
   private lastAppliedVisible: boolean | null = null;
   private lastAppliedBounds: LayoutViewportRect | null = null;
@@ -314,6 +327,9 @@ export class TabRuntime {
     onShortcutInput?: (tabId: string, input: Input) => boolean;
     onOpenUrlInTab?: (url: string, workspaceId: string, split: boolean) => void;
     onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
+    allowedHttpHosts?: Set<string>;
+    isHttpsOnlyActive?: () => boolean;
+    isTorAutoOnionActive?: () => boolean;
   }) {
     this.id = opts.id;
     this.workspaceId = opts.workspaceId;
@@ -337,6 +353,9 @@ export class TabRuntime {
     this.onShortcutInput = opts.onShortcutInput ?? (() => false);
     this.onOpenUrlInTab = opts.onOpenUrlInTab ?? (() => {});
     this.onDomReady = opts.onDomReady ?? (() => {});
+    this.allowedHttpHosts = opts.allowedHttpHosts ?? new Set<string>();
+    this.isHttpsOnlyActive = opts.isHttpsOnlyActive ?? (() => false);
+    this.isTorAutoOnionActive = opts.isTorAutoOnionActive ?? (() => false);
 
     if (opts.startHibernated) {
       this.isHibernated = true;
@@ -712,6 +731,55 @@ export class TabRuntime {
     this.onSnapshotChanged();
   }
 
+  private resolveNavigationTargetWithHttpsOnly(rawUrl: string): string {
+    if (
+      shouldAttemptHttpsUpgrade(rawUrl, {
+        enabled: this.isHttpsOnlyActive(),
+        allowedHttpHosts: this.allowedHttpHosts,
+      })
+    ) {
+      const upgradedHttpsUrl = buildUpgradedHttpsUrl(rawUrl);
+      this.pendingHttpsUpgrade = { originalHttpUrl: rawUrl, upgradedHttpsUrl };
+      this.httpsUpgraded = true;
+      return upgradedHttpsUrl;
+    }
+    this.pendingHttpsUpgrade = null;
+    this.httpsUpgraded = false;
+    return rawUrl;
+  }
+
+  allowHttpOnce(httpUrl: string): void {
+    try {
+      const host = new URL(httpUrl).hostname.toLowerCase();
+      if (host) {
+        this.allowedHttpHosts.add(host);
+      }
+    } catch {
+      // Ignore invalid host
+    }
+    this.navigate(httpUrl, httpUrl);
+  }
+
+  setOnionLocation(onionUrl: string, sourcePageUrl: string): void {
+    if (!onionUrl || this.released) return;
+    try {
+      if (this.url && new URL(this.url).origin !== new URL(sourcePageUrl).origin) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    const changed = this.onionLocationUrl !== onionUrl;
+    this.onionLocationUrl = onionUrl;
+    if (changed) {
+      this.onSnapshotChanged();
+    }
+    if (this.isTorAutoOnionActive() && this.lastAutoRedirectedPage !== sourcePageUrl) {
+      this.lastAutoRedirectedPage = sourcePageUrl;
+      this.navigate(onionUrl, onionUrl);
+    }
+  }
+
   navigate(url: string, rawInput?: string, isFallbackSearch = false): void {
     this.lastActiveAt = Date.now();
     if (this.isHibernated) {
@@ -719,13 +787,15 @@ export class TabRuntime {
     }
     const wc = this.getAliveWebContents();
     if (!wc) return;
-    this.url = url;
+    const targetUrl = this.resolveNavigationTargetWithHttpsOnly(url);
+    this.url = targetUrl;
     this.pwaCandidate = undefined;
+    this.onionLocationUrl = undefined;
     this.errorInfo = null;
     this.lastRawNavigationInput = rawInput;
     this.fallbackSearchActive = isFallbackSearch;
-    if (url.startsWith("browzzer://")) {
-      const page = url.replace("browzzer://", "");
+    if (targetUrl.startsWith("browzzer://")) {
+      const page = targetUrl.replace("browzzer://", "");
       this.title =
         page === "newtab"
           ? "New Tab"
@@ -739,10 +809,10 @@ export class TabRuntime {
       return;
     }
     this.isLoading = true;
-    this.adblock.resetTabCounter(wc.id, url);
-    this.applySavedSiteZoom(url);
+    this.adblock.resetTabCounter(wc.id, targetUrl);
+    this.applySavedSiteZoom(targetUrl);
     this.onSnapshotChanged();
-    void wc.loadURL(url).catch(() => {});
+    void wc.loadURL(targetUrl).catch(() => {});
   }
 
   findInPage(query: string, forward = true, findNext = false): void {
@@ -1110,6 +1180,8 @@ export class TabRuntime {
       zoomFactor: this.zoomFactor,
       errorInfo: this.errorInfo,
       agentCursor: this.agentCursor,
+      onionLocationUrl: this.onionLocationUrl,
+      httpsUpgraded: this.httpsUpgraded,
       isHibernated: this.isHibernated,
       isInPip: this.isInPip,
       memoryMb: this.getMemoryMb(),
@@ -1200,10 +1272,39 @@ export class TabRuntime {
     wc.on("will-navigate", (event, navUrl) => {
       const sourceUrl = !wc.isDestroyed() ? wc.getURL() : this.currentUrl;
       const decision = classifyProtocolNavigation(navUrl, sourceUrl);
-      if (decision === "allow") return;
-      event.preventDefault();
-      if (decision === "external") {
-        void shell.openExternal(navUrl).catch(() => {});
+      if (decision !== "allow") {
+        event.preventDefault();
+        if (decision === "external") {
+          void shell.openExternal(navUrl).catch(() => {});
+        }
+        return;
+      }
+      if (
+        shouldAttemptHttpsUpgrade(navUrl, {
+          enabled: this.isHttpsOnlyActive(),
+          allowedHttpHosts: this.allowedHttpHosts,
+        })
+      ) {
+        event.preventDefault();
+        this.navigate(navUrl, navUrl);
+      }
+    });
+
+    wc.on("will-redirect", (event, navUrl, _isInPlace, isMainFrame) => {
+      if (!isMainFrame) return;
+      const sourceUrl = !wc.isDestroyed() ? wc.getURL() : this.currentUrl;
+      if (classifyProtocolNavigation(navUrl, sourceUrl) !== "allow") {
+        event.preventDefault();
+        return;
+      }
+      if (
+        shouldAttemptHttpsUpgrade(navUrl, {
+          enabled: this.isHttpsOnlyActive(),
+          allowedHttpHosts: this.allowedHttpHosts,
+        })
+      ) {
+        event.preventDefault();
+        this.navigate(navUrl, navUrl);
       }
     });
   }
@@ -1261,6 +1362,7 @@ export class TabRuntime {
 
     wc.on("did-start-navigation", (_ev, navUrl, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace || this.isInternalPage()) return;
+      this.onionLocationUrl = undefined;
       try {
         const nextHost = new URL(navUrl).hostname;
         const prevHost = this.url.startsWith("http") ? new URL(this.url).hostname : "";
@@ -1336,6 +1438,21 @@ export class TabRuntime {
       if (!this.isInternalPage() && !this.errorInfo) {
         probeDomFavicons();
         this.applyMobileEmulation();
+        const pageUrl = wc.getURL();
+        if (!this.onionLocationUrl && pageUrl.startsWith("https://")) {
+          void wc
+            .executeJavaScript(
+              `document.querySelector('meta[http-equiv="onion-location" i]')?.getAttribute("content") || ""`,
+              true,
+            )
+            .then((rawMeta: string) => {
+              const onionUrl = parseOnionLocationHeader(rawMeta, pageUrl);
+              if (onionUrl) {
+                this.setOnionLocation(onionUrl, pageUrl);
+              }
+            })
+            .catch(() => {});
+        }
       }
       if (this.isLoading && !wc.isLoadingMainFrame()) {
         this.isLoading = false;
@@ -1367,6 +1484,15 @@ export class TabRuntime {
         return;
       }
       const failedTarget = validatedURL || this.url;
+      if (this.pendingHttpsUpgrade && failedTarget === this.pendingHttpsUpgrade.upgradedHttpsUrl) {
+        const originalHttp = this.pendingHttpsUpgrade.originalHttpUrl;
+        this.pendingHttpsUpgrade = null;
+        this.httpsUpgraded = false;
+        this.isLoading = false;
+        this.errorInfo = describeHttpsOnlyBlockedError(originalHttp, errorDescription);
+        this.onSnapshotChanged();
+        return;
+      }
       if (!this.fallbackSearchActive) {
         const searchUrl = resolveUnreachableDomainSearchUrl(
           errorDescription,
@@ -1407,6 +1533,11 @@ export class TabRuntime {
     wc.on("did-navigate", (_ev, navUrl) => {
       this.lastActiveAt = Date.now();
       if (navUrl === "about:blank" && this.isInternalPage()) return;
+      if (this.pendingHttpsUpgrade && navUrl === this.pendingHttpsUpgrade.upgradedHttpsUrl) {
+        this.pendingHttpsUpgrade = null;
+      } else if (!navUrl.startsWith("https://")) {
+        this.httpsUpgraded = false;
+      }
       this.errorInfo = null;
       this.url = navUrl;
       this.title = wc.getTitle() || navUrl;
@@ -1533,6 +1664,9 @@ export class TabPoolManager {
   private readonly onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
   private readonly onPeekStateChanged?: (state: PeekState) => void;
   private readonly onLastIncognitoTabClosed?: () => void;
+  private readonly isHttpsOnlyEnabled?: (workspaceId: string) => boolean;
+  private readonly isAutoOnionActive?: (workspaceId: string) => boolean;
+  private readonly allowedHttpHostsByWorkspace = new Map<string, Set<string>>();
   private peekView: WebContentsView | null = null;
   private peekWorkspaceId: string | null = null;
   private peekBounds: LayoutViewportRect | null = null;
@@ -1580,6 +1714,8 @@ export class TabPoolManager {
     onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
     onPeekStateChanged?: (state: PeekState) => void;
     onLastIncognitoTabClosed?: () => void;
+    isHttpsOnlyEnabled?: (workspaceId: string) => boolean;
+    isAutoOnionActive?: (workspaceId: string) => boolean;
   }) {
     this.window = opts.window;
     this.tabPreloadPath = opts.tabPreloadPath;
@@ -1599,6 +1735,8 @@ export class TabPoolManager {
     this.onDomReady = opts.onDomReady;
     this.onPeekStateChanged = opts.onPeekStateChanged;
     this.onLastIncognitoTabClosed = opts.onLastIncognitoTabClosed;
+    this.isHttpsOnlyEnabled = opts.isHttpsOnlyEnabled;
+    this.isAutoOnionActive = opts.isAutoOnionActive;
     this.window.once("closed", () => {
       this.closePeek();
       this.flushBrowseTime(); // flush remaining time on window close
@@ -1715,6 +1853,16 @@ export class TabPoolManager {
       getSettings: () => this.getSettings(workspaceId),
       resolveSession: this.resolveSession,
       onDomReady: this.onDomReady,
+      allowedHttpHosts: (() => {
+        let set = this.allowedHttpHostsByWorkspace.get(workspaceId);
+        if (!set) {
+          set = new Set<string>();
+          this.allowedHttpHostsByWorkspace.set(workspaceId, set);
+        }
+        return set;
+      })(),
+      isHttpsOnlyActive: () => this.isHttpsOnlyEnabled?.(workspaceId) ?? false,
+      isTorAutoOnionActive: () => this.isAutoOnionActive?.(workspaceId) ?? false,
       onSetupView: (rt, view) => {
         view.webContents.setWindowOpenHandler(({ url, features, disposition }) => {
           const decision = classifyWindowOpenRequest({ url, features, disposition });
@@ -2447,6 +2595,25 @@ export class TabPoolManager {
     this.relayout();
     this.onTabsChanged();
     return true;
+  }
+
+  allowHttpOnce(tabId: string, httpUrl: string): boolean {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return false;
+    tab.allowHttpOnce(httpUrl);
+    this.relayout();
+    this.onTabsChanged();
+    return true;
+  }
+
+  setOnionLocationForWebContents(wcId: number, onionUrl: string, pageUrl: string): void {
+    for (const tab of this.tabs.values()) {
+      const wc = tab.view?.webContents;
+      if (wc && !wc.isDestroyed() && wc.id === wcId) {
+        tab.setOnionLocation(onionUrl, pageUrl);
+        return;
+      }
+    }
   }
 
   switchWorkspace(workspaceId: string): { hasTabs: boolean } {

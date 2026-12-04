@@ -195,6 +195,8 @@ export interface TabSnapshot {
   zoomFactor: number;
   errorInfo: NavigationErrorInfo | null;
   agentCursor: AgentCursorState | null;
+  onionLocationUrl?: string;
+  httpsUpgraded?: boolean;
 }
 
 export interface NavigationErrorInfo {
@@ -203,6 +205,7 @@ export interface NavigationErrorInfo {
   description: string;
   suggestions: string[];
   failedUrl: string;
+  httpsOnlyFallbackUrl?: string;
 }
 
 export interface FindInPageState {
@@ -398,6 +401,7 @@ export interface VpnWorkspaceStatus {
   killSwitchActive: boolean;
   killSwitchBlockedCount: number;
   webrtcStrict: boolean;
+  antiFingerprintActive?: boolean;
   circuitEpoch: number;
   error?: string;
   lastLeakCheck?: VpnLeakCheckResult;
@@ -408,6 +412,9 @@ export interface VpnStateSnapshot {
   workspaces: Record<string, VpnWorkspaceStatus>;
   profiles: VpnProfile[];
   autoTorInIncognito: boolean;
+  antiFingerprintEnabled?: boolean;
+  httpsOnlyMode?: boolean;
+  autoOnionRedirect?: boolean;
   engines: {
     wireproxyInstalled: boolean;
     torInstalled: boolean;
@@ -559,6 +566,12 @@ export interface BrowserSettings {
   neverSleepHosts?: string[];
   /** Automatically route Incognito windows through the Onion (Tor) engine */
   autoTorInIncognito?: boolean;
+  /** Per-session Canvas/Audio noise and WebGL/hardware spoofing for Tor & Incognito */
+  antiFingerprint?: boolean;
+  /** Upgrade plain http:// navigations to https:// with a downgrade warning gate */
+  httpsOnlyMode?: boolean;
+  /** Automatically navigate to Onion-Location .onion mirrors when Tor is active */
+  autoOnionRedirect?: boolean;
   /** Play subtle mechanical keyboard click-clack audio when typing in inputs */
   mechanicalKeySounds?: boolean;
   /** Position of workspaces and tabs navigation bar */
@@ -874,6 +887,13 @@ export interface DendriteInvokeMap {
   "vpn:register-warp": Record<string, never>;
   "vpn:check-leaks": Record<string, never>;
   "vpn:set-incognito-tor": { enabled: boolean };
+  "vpn:set-privacy-options": {
+    antiFingerprint?: boolean;
+    httpsOnlyMode?: boolean;
+    autoOnionRedirect?: boolean;
+  };
+  "tabs:allow-http-once": { tabId: string; url: string };
+  "tabs:open-onion-location": { tabId: string };
   "extensions:load-unpacked": Record<string, never>;
   "extensions:remove": { extensionId: string };
   "extensions:toggle-pin": { extensionId: string };

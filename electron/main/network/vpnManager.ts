@@ -22,6 +22,12 @@ import {
   KillSwitchRegistry,
   LoopbackProxyAuthRegistry,
 } from "./leakGuard";
+import {
+  buildFingerprintShieldScript,
+  FingerprintShieldRegistry,
+  shouldEnableFingerprintShield,
+  type FingerprintProfile,
+} from "./fingerprintShield";
 import { SidecarInstaller } from "./sidecarInstaller";
 import {
   findBundledLyrebirdPath,
@@ -69,6 +75,9 @@ export interface VpnManagerOptions {
   applySessionNetwork: (workspaceId: string, config?: WorkspaceNetworkConfig) => Promise<void>;
   applyWebRtcStrictForWorkspace: (workspaceId: string, strict: boolean) => void;
   getAutoTorInIncognito: () => boolean;
+  getAntiFingerprintEnabled?: () => boolean;
+  getHttpsOnlyMode?: () => boolean;
+  getAutoOnionRedirect?: () => boolean;
   onStateChanged: (snapshot: VpnStateSnapshot) => void;
   fetchFn?: typeof fetch;
   spawnFn?: typeof spawn;
@@ -193,6 +202,7 @@ export class VpnManager {
   readonly installer: SidecarInstaller;
   readonly killSwitch = new KillSwitchRegistry();
   readonly proxyAuth = new LoopbackProxyAuthRegistry();
+  readonly fingerprintShield = new FingerprintShieldRegistry();
 
   private readonly opts: VpnManagerOptions;
   private readonly spawnImpl: typeof spawn;
@@ -220,6 +230,41 @@ export class VpnManager {
     return "off";
   }
 
+  getFingerprintProfileForSession(
+    targetSession: Session,
+    workspaceIdHint?: string,
+  ): FingerprintProfile {
+    let circuitEpoch = 0;
+    let backend: VpnBackendKind = "off";
+    let matchedWsId = workspaceIdHint || "";
+    for (const tunnel of this.activeTunnels.values()) {
+      if (tunnel.session === targetSession) {
+        backend = tunnel.backend;
+        circuitEpoch = tunnel.circuitEpoch;
+        matchedWsId = tunnel.workspaceId;
+        break;
+      }
+    }
+    const enabled = shouldEnableFingerprintShield({
+      isIncognito: isIncognitoWorkspace(matchedWsId),
+      vpnMode: backend,
+      antiFingerprintEnabled: this.opts.getAntiFingerprintEnabled?.() ?? true,
+    });
+    return this.fingerprintShield.getProfileForSession(targetSession, {
+      enabled,
+      circuitEpoch,
+    });
+  }
+
+  getFingerprintScriptForSession(
+    targetSession: Session,
+    workspaceIdHint?: string,
+  ): string {
+    return buildFingerprintShieldScript(
+      this.getFingerprintProfileForSession(targetSession, workspaceIdHint),
+    );
+  }
+
   hasAnyActiveTunnel(): boolean {
     return this.activeTunnels.size > 0;
   }
@@ -240,6 +285,11 @@ export class VpnManager {
         killSwitchActive: this.killSwitch.isEngaged(tunnel.session),
         killSwitchBlockedCount: this.killSwitch.getBlockedCount(tunnel.session),
         webrtcStrict: tunnel.webrtcStrict,
+        antiFingerprintActive: shouldEnableFingerprintShield({
+          isIncognito: isIncognitoWorkspace(workspaceId),
+          vpnMode: tunnel.backend,
+          antiFingerprintEnabled: this.opts.getAntiFingerprintEnabled?.() ?? true,
+        }),
         circuitEpoch: tunnel.circuitEpoch,
         error: tunnel.error,
         lastLeakCheck: tunnel.lastLeakCheck,
@@ -258,6 +308,11 @@ export class VpnManager {
       killSwitchActive: ses ? this.killSwitch.isEngaged(ses) : false,
       killSwitchBlockedCount: ses ? this.killSwitch.getBlockedCount(ses) : 0,
       webrtcStrict: isIncognitoWorkspace(workspaceId) || netCfg?.vpnWebRtcStrict !== false,
+      antiFingerprintActive: shouldEnableFingerprintShield({
+        isIncognito: isIncognitoWorkspace(workspaceId),
+        vpnMode: "off",
+        antiFingerprintEnabled: this.opts.getAntiFingerprintEnabled?.() ?? true,
+      }),
       circuitEpoch: 0,
     };
   }
@@ -278,6 +333,9 @@ export class VpnManager {
       workspaces,
       profiles: this.keyStore.listProfiles(),
       autoTorInIncognito: this.opts.getAutoTorInIncognito(),
+      antiFingerprintEnabled: this.opts.getAntiFingerprintEnabled?.() ?? true,
+      httpsOnlyMode: this.opts.getHttpsOnlyMode?.() ?? true,
+      autoOnionRedirect: this.opts.getAutoOnionRedirect?.() ?? false,
       engines: {
         wireproxyInstalled: Boolean(this.installer.findInstalledBinary("wireproxy")),
         torInstalled: Boolean(this.installer.findInstalledBinary("tor")),

@@ -375,6 +375,9 @@ function createAppWindow(): void {
       tabPool?.applyWebRtcPolicyForWorkspace(wsId, strict);
     },
     getAutoTorInIncognito: () => Boolean(store.getSettings().autoTorInIncognito),
+    getAntiFingerprintEnabled: () => store.getSettings().antiFingerprint !== false,
+    getHttpsOnlyMode: () => store.getSettings().httpsOnlyMode !== false,
+    getAutoOnionRedirect: () => Boolean(store.getSettings().autoOnionRedirect),
     onStateChanged: (snapshot) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         ipc.publishState("vpn.state", snapshot);
@@ -386,6 +389,9 @@ function createAppWindow(): void {
   adblock.setKillSwitchGuard((sesForReq, details) =>
     vpnManager.killSwitch.shouldBlockRequest(sesForReq, details),
   );
+  adblock.setOnionLocationListener((wcId, onionUrl, pageUrl) => {
+    tabPool?.setOnionLocationForWebContents(wcId, onionUrl, pageUrl);
+  });
   activeVpnShutdown = () => vpnManager.shutdownAll();
   activeVpnLoginHandler = (ev, authInfo, cb, callerSession) =>
     vpnManager.proxyAuth.handleAppLogin(ev, authInfo, cb, callerSession);
@@ -999,6 +1005,14 @@ function createAppWindow(): void {
     getSettings: (workspaceId) => store.getSettings(workspaceId ?? getEffectiveWorkspaceId()),
     getActiveWorkspaceId: getEffectiveWorkspaceId,
     resolveSession,
+    isHttpsOnlyEnabled: (wsId) =>
+      store.getSettings(wsId).httpsOnlyMode !== false ||
+      vpnManager.getWorkspaceStatus(wsId).backend === "tor" ||
+      isIncognitoWorkspace(wsId),
+    isAutoOnionActive: (wsId) => {
+      const st = vpnManager.getWorkspaceStatus(wsId);
+      return Boolean(store.getSettings(wsId).autoOnionRedirect && st.backend === "tor" && st.phase === "connected");
+    },
     onTabsChanged: publishTabsAndAdblock,
     onLastIncognitoTabClosed: () => {
       void closeIncognitoSession();
@@ -2563,6 +2577,22 @@ function createAppWindow(): void {
     }
   };
 
+  const onGetFingerprintScriptFromTab = (event: Electron.IpcMainEvent) => {
+    try {
+      const senderSession = event.sender.session;
+      const sourceTab = tabPool?.findTabByWebContents(event.sender);
+      const wsHint =
+        sourceTab?.workspaceId ??
+        (senderSession === getIncognitoSession() ? INCOGNITO_WORKSPACE_ID : undefined);
+      event.returnValue = senderSession
+        ? vpnManager.getFingerprintScriptForSession(senderSession, wsHint)
+        : "";
+    } catch {
+      event.returnValue = "";
+    }
+  };
+
+  ipcMain.on("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
   ipcMain.on("browzzer:peek-open", onPeekOpenFromTab);
   ipcMain.on("browzzer:username-observed", onUsernameObservedFromTab);
   ipcMain.on("browzzer:vault-capture", onVaultCaptureFromTab);
@@ -2572,6 +2602,7 @@ function createAppWindow(): void {
   ipcMain.on("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
   ipcMain.on("browzzer:popover-action", onPopoverAction);
   mainWindow.once("closed", () => {
+    ipcMain.removeListener("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
     ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
     ipcMain.removeListener("browzzer:username-observed", onUsernameObservedFromTab);
     ipcMain.removeListener("browzzer:vault-capture", onVaultCaptureFromTab);
@@ -3115,6 +3146,39 @@ function createAppWindow(): void {
     ipc.publishState("settings.state", updated);
     ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
     return { ok: true, autoTorInIncognito: Boolean(updated.autoTorInIncognito) };
+  });
+  ipc.handle("vpn:set-privacy-options", (p) => {
+    const patch: Partial<import("../../shared/types").BrowserSettings> = {};
+    if (typeof p.antiFingerprint === "boolean") patch.antiFingerprint = p.antiFingerprint;
+    if (typeof p.httpsOnlyMode === "boolean") patch.httpsOnlyMode = p.httpsOnlyMode;
+    if (typeof p.autoOnionRedirect === "boolean") patch.autoOnionRedirect = p.autoOnionRedirect;
+    const updated = store.updateSettings(patch);
+    ipc.publishState("settings.state", updated);
+    ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
+    return { ok: true, settings: updated };
+  });
+  ipc.handle("tabs:allow-http-once", (p) => {
+    const allowed = tabPool.allowHttpOnce(p.tabId, p.url);
+    return { ok: allowed };
+  });
+  ipc.handle("tabs:open-onion-location", async (p) => {
+    const tab = tabPool.getTab(p.tabId);
+    const snap = tab?.getSnapshot();
+    const onionUrl = snap?.onionLocationUrl;
+    if (!tab || !onionUrl) return { ok: false };
+    const wsId = tab.workspaceId;
+    const st = vpnManager.getWorkspaceStatus(wsId);
+    if (st.backend !== "tor" || st.phase !== "connected") {
+      await vpnManager.connectWorkspace(wsId, {
+        mode: "tor",
+        exitCountry: store.getSettings(wsId).networkConfig?.vpnExitCountry,
+        killSwitch: store.getSettings(wsId).networkConfig?.vpnKillSwitch ?? true,
+        webrtcStrict: store.getSettings(wsId).networkConfig?.vpnWebRtcStrict ?? true,
+        torBridgeMode: store.getSettings(wsId).networkConfig?.torBridgeMode ?? "none",
+      });
+    }
+    tabPool.navigateTab(tab.id, onionUrl);
+    return { ok: true, onionUrl };
   });
   ipc.handle("extensions:load-unpacked", async () => {
     if (!mainWindow) return { loaded: false };

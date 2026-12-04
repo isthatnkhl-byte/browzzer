@@ -1,4 +1,14 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
+
+// 0. Per-session Anti-Fingerprinting Shield injected synchronously into Main World before page scripts parse.
+try {
+  const fpScript = ipcRenderer.sendSync("browzzer:get-fingerprint-script") as string;
+  if (typeof fpScript === "string" && fpScript.length > 0) {
+    void webFrame.executeJavaScript(fpScript, false).catch(() => {});
+  }
+} catch {
+  // Ignore if main handler is unavailable
+}
 
 // Web-tab preload: intentionally exposes zero main-process privileges or raw IPC.
 contextBridge.exposeInMainWorld("__browzzerWebTab", {

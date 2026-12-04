@@ -9,6 +9,7 @@ import {
 } from "@ghostery/adblocker";
 import type { Session, WebContents } from "electron";
 import type { AdblockStats, BlockedRequestLogEntry, ExtensionInfo } from "../../../shared/types";
+import { extractOnionLocationFromHeaders } from "../network/httpsOnlyGuard";
 
 /**
  * Known adblock extensions detected for hand-off awareness.
@@ -427,6 +428,9 @@ export class AdblockEngine {
   private killSwitchGuard:
     | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
     | null = null;
+  private onionLocationListener:
+    | ((wcId: number, onionUrl: string, pageUrl: string) => void)
+    | null = null;
 
   setKillSwitchGuard(
     guard:
@@ -434,6 +438,12 @@ export class AdblockEngine {
       | null,
   ): void {
     this.killSwitchGuard = guard;
+  }
+
+  setOnionLocationListener(
+    listener: ((wcId: number, onionUrl: string, pageUrl: string) => void) | null,
+  ): void {
+    this.onionLocationListener = listener;
   }
 
   private scheduleStatsNotification(wcId: number | null, pageUrl: string): void {
@@ -689,9 +699,20 @@ export class AdblockEngine {
     });
 
     // Allow UI shell chrome to display cross-origin website favicons blocked by CORP: same-origin,
-    // plus CSP relaxation for AI-controlled code pages
+    // inspect mainFrame Onion-Location headers, plus CSP relaxation for AI-controlled code pages
     session.webRequest.onHeadersReceived((details, callback) => {
       const wcId = details.webContentsId;
+      if (
+        this.onionLocationListener &&
+        typeof wcId === "number" &&
+        details.resourceType === "mainFrame" &&
+        details.responseHeaders
+      ) {
+        const onionUrl = extractOnionLocationFromHeaders(details.responseHeaders, details.url);
+        if (onionUrl) {
+          this.onionLocationListener(wcId, onionUrl, details.url);
+        }
+      }
       if (
         typeof uiShellWcId === "number" &&
         wcId === uiShellWcId &&
