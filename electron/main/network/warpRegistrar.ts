@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import { isValidWireGuardKey } from "./wireguardParser";
+import net from "node:net";
+import {
+  isValidWireGuardKey,
+  parseWireGuardConfig,
+  parseWireGuardEndpoint,
+  validateCidr,
+} from "./wireguardParser";
 
 export interface WarpRegistrationResult {
   deviceId: string;
@@ -32,103 +38,168 @@ export function generateWireGuardKeyPair(): { privateKey: string; publicKey: str
 }
 
 /**
+ * Blocks loopback / link-local / private peer endpoints returned in untrusted WARP API payloads.
+ */
+export function isPrivateOrLoopbackPeerHost(rawHost: string): boolean {
+  const host = (rawHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host === "::1" || host === "::" || host === "0.0.0.0") {
+    return true;
+  }
+  if (net.isIPv4(host)) {
+    const parts = host.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  if (net.isIPv6(host)) {
+    if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true;
+  }
+  return false;
+}
+
+function normalizeWarpEndpoint(rawV4?: string, rawHost?: string): string {
+  const fallback = "engage.cloudflareclient.com:2408";
+  const candidate = (rawV4 || rawHost || fallback).trim();
+  if (!candidate) return fallback;
+  const withPort = candidate.includes(":") && !candidate.endsWith("]")
+    ? candidate
+    : candidate.startsWith("[")
+      ? `${candidate}:2408`
+      : `${candidate}:2408`;
+  const parsed = parseWireGuardEndpoint(withPort);
+  if (isPrivateOrLoopbackPeerHost(parsed.host)) {
+    throw new Error(`Refusing private/loopback WARP endpoint returned by API: ${parsed.host}`);
+  }
+  return net.isIPv6(parsed.host) ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`;
+}
+
+/**
  * Anonymously registers a zero-account Cloudflare WARP WireGuard profile and
- * returns a sanitized `.conf` string ready for encrypted local storage.
+ * returns a validated, sanitized `.conf` string ready for encrypted local storage.
  */
 export async function registerAnonymousWarpProfile(opts?: {
   fetchFn?: typeof fetch;
   regUrl?: string;
+  maxRetries?: number;
 }): Promise<WarpRegistrationResult> {
   const fetchImpl = opts?.fetchFn ?? fetch;
   const regUrl = opts?.regUrl ?? DEFAULT_WARP_REG_URL;
+
+  let parsedRegUrl: URL;
+  try {
+    parsedRegUrl = new URL(regUrl);
+  } catch {
+    throw new Error("Invalid WARP registration URL.");
+  }
+  if (parsedRegUrl.protocol !== "https:") {
+    throw new Error(`Refusing insecure non-HTTPS WARP registration endpoint: ${regUrl}`);
+  }
+
   const keys = generateWireGuardKeyPair();
   const installId = crypto.randomBytes(11).toString("hex");
-  const fcmToken = `${installId}:APA91b${crypto.randomBytes(24).toString("base64url")}`;
   const tos = new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z");
+  const maxAttempts = Math.min(3, Math.max(1, (opts?.maxRetries ?? 1) + 1));
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-  try {
-    const res = await fetchImpl(regUrl, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        "CF-Client-Version": "a-6.11-2223",
-        "User-Agent": "okhttp/3.12.1",
-      },
-      body: JSON.stringify({
-        key: keys.publicKey,
-        install_id: installId,
-        fcm_token: fcmToken,
-        tos,
-        type: "Android",
-        locale: "en_US",
-      }),
-    });
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetchImpl(regUrl, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "CF-Client-Version": "a-6.11-2223",
+          "User-Agent": "okhttp/3.12.1",
+        },
+        body: JSON.stringify({
+          key: keys.publicKey,
+          install_id: installId,
+          fcm_token: "",
+          tos,
+          type: "Android",
+          locale: "en_US",
+        }),
+      });
 
-    if (!res.ok) {
-      if (res.status === 429) {
-        throw new Error(
-          "Cloudflare WARP rate-limited anonymous registration. Try importing a WireGuard .conf or retrying shortly.",
-        );
+      if (!res.ok) {
+        const retryAfterSec = Number(res.headers.get("retry-after") || "0");
+        const canRetryTransient =
+          attempt < maxAttempts &&
+          ((res.status === 429 && retryAfterSec > 0 && retryAfterSec <= 2) ||
+            res.status === 502 ||
+            res.status === 503);
+        if (canRetryTransient) {
+          const waitMs =
+            res.status === 429 && retryAfterSec > 0 ? retryAfterSec * 1000 : 120 * attempt;
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        if (res.status === 429) {
+          throw new Error(
+            "Cloudflare WARP rate-limited anonymous registration. Try importing a WireGuard .conf or retrying shortly.",
+          );
+        }
+        throw new Error(`WARP registration failed (${res.status} ${res.statusText}).`);
       }
-      throw new Error(`WARP registration failed (${res.status} ${res.statusText}).`);
-    }
 
-    const data = (await res.json()) as {
-      id?: string;
-      config?: {
-        interface?: { addresses?: { v4?: string; v6?: string } };
-        peers?: Array<{
-          public_key?: string;
-          endpoint?: { v4?: string; v6?: string; host?: string };
-        }>;
+      const data = (await res.json()) as {
+        id?: string;
+        config?: {
+          interface?: { addresses?: { v4?: string; v6?: string } };
+          peers?: Array<{
+            public_key?: string;
+            endpoint?: { v4?: string; v6?: string; host?: string };
+          }>;
+        };
       };
-    };
 
-    const peer = data?.config?.peers?.[0];
-    const peerPubKey = peer?.public_key || "";
-    const endpointRaw = peer?.endpoint?.v4 || peer?.endpoint?.host || "engage.cloudflareclient.com:2408";
-    const endpointNormalized = endpointRaw.includes(":") ? endpointRaw : `${endpointRaw}:2408`;
-    const v4 = data?.config?.interface?.addresses?.v4 || "172.16.0.2";
-    const v6 = data?.config?.interface?.addresses?.v6 || "";
+      const peer = data?.config?.peers?.[0];
+      const peerPubKey = (peer?.public_key || "").trim();
+      if (!isValidWireGuardKey(peerPubKey) || peerPubKey === keys.publicKey) {
+        throw new Error("WARP response omitted a valid peer public key.");
+      }
 
-    if (!isValidWireGuardKey(peerPubKey)) {
-      throw new Error("WARP response omitted a valid peer public key.");
+      const endpointNormalized = normalizeWarpEndpoint(peer?.endpoint?.v4, peer?.endpoint?.host);
+      const rawV4 = (data?.config?.interface?.addresses?.v4 || "172.16.0.2").trim();
+      const rawV6 = (data?.config?.interface?.addresses?.v6 || "").trim();
+
+      const validV4 = validateCidr(rawV4);
+      const validV6 = rawV6 ? validateCidr(rawV6) : "";
+      const addresses = validV6 ? [validV4, validV6] : [validV4];
+
+      const rawWireGuardConfig = [
+        "[Interface]",
+        `PrivateKey = ${keys.privateKey}`,
+        `Address = ${addresses.join(", ")}`,
+        "DNS = 1.1.1.1",
+        "MTU = 1280",
+        "",
+        "[Peer]",
+        `PublicKey = ${peerPubKey}`,
+        `Endpoint = ${endpointNormalized}`,
+        "AllowedIPs = 0.0.0.0/0, ::/0",
+        "PersistentKeepalive = 25",
+        "",
+      ].join("\n");
+
+      // Self-verify synthesized config passes strict WireGuard parser checks
+      const validated = parseWireGuardConfig(rawWireGuardConfig);
+
+      return {
+        deviceId: data?.id || installId,
+        rawWireGuardConfig,
+        endpointHost: validated.endpointHost,
+        exitLabel: "Cloudflare WARP (Nearest PoP)",
+        v4Address: validV4.split("/")[0],
+        v6Address: validV6 ? validV6.split("/")[0] : "",
+      };
+    } finally {
+      clearTimeout(timeout);
     }
-
-    const addresses = [
-      v4.includes("/") ? v4 : `${v4}/32`,
-      ...(v6 ? [v6.includes("/") ? v6 : `${v6}/128`] : []),
-    ];
-
-    const rawWireGuardConfig = [
-      "[Interface]",
-      `PrivateKey = ${keys.privateKey}`,
-      `Address = ${addresses.join(", ")}`,
-      "DNS = 1.1.1.1",
-      "MTU = 1280",
-      "",
-      "[Peer]",
-      `PublicKey = ${peerPubKey}`,
-      `Endpoint = ${endpointNormalized}`,
-      "AllowedIPs = 0.0.0.0/0, ::/0",
-      "PersistentKeepalive = 25",
-      "",
-    ].join("\n");
-
-    const endpointHost = endpointNormalized.split(":")[0] || "engage.cloudflareclient.com";
-
-    return {
-      deviceId: data?.id || installId,
-      rawWireGuardConfig,
-      endpointHost,
-      exitLabel: "Cloudflare WARP (Nearest PoP)",
-      v4Address: v4,
-      v6Address: v6,
-    };
-  } finally {
-    clearTimeout(timeout);
   }
+
+  throw new Error("WARP registration exhausted retries.");
 }

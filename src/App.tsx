@@ -3365,7 +3365,14 @@ export const App: React.FC = () => {
                       {vpnLeakReport.exitIp && (
                         <span className="vpn-leak-chip">
                           Exit IP: {vpnLeakReport.exitIp} {vpnLeakReport.country ? `(${vpnLeakReport.country})` : ""}
+                          {typeof vpnLeakReport.latencyMs === "number" ? ` • ${vpnLeakReport.latencyMs}ms` : ""}
                         </span>
+                      )}
+                      {vpnLeakReport.isTorVerified && (
+                        <span className="vpn-leak-chip">Tor Exit Verified</span>
+                      )}
+                      {vpnLeakReport.org && !vpnLeakReport.isTorVerified && (
+                        <span className="vpn-leak-chip">{vpnLeakReport.org}</span>
                       )}
                       {vpnLeakReport.warnings.length > 0 && (
                         <div style={{ width: "100%", color: "var(--text-muted)" }}>

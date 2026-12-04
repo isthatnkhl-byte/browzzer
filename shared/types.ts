@@ -372,6 +372,8 @@ export interface VpnLeakCheckResult {
   exitIp?: string;
   country?: string;
   org?: string;
+  latencyMs?: number;
+  isTorVerified?: boolean;
   proxyActive: boolean;
   proxyRule?: string;
   dnsIsolated: boolean;

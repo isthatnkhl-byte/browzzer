@@ -195,6 +195,7 @@ export class VpnManager {
   private readonly spawnImpl: typeof spawn;
   private readonly activeTunnels = new Map<string, ActiveTunnelRuntime>();
   private readonly lastStatusByWs = new Map<string, VpnWorkspaceStatus>();
+  private inflightWarpRegistration: Promise<VpnProfile> | null = null;
 
   constructor(opts: VpnManagerOptions) {
     this.opts = opts;
@@ -232,6 +233,7 @@ export class VpnManager {
         exitCountry: tunnel.exitCountry,
         bootstrapProgress: tunnel.bootstrapProgress,
         localSocksPort: tunnel.socksPort,
+        latencyMs: tunnel.lastLeakCheck?.latencyMs,
         killSwitchActive: this.killSwitch.isEngaged(tunnel.session),
         killSwitchBlockedCount: this.killSwitch.getBlockedCount(tunnel.session),
         webrtcStrict: tunnel.webrtcStrict,
@@ -294,15 +296,23 @@ export class VpnManager {
   }
 
   async registerWarp(): Promise<VpnProfile> {
-    const reg = await registerAnonymousWarpProfile({ fetchFn: this.opts.fetchFn });
-    const saved = this.keyStore.saveProfile({
-      name: "Cloudflare WARP (Free)",
-      backend: "warp",
-      rawConfig: reg.rawWireGuardConfig,
-      exitLabel: reg.exitLabel,
+    if (this.inflightWarpRegistration) {
+      return await this.inflightWarpRegistration;
+    }
+    this.inflightWarpRegistration = (async () => {
+      const reg = await registerAnonymousWarpProfile({ fetchFn: this.opts.fetchFn });
+      const saved = this.keyStore.saveProfile({
+        name: "Cloudflare WARP (Free)",
+        backend: "warp",
+        rawConfig: reg.rawWireGuardConfig,
+        exitLabel: reg.exitLabel,
+      });
+      this.emitState();
+      return saved.profile;
+    })().finally(() => {
+      this.inflightWarpRegistration = null;
     });
-    this.emitState();
-    return saved.profile;
+    return await this.inflightWarpRegistration;
   }
 
   importWireGuardProfile(rawConfig: string, name?: string): {
@@ -677,9 +687,14 @@ export class VpnManager {
     const warnings: string[] = [];
 
     let resolvedProxy = "";
+    let localBypassLeaked = false;
     if (targetSession && typeof targetSession.resolveProxy === "function") {
       try {
         resolvedProxy = await targetSession.resolveProxy("https://cloudflare.com/");
+        const localResolved = await targetSession.resolveProxy("http://127.0.0.1/");
+        if (runtime && localResolved.trim().toUpperCase().startsWith("DIRECT")) {
+          localBypassLeaked = true;
+        }
       } catch {
         resolvedProxy = "";
       }
@@ -688,9 +703,12 @@ export class VpnManager {
     const proxyActive = Boolean(
       runtime &&
         runtime.phase === "connected" &&
+        !localBypassLeaked &&
         resolvedProxy.includes(`127.0.0.1:${runtime.socksPort}`),
     );
-    if (runtime && !proxyActive) {
+    if (runtime && localBypassLeaked) {
+      warnings.push("Localhost proxy bypass detected; local network probes could escape tunnel.");
+    } else if (runtime && !proxyActive) {
       warnings.push("Session proxy does not resolve to the active loopback SOCKS5 port.");
     }
 
@@ -706,8 +724,11 @@ export class VpnManager {
         ),
     );
 
+    // Inside Incognito, networkConfig isn't persisted to disk, so active tunnel runtime state determines isolation.
     const dnsIsolated = Boolean(
-      runtime ? netCfg?.vpnMode && netCfg.vpnMode !== "off" : netCfg?.dohPreset !== "system",
+      runtime
+        ? runtime.phase === "connected" || Boolean(netCfg?.vpnMode && netCfg.vpnMode !== "off")
+        : Boolean(netCfg?.dohPreset && netCfg.dohPreset !== "system"),
     );
     const webrtcStrict = isIncognitoWorkspace(workspaceId) || (runtime ? runtime.webrtcStrict : false);
     const killSwitchArmed = Boolean(runtime?.killSwitch);
@@ -715,23 +736,65 @@ export class VpnManager {
     let exitIp: string | undefined;
     let country: string | undefined;
     let org: string | undefined;
+    let latencyMs: number | undefined;
+    let isTorVerified: boolean | undefined;
 
-    if (targetSession && typeof (targetSession as unknown as { fetch?: typeof fetch }).fetch === "function") {
-      try {
-        const res = await (targetSession as unknown as { fetch: typeof fetch }).fetch(
-          "https://1.1.1.1/cdn-cgi/trace",
-          { signal: AbortSignal.timeout(8000) },
-        );
-        if (res.ok) {
-          const trace = parseCloudflareTrace(await res.text());
-          exitIp = trace.ip;
-          country = trace.loc;
-          if (trace.warp && trace.warp !== "off") {
-            org = `Cloudflare WARP (${trace.warp})`;
+    const sessionFetch = (targetSession as unknown as { fetch?: typeof fetch } | null)?.fetch;
+    if (typeof sessionFetch === "function") {
+      const tProbeStart = performance.now();
+      let probeHandled = false;
+
+      if (runtime?.backend === "tor") {
+        try {
+          const torRes = await sessionFetch.call(
+            targetSession,
+            "https://check.torproject.org/api/ip",
+            { signal: AbortSignal.timeout(8000) },
+          );
+          if (torRes.ok) {
+            const torJson = (await torRes.json()) as { IsTor?: boolean; IP?: string };
+            latencyMs = Math.max(1, Math.round(performance.now() - tProbeStart));
+            if (typeof torJson.IP === "string" && net.isIP(torJson.IP) !== 0) {
+              exitIp = torJson.IP;
+            }
+            if (torJson.IsTor === true) {
+              isTorVerified = true;
+              org = "Tor Exit Consensus";
+              probeHandled = true;
+            } else if (torJson.IsTor === false) {
+              isTorVerified = false;
+              warnings.push("Tor consensus check reported exit IP is not routed via Tor.");
+              probeHandled = true;
+            }
           }
+        } catch {
+          // Fall back to Cloudflare trace inside the same tunnel session
         }
-      } catch {
-        warnings.push("Exit IP probe failed (offline or blocked by kill switch).");
+      }
+
+      if (!probeHandled) {
+        try {
+          const res = await sessionFetch.call(
+            targetSession,
+            "https://1.1.1.1/cdn-cgi/trace",
+            { signal: AbortSignal.timeout(8000) },
+          );
+          if (res.ok) {
+            latencyMs = Math.max(1, Math.round(performance.now() - tProbeStart));
+            const trace = parseCloudflareTrace(await res.text());
+            if (trace.ip && net.isIP(trace.ip) !== 0) {
+              exitIp = trace.ip;
+            }
+            country = trace.loc;
+            if (trace.warp && trace.warp !== "off") {
+              org = `Cloudflare WARP (${trace.warp})`;
+            } else if (runtime?.backend === "warp" && trace.warp === "off") {
+              warnings.push("Cloudflare trace reports warp=off; traffic is not traversing WARP edge.");
+            }
+          }
+        } catch {
+          warnings.push("Exit IP probe failed (offline or blocked by kill switch).");
+        }
       }
     }
 
@@ -743,6 +806,8 @@ export class VpnManager {
       exitIp,
       country,
       org,
+      latencyMs,
+      isTorVerified,
       proxyActive,
       proxyRule: resolvedProxy || undefined,
       dnsIsolated,
