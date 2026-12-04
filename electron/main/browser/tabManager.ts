@@ -16,22 +16,23 @@ import {
   type Session,
   type WebContents,
 } from "electron";
-import type {
-  AgentCursorState,
-  BrowserSettings,
-  GroupLayoutPreset,
-  GroupRatios,
-  LayoutViewportRect,
-  NavigationErrorInfo,
-  PageControl,
-  PeekState,
-  PersistedTabGroupRecord,
-  PersistedTabRecord,
-  PwaCandidate,
-  SavedSessionCollection,
-  TabCleanupResult,
-  TabGroupRecord,
-  TabSnapshot,
+import {
+  isIncognitoWorkspace,
+  type AgentCursorState,
+  type BrowserSettings,
+  type GroupLayoutPreset,
+  type GroupRatios,
+  type LayoutViewportRect,
+  type NavigationErrorInfo,
+  type PageControl,
+  type PeekState,
+  type PersistedTabGroupRecord,
+  type PersistedTabRecord,
+  type PwaCandidate,
+  type SavedSessionCollection,
+  type TabCleanupResult,
+  type TabGroupRecord,
+  type TabSnapshot,
 } from "../../../shared/types";
 import {
   DriveController,
@@ -1512,6 +1513,7 @@ export class TabPoolManager {
   private readonly onWorkspaceFocused?: (workspaceId: string) => void;
   private readonly onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
   private readonly onPeekStateChanged?: (state: PeekState) => void;
+  private readonly onLastIncognitoTabClosed?: () => void;
   private peekView: WebContentsView | null = null;
   private peekBounds: LayoutViewportRect | null = null;
   private peekState: PeekState = {
@@ -1556,6 +1558,7 @@ export class TabPoolManager {
     onWorkspaceFocused?: (workspaceId: string) => void;
     onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
     onPeekStateChanged?: (state: PeekState) => void;
+    onLastIncognitoTabClosed?: () => void;
   }) {
     this.window = opts.window;
     this.tabPreloadPath = opts.tabPreloadPath;
@@ -1574,6 +1577,7 @@ export class TabPoolManager {
     this.onWorkspaceFocused = opts.onWorkspaceFocused;
     this.onDomReady = opts.onDomReady;
     this.onPeekStateChanged = opts.onPeekStateChanged;
+    this.onLastIncognitoTabClosed = opts.onLastIncognitoTabClosed;
     this.window.once("closed", () => {
       this.closePeek();
       this.flushBrowseTime(); // flush remaining time on window close
@@ -2128,7 +2132,8 @@ export class TabPoolManager {
       this.closePeek();
     }
     const tabWsId = tab.workspaceId;
-    if (tab.currentUrl && tab.currentUrl !== "browzzer://newtab") {
+    const incognitoTab = isIncognitoWorkspace(tabWsId);
+    if (!incognitoTab && tab.currentUrl && tab.currentUrl !== "browzzer://newtab") {
       this.closedTabs.push({
         url: tab.currentUrl,
         title: tab.currentTitle,
@@ -2187,12 +2192,72 @@ export class TabPoolManager {
     await tab.destroy();
 
     if (remainingWsIds.length === 0 && tabWsId === this.getActiveWorkspaceId()) {
+      if (incognitoTab) {
+        this.onLastIncognitoTabClosed?.();
+        return true;
+      }
       this.createTab({ url: "browzzer://newtab", workspaceId: tabWsId, focus: true });
+      return true;
+    }
+    if (remainingWsIds.length === 0 && incognitoTab) {
+      this.onLastIncognitoTabClosed?.();
       return true;
     }
     this.relayout();
     this.onTabsChanged();
     return true;
+  }
+
+  hasTabsInWorkspace(workspaceId: string): boolean {
+    for (const tab of this.tabs.values()) {
+      if (tab.workspaceId === workspaceId) return true;
+    }
+    return false;
+  }
+
+  async closeWorkspaceTabs(workspaceId: string): Promise<void> {
+    if (this.peekState.isOpen && this.peekState.sourceTabId) {
+      const src = this.tabs.get(this.peekState.sourceTabId);
+      if (!src || src.workspaceId === workspaceId) {
+        this.closePeek();
+      }
+    }
+    const targetIds = this.tabOrder.filter(
+      (id) => this.tabs.get(id)?.workspaceId === workspaceId,
+    );
+    if (targetIds.length === 0) {
+      this.lastActiveTabByWorkspace.delete(workspaceId);
+      this.lastActiveGroupByWorkspace.delete(workspaceId);
+      return;
+    }
+    for (const id of targetIds) {
+      const tab = this.tabs.get(id);
+      if (!tab) continue;
+      this.tabs.delete(id);
+      const idx = this.tabOrder.indexOf(id);
+      if (idx >= 0) this.tabOrder.splice(idx, 1);
+      if (this.splitTabId === id) this.splitTabId = null;
+      this.detachTabFromOtherGroups(id);
+      if (this.activeTabId === id) this.activeTabId = null;
+      try {
+        if (tab.view && !this.window.isDestroyed()) {
+          this.window.contentView.removeChildView(tab.view);
+        }
+      } catch {
+        // Ignore
+      }
+      await tab.destroy();
+    }
+    this.lastActiveTabByWorkspace.delete(workspaceId);
+    this.lastActiveGroupByWorkspace.delete(workspaceId);
+    for (let i = this.closedTabs.length - 1; i >= 0; i -= 1) {
+      if (this.closedTabs[i].workspaceId === workspaceId) {
+        this.closedTabs.splice(i, 1);
+      }
+    }
+    this.syncActiveGroupView();
+    this.relayout();
+    this.onTabsChanged();
   }
 
   reopenClosedTab(): TabRuntime | null {
@@ -2264,6 +2329,9 @@ export class TabPoolManager {
   moveTabToWorkspace(tabId: string, targetWorkspaceId: string): boolean {
     const tab = this.tabs.get(tabId);
     if (!tab || tab.workspaceId === targetWorkspaceId) return false;
+    if (isIncognitoWorkspace(tab.workspaceId) || isIncognitoWorkspace(targetWorkspaceId)) {
+      return false;
+    }
 
     const sourceWsId = tab.workspaceId;
     const sourceWsBefore = this.tabOrder.filter(
@@ -2420,7 +2488,7 @@ export class TabPoolManager {
     tabGroups: PersistedTabGroupRecord[];
     activeTabIndexByWorkspace: Record<string, number>;
   } {
-    const ordered = this.listTabs();
+    const ordered = this.listTabs().filter((t) => !isIncognitoWorkspace(t.workspaceId));
     const idToIndex = new Map<string, number>();
     ordered.forEach((t, i) => idToIndex.set(t.id, i));
 

@@ -126,6 +126,23 @@ export function getWorkspaceSession(workspaceId: string): Session {
   return session.fromPartition(`persist:ws-${workspaceId}`);
 }
 
+let activeIncognitoPartition = `browzzer-incognito-${Date.now()}-init`;
+
+/** Ephemeral in-memory Chromium session partition (no `persist:` => zero disk cookies/cache/IndexedDB). */
+export function getIncognitoSession(): Session {
+  return session.fromPartition(activeIncognitoPartition);
+}
+
+/** Wipe all in-memory storage/cookies/cache/auth from the active Incognito partition and rotate partition ID. */
+export async function clearAndRotateIncognitoSession(): Promise<void> {
+  const prev = session.fromPartition(activeIncognitoPartition);
+  activeIncognitoPartition = `browzzer-incognito-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  await prev.clearStorageData().catch(() => {});
+  await prev.clearCache().catch(() => {});
+  await prev.clearAuthCache().catch(() => {});
+  await prev.clearHostResolverCache().catch(() => {});
+}
+
 export function getWorkspacePartitionDir(userDataDir: string, workspaceId: string): string {
   return path.join(userDataDir, "Partitions", `ws-${workspaceId}`);
 }

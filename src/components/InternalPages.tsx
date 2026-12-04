@@ -25,6 +25,7 @@ import type {
 import {
   IconArrowRight,
   IconClock,
+  IconIncognito,
   IconPlus,
   IconSearch,
   IconSliders,
@@ -70,6 +71,8 @@ interface InternalPagesProps {
   vaultEncryptionAvailable?: boolean;
   onDeleteVaultEntry?: (entryId: string) => void;
   onCopyVaultPassword?: (entryId: string) => void;
+  isIncognito?: boolean;
+  onExitIncognito?: () => void;
 }
 
 const ACCENTS: Array<{ id: BrowserSettings["accentPreset"]; label: string; hex: string }> = [
@@ -190,6 +193,8 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   vaultEncryptionAvailable = true,
   onDeleteVaultEntry,
   onCopyVaultPassword,
+  isIncognito = false,
+  onExitIncognito,
 }) => {
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
@@ -2537,6 +2542,137 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   ];
 
   const shortcutLabel = api?.platform === "darwin" ? "⌘K" : "Ctrl+K";
+
+  if (isIncognito) {
+    return (
+      <div className="uxp-newtab incognito-newtab">
+        <div className="uxp-page incognito-page">
+          <header className="uxp-header">
+            <button
+              type="button"
+              className="uxp-shield-pill"
+              title={`${adblock.blockedTotal.toLocaleString()} requests blocked • Click to toggle`}
+              onClick={() => api && void api.invoke("adblock:toggle", {})}
+            >
+              <span className={`uxp-glow-dot ${adblock.enabled ? "active" : "paused"}`} />
+              <span>{adblock.enabled ? "Adblock shield active" : "Shield paused"}</span>
+            </button>
+
+            <div className="uxp-header-actions">
+              {onExitIncognito && (
+                <button
+                  type="button"
+                  className="uxp-pill-btn active"
+                  onClick={onExitIncognito}
+                >
+                  <span>Exit Incognito & Erase Data</span>
+                </button>
+              )}
+            </div>
+          </header>
+
+          <main className="incognito-main">
+            <div className="incognito-hero">
+              <div className="incognito-emblem">
+                <IconIncognito size={44} />
+              </div>
+              <h1>You've gone Incognito</h1>
+              <p>
+                Now you can browse privately, and other people using this device won't see your
+                activity. Your logins, cookies, and open tabs stay active while this session runs,
+                then everything is completely erased when you exit Incognito or close the last private tab.
+              </p>
+            </div>
+
+            <div className="uxp-search-wrap">
+              <div className="uxp-search-neon-ring">
+                <form
+                  className="uxp-search-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
+                      selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
+                    } else if (query.trim()) {
+                      onNavigate(query.trim());
+                    }
+                  }}
+                >
+                  <span className="uxp-search-icon">
+                    <IconSearch size={15} />
+                  </span>
+                  <input
+                    value={query}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (newtabSuggestions.length === 0) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setSelectedNewtabIdx((i) =>
+                          i <= 0 ? newtabSuggestions.length - 1 : i - 1,
+                        );
+                      } else if (e.key === "Escape") {
+                        setSearchFocused(false);
+                        setSelectedNewtabIdx(-1);
+                      }
+                    }}
+                    placeholder={`Search ${settings.searchEngine === "google" ? "the web" : settings.searchEngine} privately or enter URL...`}
+                    aria-label="Private search or URL"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="uxp-kbd-btn"
+                    title="Open Command Palette (Ctrl+K)"
+                    onClick={() => api && void api.invoke("command-palette:open", {})}
+                  >
+                    {shortcutLabel}
+                  </button>
+                  <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
+                    <IconArrowRight size={14} />
+                  </button>
+                </form>
+              </div>
+              {newtabSuggestions.length > 0 && (
+                <div className="newtab-suggest-panel uxp-suggest-panel">
+                  <SuggestionList
+                    items={newtabSuggestions}
+                    selectedIndex={selectedNewtabIdx}
+                    onSelect={selectNewtabSuggestion}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="incognito-columns">
+              <div className="incognito-info-card">
+                <h3>Browzzer won't save:</h3>
+                <ul>
+                  <li>Your browsing history or browse-time statistics</li>
+                  <li>Cookies, cache, localStorage, IndexedDB, or service workers after closure</li>
+                  <li>Passkeys, vault passwords, or autofill form entries</li>
+                  <li>Closed-tab restore history or persisted session snapshots</li>
+                </ul>
+              </div>
+              <div className="incognito-info-card">
+                <h3>Your activity might still be visible to:</h3>
+                <ul>
+                  <li>Websites you visit and services you sign in to during this run</li>
+                  <li>Your employer, school, or network administrator</li>
+                  <li>Your internet service provider</li>
+                  <li>Files you explicitly save to your Downloads folder remain on disk</li>
+                </ul>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="uxp-newtab">

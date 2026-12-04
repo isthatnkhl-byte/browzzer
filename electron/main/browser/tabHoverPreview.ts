@@ -9,6 +9,7 @@ export interface TabHoverPreviewPayload {
   statusBadge?: string;
   memoryLabel?: string;
   isInternal?: boolean;
+  isIncognito?: boolean;
   isHibernated?: boolean;
   isGroup?: boolean;
   groupSummary?: string[];
@@ -38,13 +39,13 @@ const PREVIEW_HTML = `<!doctype html>
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: #171820;
+    background: #16171f;
     color: #f4f4f6;
     border: 1px solid rgba(255, 255, 255, 0.13);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
     opacity: 0;
     transform: translate3d(-4px, 0, 0);
-    transition: opacity 110ms cubic-bezier(0.16, 1, 0.3, 1), transform 130ms cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 95ms cubic-bezier(0.22, 1, 0.36, 1), transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .card.visible {
     opacity: 1;
@@ -56,12 +57,17 @@ const PREVIEW_HTML = `<!doctype html>
     border-color: rgba(0, 0, 0, 0.12);
     box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
   }
+  .card.incognito {
+    background: #14161d;
+    color: #eef1f7;
+    border-color: rgba(148, 163, 184, 0.28);
+  }
   .thumb-wrap {
     position: relative;
     width: 100%;
     flex: 1;
     min-height: 0;
-    background: #101116;
+    background: linear-gradient(160deg, rgba(255, 255, 255, 0.03), rgba(0, 0, 0, 0.26));
     overflow: hidden;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
@@ -69,7 +75,7 @@ const PREVIEW_HTML = `<!doctype html>
     justify-content: center;
   }
   .card.light .thumb-wrap {
-    background: #f4f4f7;
+    background: linear-gradient(160deg, #f8f7fc, #eef0f6);
     border-bottom-color: rgba(0, 0, 0, 0.08);
   }
   .thumb-wrap.hidden {
@@ -86,44 +92,42 @@ const PREVIEW_HTML = `<!doctype html>
     width: 100%;
     height: 100%;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 14px;
-    text-align: center;
+    gap: 10px;
+    padding: 10px 14px;
   }
   .thumb-placeholder-icon {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    flex-shrink: 0;
   }
   .card.light .thumb-placeholder-icon {
-    background: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.08);
+    background: rgba(0, 0, 0, 0.045);
+    border-color: rgba(0, 0, 0, 0.09);
   }
   .thumb-placeholder-icon img {
-    width: 18px;
-    height: 18px;
+    width: 17px;
+    height: 17px;
     object-fit: contain;
     border-radius: 4px;
   }
   .thumb-placeholder-label {
     font-size: 11px;
     font-weight: 500;
-    color: rgba(255, 255, 255, 0.52);
-    max-width: 100%;
+    color: rgba(255, 255, 255, 0.65);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .card.light .thumb-placeholder-label {
-    color: rgba(20, 20, 23, 0.56);
+    color: rgba(20, 20, 23, 0.65);
   }
   .group-list {
     width: 100%;
@@ -136,50 +140,55 @@ const PREVIEW_HTML = `<!doctype html>
   }
   .group-row {
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.78);
+    color: rgba(255, 255, 255, 0.8);
     padding: 4px 8px;
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(255, 255, 255, 0.055);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .card.light .group-row {
-    color: rgba(20, 20, 23, 0.8);
+    color: rgba(20, 20, 23, 0.82);
     background: rgba(0, 0, 0, 0.045);
   }
   .meta {
-    padding: 9px 11px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
     flex-shrink: 0;
+  }
+  .meta.compact-only {
+    height: 100%;
+    justify-content: center;
+    padding: 11px 13px;
   }
   .meta-top {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     min-width: 0;
   }
   .favicon {
-    width: 14px;
-    height: 14px;
-    border-radius: 3px;
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
     object-fit: contain;
     flex-shrink: 0;
   }
-  .favicon-fallback {
-    width: 14px;
-    height: 14px;
-    border-radius: 4px;
+  .favicon-svg {
+    width: 16px;
+    height: 16px;
     flex-shrink: 0;
-    border: 1.5px solid currentColor;
-    opacity: 0.45;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .title {
     flex: 1;
     min-width: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     line-height: 1.25;
     white-space: nowrap;
@@ -189,18 +198,18 @@ const PREVIEW_HTML = `<!doctype html>
   .badge {
     font-size: 9.5px;
     font-weight: 600;
-    padding: 1.5px 6px;
+    padding: 2px 7px;
     border-radius: 999px;
     flex-shrink: 0;
     letter-spacing: 0.02em;
   }
   .url {
-    font-size: 10.5px;
+    font-size: 11px;
     color: #9ca3af;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    padding-left: 21px;
+    padding-left: 24px;
   }
   .card.light .url {
     color: #6b7280;
@@ -217,10 +226,10 @@ const PREVIEW_HTML = `<!doctype html>
       </div>
       <div id="groupList" class="group-list" style="display:none"></div>
     </div>
-    <div class="meta">
+    <div id="metaBox" class="meta">
       <div class="meta-top">
         <img id="faviconImg" class="favicon" alt="" style="display:none" />
-        <span id="faviconFallback" class="favicon-fallback"></span>
+        <span id="faviconSvg" class="favicon-svg" style="display:none"></span>
         <span id="titleEl" class="title"></span>
         <span id="badgeEl" class="badge" style="display:none"></span>
       </div>
@@ -228,6 +237,11 @@ const PREVIEW_HTML = `<!doctype html>
     </div>
   </div>
   <script>
+    var BZ_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#F5EFE2" stroke="#DDD3BE" stroke-width="0.9"/><text x="12" y="15.8" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="800" fill="#111111">Bz</text></svg>';
+    var GLOBE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.8" ry="9"/><line x1="3.4" y1="12" x2="20.6" y2="12"/></svg>';
+    var INCOGNITO_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-5.5a1.5 1.5 0 0 1 1.4-1h7.2a1.5 1.5 0 0 1 1.4 1L19 11"/><circle cx="8" cy="16.5" r="2.5"/><circle cx="16" cy="16.5" r="2.5"/><path d="M10.5 16.5h3"/></svg>';
+    var MOON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>';
+
     window.__setPreview = function(data) {
       var card = document.getElementById("card");
       var thumbWrap = document.getElementById("thumbWrap");
@@ -236,8 +250,9 @@ const PREVIEW_HTML = `<!doctype html>
       var phIcon = document.getElementById("phIcon");
       var phLabel = document.getElementById("phLabel");
       var groupList = document.getElementById("groupList");
+      var metaBox = document.getElementById("metaBox");
       var favImg = document.getElementById("faviconImg");
-      var favFb = document.getElementById("faviconFallback");
+      var favSvg = document.getElementById("faviconSvg");
       var titleEl = document.getElementById("titleEl");
       var badgeEl = document.getElementById("badgeEl");
       var urlEl = document.getElementById("urlEl");
@@ -247,15 +262,24 @@ const PREVIEW_HTML = `<!doctype html>
         return;
       }
 
-      card.classList.toggle("light", data.theme === "light");
+      card.classList.toggle("light", data.theme === "light" && !data.isIncognito);
+      card.classList.toggle("incognito", Boolean(data.isIncognito));
+      var accent = data.isIncognito ? "#94a3b8" : (data.accentHex || "#8b5cf6");
+      card.style.boxShadow = "inset 0 2px 0 0 " + accent + ", 0 12px 30px rgba(0, 0, 0, 0.48)";
+
       titleEl.textContent = data.title || "Untitled";
       urlEl.textContent = data.memoryLabel ? (data.url ? data.url + "  •  " + data.memoryLabel : data.memoryLabel) : (data.url || "");
 
       if (data.statusBadge) {
         badgeEl.textContent = data.statusBadge;
         badgeEl.style.display = "inline-block";
-        badgeEl.style.color = data.accentHex || "#8b5cf6";
-        badgeEl.style.background = (data.accentHex || "#8b5cf6") + "24";
+        badgeEl.style.color = accent;
+        badgeEl.style.background = accent + "24";
+      } else if (data.isInternal) {
+        badgeEl.textContent = data.isIncognito ? "Private" : "Browzzer";
+        badgeEl.style.display = "inline-block";
+        badgeEl.style.color = accent;
+        badgeEl.style.background = accent + "20";
       } else {
         badgeEl.style.display = "none";
       }
@@ -264,20 +288,24 @@ const PREVIEW_HTML = `<!doctype html>
       if (hasFav) {
         favImg.src = data.faviconUrl;
         favImg.style.display = "block";
-        favFb.style.display = "none";
+        favSvg.style.display = "none";
       } else {
         favImg.style.display = "none";
-        favFb.style.display = "inline-block";
+        favSvg.style.display = "inline-flex";
+        favSvg.style.color = data.isIncognito ? "#cbd5e1" : (data.theme === "light" ? "#475569" : "#a1a1aa");
+        favSvg.innerHTML = data.isIncognito ? INCOGNITO_SVG : (data.isInternal ? BZ_SVG : GLOBE_SVG);
       }
 
       if (data.imageDataUrl && data.imageDataUrl.startsWith("data:image/")) {
         thumbWrap.classList.remove("hidden");
+        metaBox.classList.remove("compact-only");
         thumbImg.src = data.imageDataUrl;
         thumbImg.style.display = "block";
         thumbPh.style.display = "none";
         groupList.style.display = "none";
       } else if (data.isGroup && Array.isArray(data.groupSummary) && data.groupSummary.length > 0) {
         thumbWrap.classList.remove("hidden");
+        metaBox.classList.remove("compact-only");
         thumbImg.style.display = "none";
         thumbPh.style.display = "none";
         groupList.style.display = "flex";
@@ -288,8 +316,15 @@ const PREVIEW_HTML = `<!doctype html>
           row.textContent = data.groupSummary[i];
           groupList.appendChild(row);
         }
+      } else if (data.isInternal) {
+        thumbWrap.classList.add("hidden");
+        metaBox.classList.add("compact-only");
+        thumbImg.style.display = "none";
+        thumbPh.style.display = "none";
+        groupList.style.display = "none";
       } else {
         thumbWrap.classList.remove("hidden");
+        metaBox.classList.remove("compact-only");
         thumbImg.style.display = "none";
         groupList.style.display = "none";
         thumbPh.style.display = "flex";
@@ -300,18 +335,15 @@ const PREVIEW_HTML = `<!doctype html>
           img.alt = "";
           phIcon.appendChild(img);
         } else {
-          var dot = document.createElement("span");
-          dot.style.width = "10px";
-          dot.style.height = "10px";
-          dot.style.borderRadius = "999px";
-          dot.style.background = data.accentHex || "#8b5cf6";
-          phIcon.appendChild(dot);
+          var iconWrap = document.createElement("span");
+          iconWrap.style.display = "inline-flex";
+          iconWrap.style.color = data.isIncognito ? "#cbd5e1" : accent;
+          iconWrap.innerHTML = data.isHibernated ? MOON_SVG : (data.isIncognito ? INCOGNITO_SVG : GLOBE_SVG);
+          phIcon.appendChild(iconWrap);
         }
         phLabel.textContent = data.isHibernated
-          ? "Sleeping tab"
-          : data.isInternal
-            ? "Browzzer page"
-            : "Preview available once viewed";
+          ? "Sleeping — RAM saved"
+          : (data.url || "Active webpage");
       }
 
       requestAnimationFrame(function() {
@@ -395,7 +427,12 @@ export class TabHoverPreviewController {
 
     const { width: winW, height: winH } = this.window.getContentBounds();
     const cardW = 264;
-    const cardH = payload.imageDataUrl || payload.isGroup ? 196 : 162;
+    const cardH =
+      payload.imageDataUrl || payload.isGroup
+        ? 196
+        : payload.isInternal
+          ? 70
+          : 112;
 
     const rawX =
       placement === "bottom"

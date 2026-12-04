@@ -1,21 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import type {
-  BookmarkRecord,
-  BrowseTimeRecord,
-  BrowserSettings,
-  ClearHistoryOptions,
-  DownloadRecord,
-  HistoryRecord,
-  InstalledWebApp,
-  PermissionDecision,
-  PersistedTabGroupRecord,
-  PersistedTabRecord,
-  SavedSessionCollection,
-  SitePermissionKind,
-  Workspace,
-  WorkspaceFavorite,
+import {
+  INCOGNITO_WORKSPACE_ID,
+  isIncognitoWorkspace,
+  type BookmarkRecord,
+  type BrowseTimeRecord,
+  type BrowserSettings,
+  type ClearHistoryOptions,
+  type DownloadRecord,
+  type HistoryRecord,
+  type InstalledWebApp,
+  type PermissionDecision,
+  type PersistedTabGroupRecord,
+  type PersistedTabRecord,
+  type SavedSessionCollection,
+  type SitePermissionKind,
+  type Workspace,
+  type WorkspaceFavorite,
 } from "../../../shared/types";
 
 export interface AgentVisitEntry {
@@ -190,18 +192,25 @@ export class AppStore {
         const persistedTabs: PersistedTabRecord[] = Array.isArray(parsed.persistedTabs)
           ? parsed.persistedTabs.filter(
               (t): t is PersistedTabRecord =>
-                Boolean(t && typeof t.url === "string" && typeof t.workspaceId === "string"),
+                Boolean(
+                  t &&
+                    typeof t.url === "string" &&
+                    typeof t.workspaceId === "string" &&
+                    !isIncognitoWorkspace(t.workspaceId),
+                ),
             )
           : [];
         const rawWorkspaces =
           Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0
-            ? [...parsed.workspaces]
+            ? parsed.workspaces.filter((w) => !isIncognitoWorkspace(w.id))
             : DEFAULT_WORKSPACES.map((w) => ({ ...w }));
         if (!rawWorkspaces.some((w) => w.id === "ws-general")) {
           rawWorkspaces.unshift({ ...DEFAULT_WORKSPACES[0] });
         }
         const activeWorkspaceId =
-          parsed.activeWorkspaceId && rawWorkspaces.some((w) => w.id === parsed.activeWorkspaceId)
+          parsed.activeWorkspaceId &&
+          !isIncognitoWorkspace(parsed.activeWorkspaceId) &&
+          rawWorkspaces.some((w) => w.id === parsed.activeWorkspaceId)
             ? parsed.activeWorkspaceId
             : rawWorkspaces[0].id;
 
@@ -347,6 +356,13 @@ export class AppStore {
 
   getSettings(workspaceId?: string): BrowserSettings {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) {
+      const base = this.data.workspaceSettings[this.data.activeWorkspaceId] ?? this.data.settings;
+      return {
+        ...cloneSettings(base),
+        theme: "dark",
+      };
+    }
     if (!this.data.workspaceSettings[wsId]) {
       this.data.workspaceSettings[wsId] = cloneSettings();
     }
@@ -365,6 +381,9 @@ export class AppStore {
       websiteZoom: patch.websiteZoom ? { ...patch.websiteZoom } : current.websiteZoom,
       ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
     };
+    if (isIncognitoWorkspace(wsId)) {
+      return updated;
+    }
     this.data.workspaceSettings[wsId] = updated;
     if (wsId === this.data.activeWorkspaceId) {
       this.data.settings = updated;
@@ -516,18 +535,25 @@ export class AppStore {
     activeTabIndexByWorkspace: Record<string, number>,
     tabGroups: PersistedTabGroupRecord[] = [],
   ): void {
-    this.data.persistedTabs = tabs.map((t) => ({ ...t }));
-    this.data.persistedTabGroups = tabGroups.map((g) => ({
-      ...g,
-      tabIndices: [...g.tabIndices],
-      ratios: { ...g.ratios },
-    }));
-    this.data.activeTabIndexByWorkspace = { ...activeTabIndexByWorkspace };
+    this.data.persistedTabs = tabs
+      .filter((t) => !isIncognitoWorkspace(t.workspaceId))
+      .map((t) => ({ ...t }));
+    this.data.persistedTabGroups = tabGroups
+      .filter((g) => !isIncognitoWorkspace(g.workspaceId))
+      .map((g) => ({
+        ...g,
+        tabIndices: [...g.tabIndices],
+        ratios: { ...g.ratios },
+      }));
+    const filteredActiveIndex = { ...activeTabIndexByWorkspace };
+    delete filteredActiveIndex[INCOGNITO_WORKSPACE_ID];
+    this.data.activeTabIndexByWorkspace = filteredActiveIndex;
     this.scheduleFlush();
   }
 
   getSavedSessions(workspaceId?: string): SavedSessionCollection[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return [];
     if (!this.data.workspaceSavedSessions[wsId]) {
       this.data.workspaceSavedSessions[wsId] = [];
     }
@@ -556,6 +582,7 @@ export class AppStore {
         ratios: { ...g.ratios },
       })),
     };
+    if (isIncognitoWorkspace(wsId)) return created;
     list.unshift(created);
     if (list.length > 40) list.length = 40;
     this.scheduleFlush();
@@ -572,6 +599,9 @@ export class AppStore {
 
   getBookmarks(workspaceId?: string): BookmarkRecord[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) {
+      return this.data.workspaceBookmarks[this.data.activeWorkspaceId] ?? [];
+    }
     if (!this.data.workspaceBookmarks[wsId]) {
       this.data.workspaceBookmarks[wsId] = [];
     }
@@ -585,6 +615,9 @@ export class AppStore {
     folder?: string,
   ): { added: boolean; bookmarks: BookmarkRecord[] } {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) {
+      return { added: false, bookmarks: this.getBookmarks(wsId) };
+    }
     const list = this.getBookmarks(wsId);
     const existingIdx = list.findIndex((b) => b.url === url);
     if (existingIdx >= 0) {
@@ -683,6 +716,7 @@ export class AppStore {
     workspaceId?: string,
   ): Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>> {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return {};
     if (!this.data.workspaceSitePermissions[wsId]) {
       this.data.workspaceSitePermissions[wsId] = {};
     }
@@ -704,7 +738,9 @@ export class AppStore {
     decision: PermissionDecision,
     workspaceId?: string,
   ): Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>> {
-    const map = this.getSitePermissions(workspaceId);
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return {};
+    const map = this.getSitePermissions(wsId);
     if (!map[origin]) {
       map[origin] = {};
     }
@@ -721,7 +757,9 @@ export class AppStore {
   }
 
   clearSitePermissionsForOrigin(origin: string, workspaceId?: string): void {
-    const map = this.getSitePermissions(workspaceId);
+    const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return;
+    const map = this.getSitePermissions(wsId);
     if (map[origin]) {
       delete map[origin];
       this.scheduleFlush();
@@ -730,6 +768,7 @@ export class AppStore {
 
   removeBookmark(url: string, workspaceId?: string): BookmarkRecord[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return this.getBookmarks(wsId);
     const next = this.getBookmarks(wsId).filter((b) => b.url !== url);
     this.data.workspaceBookmarks[wsId] = next;
     if (wsId === this.data.activeWorkspaceId) this.data.bookmarks = next;
@@ -739,6 +778,7 @@ export class AppStore {
 
   getHistory(workspaceId?: string): HistoryRecord[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return [];
     if (!this.data.workspaceHistory[wsId]) {
       this.data.workspaceHistory[wsId] = [];
     }
@@ -747,6 +787,7 @@ export class AppStore {
 
   recordHistory(url: string, title: string, workspaceId?: string): HistoryRecord[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return [];
     const list = this.getHistory(wsId);
     if (!url || url.startsWith("browzzer://") || url === "about:blank") {
       return list;
@@ -1011,6 +1052,7 @@ export class AppStore {
 
   getBrowseTime(workspaceId?: string): Record<string, BrowseTimeRecord> {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return {};
     if (!this.data.workspaceBrowseTime[wsId]) {
       this.data.workspaceBrowseTime[wsId] = {};
     }
@@ -1029,6 +1071,7 @@ export class AppStore {
   ): void {
     if (!domain || durationMs <= 0) return;
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return;
     const map = this.getBrowseTime(wsId);
     const cleanFavicon = faviconUrl && faviconUrl.length < 2048 ? faviconUrl : undefined;
     const today = this.todayKey();
@@ -1067,6 +1110,7 @@ export class AppStore {
   recordBrowseVisit(domain: string, faviconUrl?: string, workspaceId?: string): void {
     if (!domain) return;
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return;
     const map = this.getBrowseTime(wsId);
     const cleanFavicon = faviconUrl && faviconUrl.length < 2048 ? faviconUrl : undefined;
     const today = this.todayKey();
@@ -1102,6 +1146,7 @@ export class AppStore {
 
   resetBrowseTime(workspaceId?: string): void {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return;
     this.data.workspaceBrowseTime[wsId] = {};
     if (wsId === this.data.activeWorkspaceId) this.data.browseTime = {};
     this.scheduleFlush();
@@ -1113,6 +1158,7 @@ export class AppStore {
 
   getFavorites(workspaceId?: string): WorkspaceFavorite[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return [];
     return this.data.workspaceFavorites[wsId] ?? [];
   }
 
@@ -1121,6 +1167,7 @@ export class AppStore {
     fav: { url: string; title: string; faviconUrl?: string; pinnedTabId?: string },
   ): WorkspaceFavorite[] {
     const wsId = this.resolveWorkspaceId(workspaceId);
+    if (isIncognitoWorkspace(wsId)) return [];
     const list = [...(this.data.workspaceFavorites[wsId] ?? [])];
     const existing = list.find((f) => f.url === fav.url);
     if (existing) {

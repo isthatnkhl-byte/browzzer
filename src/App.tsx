@@ -1,33 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AdblockStats,
-  BookmarkRecord,
-  BrowseTimeRecord,
-  BrowserSettings,
-  ChatLoopState,
-  DownloadRecord,
-  ExtensionInfo,
-  FindInPageState,
-  GroupLayoutPreset,
-  GroupRatios,
-  HistoryRecord,
-  InstalledWebApp,
-  IPCStateSnapshotMap,
-  PeekState,
-  PendingPermissionPrompt,
-  PendingVaultSavePrompt,
-  PermissionDecision,
-  SavedSessionCollection,
-  SitePermissionKind,
-  TabGroupRecord,
-  TabSnapshot,
-  UpdateState,
-  UserRequestAnswer,
-  UserRequestView,
-  VaultEntryView,
-  Workspace,
-  WorkspaceFavorite,
-  SmtcState,
+import {
+  INCOGNITO_WORKSPACE_ID,
+  isIncognitoWorkspace,
+  type AdblockStats,
+  type BookmarkRecord,
+  type BrowseTimeRecord,
+  type BrowserSettings,
+  type ChatLoopState,
+  type DownloadRecord,
+  type ExtensionInfo,
+  type FindInPageState,
+  type GroupLayoutPreset,
+  type GroupRatios,
+  type HistoryRecord,
+  type InstalledWebApp,
+  type IPCStateSnapshotMap,
+  type PeekState,
+  type PendingPermissionPrompt,
+  type PendingVaultSavePrompt,
+  type PermissionDecision,
+  type SavedSessionCollection,
+  type SitePermissionKind,
+  type TabGroupRecord,
+  type TabSnapshot,
+  type UpdateState,
+  type UserRequestAnswer,
+  type UserRequestView,
+  type VaultEntryView,
+  type Workspace,
+  type WorkspaceFavorite,
+  type SmtcState,
 } from "../shared/types";
 import {
   buildCombinedSuggestions,
@@ -58,6 +60,7 @@ import {
   IconForward,
   IconHistory,
   IconHome,
+  IconIncognito,
   IconKey,
   IconLayers,
   IconLayoutCols,
@@ -140,6 +143,7 @@ export const App: React.FC = () => {
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("ws-general");
+  const [incognitoActive, setIncognitoActive] = useState<boolean>(false);
   const [favorites, setFavorites] = useState<WorkspaceFavorite[]>([]);
   const [peekState, setPeekState] = useState<PeekState>({
     isOpen: false,
@@ -342,6 +346,7 @@ export const App: React.FC = () => {
       setActiveGroupId(data.activeGroupId ?? null);
       setWorkspaces(data.workspaces);
       setActiveWorkspaceId(data.activeWorkspaceId);
+      setIncognitoActive(Boolean(data.incognitoActive));
       setFavorites(data.favorites ?? []);
       setPendingWorkspaceSetup(data.pendingWorkspaceSetup ?? null);
     };
@@ -1167,9 +1172,13 @@ export const App: React.FC = () => {
   };
 
   const hideChromeForFocus = windowState.isHtmlFullscreen || focusMode;
+  const isIncognito = isIncognitoWorkspace(activeWorkspaceId);
 
   return (
-    <div className={`app-shell ${focusMode ? "focus-mode" : ""} ${isTopTabs ? "top-tabs" : ""}`}>
+    <div
+      className={`app-shell ${focusMode ? "focus-mode" : ""} ${isTopTabs ? "top-tabs" : ""}`}
+      data-incognito={isIncognito ? "true" : "false"}
+    >
       {/* Chrome-inspired Unified Top Tab Strip + Draggable Window Header (when tabLayout === "top") */}
       {!windowState.isHtmlFullscreen && isTopTabs && (
         <header className="top-tabstrip-header">
@@ -1196,6 +1205,35 @@ export const App: React.FC = () => {
               <BrowzzerEmblem size={16} />
               <IconChevronDown size={13} />
             </button>
+            {incognitoActive ? (
+              <div className={`top-incognito-pill ${isIncognito ? "active" : ""}`}>
+                <button
+                  className="top-incognito-switch"
+                  title={isIncognito ? "Incognito session active" : "Switch to running Incognito session"}
+                  onClick={() => void api.invoke("workspaces:select", { workspaceId: INCOGNITO_WORKSPACE_ID })}
+                >
+                  <IconIncognito size={13} />
+                  <span>Incognito</span>
+                </button>
+                <button
+                  className="top-incognito-exit"
+                  title="Close Incognito & erase all session data"
+                  aria-label="Exit Incognito"
+                  onClick={() => void api.invoke("incognito:close", {})}
+                >
+                  <IconClose size={10} />
+                </button>
+              </div>
+            ) : (
+              <button
+                className="top-util-chip"
+                title="Open Incognito Session (Ctrl+Shift+N)"
+                aria-label="Open Incognito Session"
+                onClick={() => void api.invoke("incognito:open", {})}
+              >
+                <IconIncognito size={14} />
+              </button>
+            )}
           </div>
 
           <div
@@ -1703,6 +1741,17 @@ export const App: React.FC = () => {
                   >
                     <IconPlus size={14} />
                   </button>
+                  {incognitoActive && (
+                    <button
+                      className={`rail-ws-btn rail-incognito-btn ${isIncognito ? "active" : ""}`}
+                      title={`Incognito Session (${tabCountsByWorkspace[INCOGNITO_WORKSPACE_ID] ?? 0} tabs)`}
+                      onClick={() =>
+                        void api.invoke("workspaces:select", { workspaceId: INCOGNITO_WORKSPACE_ID })
+                      }
+                    >
+                      <IconIncognito size={15} />
+                    </button>
+                  )}
                   <div className="rail-divider" />
                 </div>
               )}
@@ -1869,6 +1918,28 @@ export const App: React.FC = () => {
               <div className="rail-drag-spacer" />
 
               <button
+                className={`rail-util-btn rail-incognito-btn ${incognitoActive ? "has-session" : ""} ${isIncognito ? "active" : ""}`}
+                title={
+                  incognitoActive
+                    ? isIncognito
+                      ? "Exit Incognito & Erase Session"
+                      : "Switch to Running Incognito Session"
+                    : "Open Incognito Session (Ctrl+Shift+N)"
+                }
+                onClick={() => {
+                  if (isIncognito) {
+                    void api.invoke("incognito:close", {});
+                  } else if (incognitoActive) {
+                    void api.invoke("workspaces:select", { workspaceId: INCOGNITO_WORKSPACE_ID });
+                  } else {
+                    void api.invoke("incognito:open", {});
+                  }
+                }}
+              >
+                <IconIncognito size={15} />
+              </button>
+
+              <button
                 className={`rail-util-btn ${smtcState.status === "Playing" ? "active" : ""}`}
                 title="Windows Media Controller"
                 style={{ color: smtcState.status === "Playing" ? "#0a84ff" : undefined }}
@@ -1976,6 +2047,43 @@ export const App: React.FC = () => {
                     )}
                   </div>
                 ))}
+                <div className={`ws-item-wrap incognito ${isIncognito ? "active" : ""}`}>
+                  <button
+                    className={`ws-item ${isIncognito ? "active" : ""}`}
+                    onClick={() =>
+                      incognitoActive
+                        ? void api.invoke("workspaces:select", { workspaceId: INCOGNITO_WORKSPACE_ID })
+                        : void api.invoke("incognito:open", {})
+                    }
+                    title={
+                      incognitoActive
+                        ? "Incognito session (nothing saved after exit)"
+                        : "Open Incognito Session (Ctrl+Shift+N)"
+                    }
+                  >
+                    <span className="ws-incognito-badge">
+                      <IconIncognito size={13} />
+                    </span>
+                    <span style={{ fontSize: 12.5, fontWeight: isIncognito ? 600 : 500, flex: 1, textAlign: "left" }}>
+                      {incognitoActive ? "Incognito" : "New Incognito"}
+                    </span>
+                    {!incognitoActive && (
+                      <span className="ws-shortcut-hint">Ctrl+Shift+N</span>
+                    )}
+                  </button>
+                  {incognitoActive && (
+                    <button
+                      className="ws-clear-btn"
+                      title="Close Incognito and erase all session data"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void api.invoke("incognito:close", {});
+                      }}
+                    >
+                      Exit
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="ws-favorites-section">
                 <div className="section-label" style={{ marginTop: 4 }}>
@@ -2380,6 +2488,21 @@ export const App: React.FC = () => {
                 </button>
               )}
             </form>
+
+            {isIncognito && (
+              <div className="incognito-nav-pill" title="Nothing you browse is saved after exiting Incognito">
+                <IconIncognito size={13} />
+                <span>Incognito</span>
+                <button
+                  type="button"
+                  className="incognito-nav-exit"
+                  title="Exit Incognito & Erase Session"
+                  onClick={() => void api.invoke("incognito:close", {})}
+                >
+                  Exit
+                </button>
+              </div>
+            )}
 
             <button
               className={`icon-btn download-toolbar-btn ${activeDrawer === "downloads" ? "active" : ""} ${
@@ -4004,6 +4127,8 @@ export const App: React.FC = () => {
                                 installedApps={installedApps}
                                 workspaces={workspaces}
                                 browseTime={browseTime}
+                                isIncognito={isIncognito}
+                                onExitIncognito={() => void api.invoke("incognito:close", {})}
                                 onNavigate={(u) =>
                                   void api.invoke("tabs:navigate", { tabId: paneTab.id, input: u })
                                 }
@@ -4144,6 +4269,8 @@ export const App: React.FC = () => {
                     workspaces={workspaces}
                     updateState={updateState}
                     browseTime={browseTime}
+                    isIncognito={isIncognito}
+                    onExitIncognito={() => void api.invoke("incognito:close", {})}
                     onNavigate={navigateActive}
                     onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}
                     onSuggestSearch={async (q) => {

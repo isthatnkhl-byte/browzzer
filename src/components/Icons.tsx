@@ -545,3 +545,13 @@ export const IconArrowRight: React.FC<IconProps> = ({ size = 14 }) => (
     <polyline points="12 5 19 12 12 19" />
   </svg>
 );
+
+export const IconIncognito: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 11h18" />
+    <path d="M5 11l2.2-6.1A2 2 0 0 1 9.08 3.6h5.84a2 2 0 0 1 1.88 1.3L19 11" />
+    <circle cx="8" cy="16.5" r="3" />
+    <circle cx="16" cy="16.5" r="3" />
+    <path d="M11 16.5h2" />
+  </svg>
+);

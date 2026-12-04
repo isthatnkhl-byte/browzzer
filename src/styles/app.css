@@ -5114,3 +5114,246 @@ body.is-resizing-panes * {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
 }
+
+/* Chrome-grade Incognito theme & UI controls */
+.app-shell[data-incognito="true"] {
+  --accent: #94a3b8;
+  --accent-rgb: 148, 163, 184;
+  --accent-secondary: #cbd5e1;
+  --accent-secondary-rgb: 203, 213, 225;
+  --accent-soft: rgba(148, 163, 184, 0.16);
+  --bg-canvas: #13151a;
+  --bg-surface: #1b1e25;
+  --bg-sidebar: #16181f;
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --bg-active: rgba(148, 163, 184, 0.18);
+  --bg-input: #14171d;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-default: rgba(148, 163, 184, 0.28);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --uxp-bg-base: #0f1116;
+  --uxp-bg-top: #181c24;
+  --uxp-bg-bottom: #0d0f14;
+  --uxp-card-bg: rgba(26, 29, 36, 0.88);
+  --uxp-surface-bg: rgba(21, 24, 30, 0.96);
+  --uxp-text: #f8fafc;
+  --uxp-text-muted: #94a3b8;
+  --uxp-border: rgba(148, 163, 184, 0.22);
+  background: #13151a;
+  color: #f1f5f9;
+}
+
+.top-incognito-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(30, 34, 44, 0.92);
+  color: #e2e8f0;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+.top-incognito-pill.active {
+  border-color: rgba(226, 232, 240, 0.55);
+  background: #272c38;
+}
+
+.top-incognito-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.top-incognito-switch:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.top-incognito-exit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 100%;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.top-incognito-exit:hover {
+  background: rgba(248, 113, 113, 0.24);
+  color: #fecaca;
+}
+
+.rail-incognito-btn.has-session {
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(148, 163, 184, 0.14);
+  color: #e2e8f0;
+}
+
+.rail-incognito-btn.active {
+  border-color: rgba(241, 245, 249, 0.65);
+  background: rgba(148, 163, 184, 0.28);
+  color: #ffffff;
+}
+
+.ws-item-wrap.incognito {
+  margin-top: 4px;
+  border-style: dashed;
+}
+
+.ws-incognito-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ws-shortcut-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+
+.incognito-nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.incognito-nav-exit {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.incognito-nav-exit:hover {
+  background: rgba(248, 113, 113, 0.28);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fee2e2;
+}
+
+.incognito-newtab {
+  background: radial-gradient(circle at 50% 15%, #232833 0%, #14171d 55%, #0e1015 100%);
+}
+
+.incognito-page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.incognito-main {
+  flex: 1;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 24px 20px 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+}
+
+.incognito-hero {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 600px;
+}
+
+.incognito-emblem {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(148, 163, 184, 0.18), rgba(30, 41, 59, 0.55));
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #e2e8f0;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+}
+
+.incognito-hero h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  color: #f8fafc;
+  letter-spacing: -0.02em;
+}
+
+.incognito-hero p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #94a3b8;
+}
+
+.incognito-columns {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.incognito-info-card {
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: rgba(24, 27, 34, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.incognito-info-card h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.incognito-info-card ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #94a3b8;
+}

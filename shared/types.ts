@@ -81,6 +81,12 @@ export interface PeekState {
   sourceTabId: string | null;
 }
 
+export const INCOGNITO_WORKSPACE_ID = "__incognito__";
+
+export function isIncognitoWorkspace(workspaceId?: string | null): boolean {
+  return workspaceId === INCOGNITO_WORKSPACE_ID;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -89,6 +95,7 @@ export interface Workspace {
   setupCompleted?: boolean;
   sessionMode?: "isolated" | "synced";
   syncedFromWorkspaceId?: string;
+  isIncognito?: boolean;
 }
 
 export interface PersistedTabRecord {
@@ -588,6 +595,7 @@ export interface IPCStateSnapshotMap {
     recentClosedTabs?: RecentClosedTab[];
     workspaces: Workspace[];
     activeWorkspaceId: string;
+    incognitoActive?: boolean;
     favorites?: WorkspaceFavorite[];
     pendingWorkspaceSetup?: {
       workspaceId: string;
@@ -731,6 +739,8 @@ export interface DendriteInvokeMap {
   "workspaces:cancel-setup": { workspaceId: string; previousWorkspaceId: string };
   "workspaces:clear-data": { workspaceId: string };
   "workspaces:delete": { workspaceId: string };
+  "incognito:open": Record<string, never>;
+  "incognito:close": Record<string, never>;
   "search:suggest": { query: string; engine: BrowserSettings["searchEngine"] };
   "bookmarks:toggle": { url: string; title: string; folder?: string };
   "bookmarks:remove": { url: string };

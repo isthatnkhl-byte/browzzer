@@ -17,13 +17,16 @@ import {
   type Input,
   type MenuItemConstructorOptions,
 } from "electron";
-import type {
-  DownloadRecord,
-  ExtensionInfo,
-  FindInPageState,
-  PendingPermissionPrompt,
-  PendingVaultSavePrompt,
-  SitePermissionKind,
+import {
+  INCOGNITO_WORKSPACE_ID,
+  isIncognitoWorkspace,
+  type DownloadRecord,
+  type ExtensionInfo,
+  type FindInPageState,
+  type PendingPermissionPrompt,
+  type PendingVaultSavePrompt,
+  type PermissionDecision,
+  type SitePermissionKind,
 } from "../../shared/types";
 import { AiAgentLoop } from "./agent/aiLoop";
 import { AgentRateLimiter } from "./agent/rateLimiter";
@@ -54,10 +57,12 @@ import {
   applyGlobalDohConfig,
   applyPendingOriginLocalStorage,
   applyWorkspaceProxy,
+  clearAndRotateIncognitoSession,
   clearWorkspaceSessionData,
   copyWorkspacePartitionData,
   ensureSessionHooks,
   flushTouchedWorkspaceSessions,
+  getIncognitoSession,
   getWorkspaceSession,
 } from "./browser/sessionManager";
 import { SiteInfoPopoverController } from "./browser/siteInfoPopover";
@@ -197,6 +202,21 @@ function createAppWindow(): void {
 
   let tabPool!: TabPoolManager;
   let tabsRestored = false;
+  let incognitoActive = false;
+  let incognitoSelected = false;
+  const incognitoDownloads: DownloadRecord[] = [];
+  const incognitoSitePermissions: Record<
+    string,
+    Partial<Record<SitePermissionKind, PermissionDecision>>
+  > = {};
+  const getEffectiveWorkspaceId = () =>
+    incognitoSelected && incognitoActive
+      ? INCOGNITO_WORKSPACE_ID
+      : store.getWorkspaces().activeWorkspaceId;
+  const getCombinedDownloads = () =>
+    incognitoDownloads.length > 0
+      ? [...incognitoDownloads, ...store.getDownloads()]
+      : store.getDownloads();
   let pendingWorkspaceSetup: { workspaceId: string; previousWorkspaceId: string } | null = null;
   let pendingVaultSave: PendingVaultSavePrompt | null = null;
   let pendingPermission: {
@@ -268,7 +288,7 @@ function createAppWindow(): void {
     historyPublishTimer = setTimeout(() => {
       historyPublishTimer = null;
       if (!mainWindow || mainWindow.isDestroyed()) return;
-      ipc.publishState("history.state", { history: store.getHistory() });
+      ipc.publishState("history.state", { history: store.getHistory(getEffectiveWorkspaceId()) });
     }, 160);
   };
 
@@ -278,12 +298,14 @@ function createAppWindow(): void {
       const exported = tabPool.exportPersistedTabs();
       store.setPersistedTabs(exported.tabs, exported.activeTabIndexByWorkspace, exported.tabGroups);
     }
-    const { workspaces, activeWorkspaceId } = store.getWorkspaces();
+    const { workspaces } = store.getWorkspaces();
+    const activeWorkspaceId = getEffectiveWorkspaceId();
     const payload = tabPool.getStatePayload();
     ipc.publishState("tabs.state", {
       ...payload,
       workspaces,
       activeWorkspaceId,
+      incognitoActive,
       favorites: store.getFavorites(activeWorkspaceId),
       pendingWorkspaceSetup,
     });
@@ -300,7 +322,7 @@ function createAppWindow(): void {
 
   const publishBrowseTime = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const records = store.getBrowseTimeList();
+    const records = store.getBrowseTimeList(getEffectiveWorkspaceId());
     const todayTotalMs = records.reduce((acc, r) => acc + r.todayMs, 0);
     const allTimeTotalMs = records.reduce((acc, r) => acc + r.totalMs, 0);
     ipc.publishState("browsetime.state", { records, todayTotalMs, allTimeTotalMs });
@@ -308,9 +330,9 @@ function createAppWindow(): void {
 
   const publishVaultState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const activeWsId = store.getWorkspaces().activeWorkspaceId;
+    const activeWsId = getEffectiveWorkspaceId();
     ipc.publishState("vault.state", {
-      entries: vault.listEntries(activeWsId),
+      entries: isIncognitoWorkspace(activeWsId) ? [] : vault.listEntries(activeWsId),
       pendingSave: pendingVaultSave,
       encryptionAvailable: vault.isEncryptionAvailable(),
     });
@@ -318,16 +340,18 @@ function createAppWindow(): void {
 
   const publishPermissionsState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const activeWsId = store.getWorkspaces().activeWorkspaceId;
+    const activeWsId = getEffectiveWorkspaceId();
     ipc.publishState("permissions.state", {
-      originPermissions: store.getSitePermissions(activeWsId),
+      originPermissions: isIncognitoWorkspace(activeWsId)
+        ? { ...incognitoSitePermissions }
+        : store.getSitePermissions(activeWsId),
       pendingPrompt: pendingPermission?.prompt ?? null,
     });
   };
 
   const publishSessionsState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const activeWsId = store.getWorkspaces().activeWorkspaceId;
+    const activeWsId = getEffectiveWorkspaceId();
     ipc.publishState("sessions.state", {
       collections: store.getSavedSessions(activeWsId),
     });
@@ -339,7 +363,7 @@ function createAppWindow(): void {
   };
 
   const publishActiveWorkspaceData = () => {
-    const activeWsId = store.getWorkspaces().activeWorkspaceId;
+    const activeWsId = getEffectiveWorkspaceId();
     const wsSettings = store.getSettings(activeWsId);
     adblock.applyWorkspaceConfig(
       wsSettings.adblockEnabled,
@@ -359,12 +383,25 @@ function createAppWindow(): void {
     publishTabsAndAdblock();
   };
 
-  const handleWillDownload = (_ev: any, item: DownloadItem) => {
+  const upsertIncognitoDownload = (record: DownloadRecord): DownloadRecord[] => {
+    const idx = incognitoDownloads.findIndex((d) => d.id === record.id);
+    if (idx >= 0) incognitoDownloads[idx] = record;
+    else incognitoDownloads.unshift(record);
+    if (incognitoDownloads.length > 100) incognitoDownloads.length = 100;
+    return getCombinedDownloads();
+  };
+
+  const handleWillDownload = (_ev: any, item: DownloadItem, webContents?: electron.WebContents) => {
     const id = crypto.randomUUID();
     const filename = item.getFilename();
     const url = item.getURL();
+    const dlTab = webContents ? tabPool?.findTabByWebContents(webContents) : undefined;
+    const isIncognitoDownload = Boolean(
+      (dlTab && isIncognitoWorkspace(dlTab.workspaceId)) ||
+        (webContents && webContents.session === getIncognitoSession()),
+    );
     let savePath = resolveUniqueDownloadPath(app.getPath("downloads"), filename);
-    if (store.getSettings().askDownloadLocation && mainWindow && !mainWindow.isDestroyed()) {
+    if (store.getSettings(getEffectiveWorkspaceId()).askDownloadLocation && mainWindow && !mainWindow.isDestroyed()) {
       const chosen = dialog.showSaveDialogSync(mainWindow, {
         title: "Save File As",
         defaultPath: savePath,
@@ -403,7 +440,7 @@ function createAppWindow(): void {
           ? Math.ceil((totalBytes - receivedBytes) / smoothedSpeed)
           : undefined;
 
-      const list = store.upsertDownload({
+      const rec: DownloadRecord = {
         id,
         filename: path.basename(resolvedPath) || filename,
         url,
@@ -415,7 +452,10 @@ function createAppWindow(): void {
         speedBytesPerSec: state === "progressing" ? Math.round(smoothedSpeed) : 0,
         etaSeconds,
         startedAt,
-      });
+      };
+      const list = isIncognitoDownload
+        ? upsertIncognitoDownload(rec)
+        : store.upsertDownload(rec);
       ipc.publishState("downloads.state", { downloads: list });
     };
 
@@ -435,10 +475,44 @@ function createAppWindow(): void {
 
   const resolvePermissionWorkspaceId = (wc: electron.WebContents | null): string => {
     try {
-      return (wc ? tabPool?.findTabByWebContents(wc)?.workspaceId : undefined) || store.getWorkspaces().activeWorkspaceId;
+      return (wc ? tabPool?.findTabByWebContents(wc)?.workspaceId : undefined) || getEffectiveWorkspaceId();
     } catch {
-      return store.getWorkspaces().activeWorkspaceId;
+      return getEffectiveWorkspaceId();
     }
+  };
+
+  const getSitePermissionDecision = (
+    origin: string,
+    permission: SitePermissionKind,
+    wsId: string,
+  ): PermissionDecision => {
+    if (isIncognitoWorkspace(wsId)) {
+      return incognitoSitePermissions[origin]?.[permission] ?? "ask";
+    }
+    return store.getSitePermission(origin, permission, wsId);
+  };
+
+  const setSitePermissionDecision = (
+    origin: string,
+    permission: SitePermissionKind,
+    decision: PermissionDecision,
+    wsId: string,
+  ) => {
+    if (isIncognitoWorkspace(wsId)) {
+      if (decision === "ask") {
+        if (incognitoSitePermissions[origin]) {
+          delete incognitoSitePermissions[origin][permission];
+          if (Object.keys(incognitoSitePermissions[origin]).length === 0) {
+            delete incognitoSitePermissions[origin];
+          }
+        }
+      } else {
+        if (!incognitoSitePermissions[origin]) incognitoSitePermissions[origin] = {};
+        incognitoSitePermissions[origin][permission] = decision;
+      }
+      return;
+    }
+    store.setSitePermission(origin, permission, decision, wsId);
   };
 
   const checkSitePermission = ({
@@ -451,7 +525,7 @@ function createAppWindow(): void {
     permission: SitePermissionKind;
   }) => {
     const wsId = resolvePermissionWorkspaceId(webContents);
-    return store.getSitePermission(origin, permission, wsId);
+    return getSitePermissionDecision(origin, permission, wsId);
   };
 
   const requestSitePermission = async ({
@@ -464,8 +538,8 @@ function createAppWindow(): void {
     permission: SitePermissionKind;
   }): Promise<boolean> => {
     const sourceTab = tabPool?.findTabByWebContents(webContents);
-    const wsId = sourceTab?.workspaceId || store.getWorkspaces().activeWorkspaceId;
-    const stored = store.getSitePermission(origin, permission, wsId);
+    const wsId = sourceTab?.workspaceId || getEffectiveWorkspaceId();
+    const stored = getSitePermissionDecision(origin, permission, wsId);
     if (stored === "allow") return true;
     if (stored === "block") return false;
 
@@ -484,7 +558,7 @@ function createAppWindow(): void {
         });
         const allow = result.response === 0;
         if (result.checkboxChecked) {
-          store.setSitePermission(origin, permission, allow ? "allow" : "block", wsId);
+          setSitePermissionDecision(origin, permission, allow ? "allow" : "block", wsId);
           publishPermissionsState();
         }
         return allow;
@@ -645,7 +719,76 @@ function createAppWindow(): void {
     publishExtensions();
   };
 
+  const openIncognitoSession = (opts?: { createNewTab?: boolean }) => {
+    const alreadyViewingIncognito = incognitoActive && incognitoSelected;
+    incognitoActive = true;
+    incognitoSelected = true;
+    pendingWorkspaceSetup = null;
+    tabHoverPreview.hide();
+    siteInfoPopover.hide();
+    autofillPopover.hide();
+    resolveSession(INCOGNITO_WORKSPACE_ID);
+    const { hasTabs } = tabPool.switchWorkspace(INCOGNITO_WORKSPACE_ID);
+    if (!hasTabs || opts?.createNewTab || alreadyViewingIncognito) {
+      tabPool.createTab({
+        url: "browzzer://newtab",
+        workspaceId: INCOGNITO_WORKSPACE_ID,
+        focus: true,
+      });
+    }
+    publishActiveWorkspaceData();
+  };
+
+  const closeIncognitoSession = async () => {
+    if (!incognitoActive && !tabPool.hasTabsInWorkspace(INCOGNITO_WORKSPACE_ID)) return;
+    tabHoverPreview.hide();
+    siteInfoPopover.hide();
+    autofillPopover.hide();
+    for (const d of incognitoDownloads) {
+      const activeDl = activeDownloads.get(d.id);
+      if (activeDl) {
+        try {
+          activeDl.cancel();
+        } catch {
+          // Ignore
+        }
+        activeDownloads.delete(d.id);
+      }
+    }
+    incognitoDownloads.length = 0;
+    for (const originKey of Object.keys(incognitoSitePermissions)) {
+      delete incognitoSitePermissions[originKey];
+    }
+    if (pendingPermission && isIncognitoWorkspace(pendingPermission.prompt.workspaceId)) {
+      clearTimeout(pendingPermission.timer);
+      pendingPermission.resolve(false);
+      pendingPermission = null;
+    }
+    if (pendingVaultSave && isIncognitoWorkspace(pendingVaultSave.workspaceId)) {
+      pendingVaultSave = null;
+    }
+    incognitoActive = false;
+    const wasViewing = incognitoSelected;
+    incognitoSelected = false;
+    await tabPool.closeWorkspaceTabs(INCOGNITO_WORKSPACE_ID);
+    await clearAndRotateIncognitoSession();
+    if (wasViewing) {
+      const returnWsId = store.getWorkspaces().activeWorkspaceId;
+      const { hasTabs } = tabPool.switchWorkspace(returnWsId);
+      if (!hasTabs) {
+        tabPool.createTab({ url: "browzzer://newtab", workspaceId: returnWsId, focus: true });
+      }
+    }
+    ipc.publishState("downloads.state", { downloads: store.getDownloads() });
+    publishActiveWorkspaceData();
+  };
+
   const resolveSession = (workspaceId: string): electron.Session => {
+    if (isIncognitoWorkspace(workspaceId)) {
+      const incSes = getIncognitoSession();
+      ensureSessionHooks(incSes, buildSessionHooks());
+      return incSes;
+    }
     const ws = store.getWorkspaces().workspaces.find((w) => w.id === workspaceId);
     if (!ws || ws.isolatedSession === false) {
       syncExtensionsToSession(session.defaultSession);
@@ -661,18 +804,23 @@ function createAppWindow(): void {
     window: mainWindow,
     tabPreloadPath: resolveTabPreloadPath(),
     adblock,
-    getSettings: (workspaceId) => store.getSettings(workspaceId),
-    getActiveWorkspaceId: () => store.getWorkspaces().activeWorkspaceId,
+    getSettings: (workspaceId) => store.getSettings(workspaceId ?? getEffectiveWorkspaceId()),
+    getActiveWorkspaceId: getEffectiveWorkspaceId,
     resolveSession,
     onTabsChanged: publishTabsAndAdblock,
+    onLastIncognitoTabClosed: () => {
+      void closeIncognitoSession();
+    },
     onNavigationCommitted: (tabId, url, title) => {
       const wsId = tabPool.getTab(tabId)?.workspaceId;
+      if (isIncognitoWorkspace(wsId)) return;
       store.recordHistory(url, title, wsId);
-      if (!wsId || wsId === store.getWorkspaces().activeWorkspaceId) {
+      if (!wsId || wsId === getEffectiveWorkspaceId()) {
         scheduleHistoryPublish();
       }
     },
     onZoomPersisted: (siteKey, factor, workspaceId) => {
+      if (isIncognitoWorkspace(workspaceId)) return;
       const current = store.getSettings(workspaceId).websiteZoom;
       const updated = store.updateSettings(
         {
@@ -680,7 +828,7 @@ function createAppWindow(): void {
         },
         workspaceId,
       );
-      if (workspaceId === store.getWorkspaces().activeWorkspaceId) {
+      if (workspaceId === getEffectiveWorkspaceId()) {
         ipc.publishState("settings.state", updated);
       }
     },
@@ -699,16 +847,28 @@ function createAppWindow(): void {
     },
     onShortcutInput: (_tabId, input) => handleShortcutInput(input),
     onBrowseTimeTick: (domain, durationMs, faviconUrl, workspaceId) => {
+      if (isIncognitoWorkspace(workspaceId)) return;
       store.recordBrowseTime(domain, durationMs, faviconUrl, workspaceId);
-      if (!workspaceId || workspaceId === store.getWorkspaces().activeWorkspaceId) {
+      if (!workspaceId || workspaceId === getEffectiveWorkspaceId()) {
         publishBrowseTime();
       }
     },
     onBrowseVisit: (domain, faviconUrl, workspaceId) => {
+      if (isIncognitoWorkspace(workspaceId)) return;
       store.recordBrowseVisit(domain, faviconUrl, workspaceId);
     },
     onWorkspaceFocused: (workspaceId) => {
-      if (workspaceId !== store.getWorkspaces().activeWorkspaceId) {
+      if (isIncognitoWorkspace(workspaceId)) {
+        if (!incognitoSelected) {
+          incognitoActive = true;
+          incognitoSelected = true;
+          pendingWorkspaceSetup = null;
+          publishActiveWorkspaceData();
+        }
+        return;
+      }
+      if (incognitoSelected || workspaceId !== store.getWorkspaces().activeWorkspaceId) {
+        incognitoSelected = false;
         store.selectWorkspace(workspaceId);
         pendingWorkspaceSetup = null;
         publishActiveWorkspaceData();
@@ -800,7 +960,8 @@ function createAppWindow(): void {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
     autofillPopover.hide();
-    const { workspaces, activeWorkspaceId } = store.getWorkspaces();
+    const { workspaces } = store.getWorkspaces();
+    const activeWorkspaceId = getEffectiveWorkspaceId();
     const wsSettings = store.getSettings(activeWorkspaceId);
     const theme = wsSettings.theme === "light" ? "light" : "dark";
     const accentHex = ACCENT_HEX_MAP[wsSettings.accentPreset] || "#8b5cf6";
@@ -809,7 +970,9 @@ function createAppWindow(): void {
 
     const items: PaletteItem[] = [];
     for (const t of statePayload.tabs) {
-      const wsName = workspaces.find((w) => w.id === t.workspaceId)?.name ?? "Workspace";
+      const wsName = isIncognitoWorkspace(t.workspaceId)
+        ? "Incognito"
+        : (workspaces.find((w) => w.id === t.workspaceId)?.name ?? "Workspace");
       items.push({
         id: `tab:${t.id}`,
         category: "Tab",
@@ -862,6 +1025,18 @@ function createAppWindow(): void {
 
     const browserActions: Array<{ id: string; title: string; subtitle: string; keywords: string; action: Record<string, unknown> }> = [
       { id: "act:new-tab", title: "New Tab", subtitle: "Ctrl+T", keywords: "tab open", action: { kind: "new-tab" } },
+      { id: "act:incognito", title: "Open Incognito Session", subtitle: "Ctrl+Shift+N (Ephemeral private browsing)", keywords: "incognito private secret browsing", action: { kind: "open-incognito" } },
+      ...(incognitoActive
+        ? [
+            {
+              id: "act:incognito-close",
+              title: "Exit Incognito & Erase Session Data",
+              subtitle: "Close all private tabs & wipe cookies/cache",
+              keywords: "exit close clear erase incognito private",
+              action: { kind: "close-incognito" },
+            },
+          ]
+        : []),
       { id: "act:split", title: "Toggle Split View", subtitle: "Side-by-side panes", keywords: "split group view", action: { kind: "toggle-split" } },
       ...(activeTab && !activeTab.isInternalPage()
         ? [
@@ -989,12 +1164,14 @@ function createAppWindow(): void {
     if (!mod) return false;
 
     if (key === "t") {
-      const activeWsId = store.getWorkspaces().activeWorkspaceId;
+      const activeWsId = getEffectiveWorkspaceId();
       if (pendingWorkspaceSetup && pendingWorkspaceSetup.workspaceId === activeWsId) {
         return true;
       }
       if (input.shift) {
-        tabPool.reopenClosedTab();
+        if (!isIncognitoWorkspace(activeWsId)) {
+          tabPool.reopenClosedTab();
+        }
       } else {
         tabPool.createTab({
           url: "browzzer://newtab",
@@ -1002,6 +1179,11 @@ function createAppWindow(): void {
           focus: true,
         });
       }
+      return true;
+    }
+
+    if (key === "n" && input.shift) {
+      openIncognitoSession({ createNewTab: true });
       return true;
     }
 
@@ -1046,7 +1228,8 @@ function createAppWindow(): void {
     }
 
     if (key === "d" && !input.shift && active && !active.isInternalPage()) {
-      const res = store.toggleBookmark(active.currentUrl, active.currentTitle);
+      if (isIncognitoWorkspace(active.workspaceId)) return true;
+      const res = store.toggleBookmark(active.currentUrl, active.currentTitle, active.workspaceId);
       ipc.publishState("bookmarks.state", { bookmarks: res.bookmarks });
       return true;
     }
@@ -1141,11 +1324,19 @@ function createAppWindow(): void {
 
   // Wire dendrite-invoke command handlers
   ipc.handle("tabs:create", (p) => {
-    const targetWsId = p.workspaceId || store.getWorkspaces().activeWorkspaceId;
+    const targetWsId = p.workspaceId || getEffectiveWorkspaceId();
     if (pendingWorkspaceSetup && pendingWorkspaceSetup.workspaceId === targetWsId) {
       return { tabId: null };
     }
-    if (p.focus !== false && targetWsId !== store.getWorkspaces().activeWorkspaceId) {
+    if (isIncognitoWorkspace(targetWsId)) {
+      if (p.focus !== false && !incognitoSelected) {
+        incognitoActive = true;
+        incognitoSelected = true;
+        publishActiveWorkspaceData();
+      }
+      incognitoActive = true;
+    } else if (p.focus !== false && (incognitoSelected || targetWsId !== store.getWorkspaces().activeWorkspaceId)) {
+      incognitoSelected = false;
       store.selectWorkspace(targetWsId);
       publishActiveWorkspaceData();
     }
@@ -1337,6 +1528,7 @@ function createAppWindow(): void {
           imageDataUrl,
           statusBadge: `${members.length} Panes`,
           isGroup: true,
+          isIncognito: isIncognitoWorkspace(lead.workspaceId),
           groupSummary: members.slice(0, 4).map((m) => m.currentTitle || m.currentUrl),
           theme,
           accentHex,
@@ -1403,6 +1595,7 @@ function createAppWindow(): void {
         memoryLabel,
         isInternal: tab.isInternalPage(),
         isHibernated: snap.isHibernated,
+        isIncognito: isIncognitoWorkspace(snap.workspaceId),
         theme,
         accentHex,
       },
@@ -1857,7 +2050,7 @@ function createAppWindow(): void {
     payload: { origin?: string; username?: string },
   ) => {
     const sourceTab = tabPool.findTabByWebContents(event.sender);
-    if (!sourceTab || !payload?.origin || !payload?.username?.trim()) return;
+    if (!sourceTab || isIncognitoWorkspace(sourceTab.workspaceId) || !payload?.origin || !payload?.username?.trim()) return;
     pendingObservedUsernames.set(
       `${sourceTab.id}|${payload.origin}`,
       payload.username.trim(),
@@ -1868,7 +2061,7 @@ function createAppWindow(): void {
     payload: { origin?: string; username?: string; password?: string },
   ) => {
     const sourceTab = tabPool.findTabByWebContents(event.sender);
-    if (!sourceTab || !payload?.origin || !payload?.password) return;
+    if (!sourceTab || isIncognitoWorkspace(sourceTab.workspaceId) || !payload?.origin || !payload?.password) return;
     const key = `${sourceTab.id}|${payload.origin}`;
     const observed = pendingObservedUsernames.get(key);
     const uname = (payload.username?.trim() || observed || "Account").trim();
@@ -1896,7 +2089,10 @@ function createAppWindow(): void {
     },
   ) => {
     const sourceTab = tabPool.findTabByWebContents(event.sender);
-    if (!sourceTab || !payload?.origin || !payload?.rect) return;
+    if (!sourceTab || isIncognitoWorkspace(sourceTab.workspaceId) || !payload?.origin || !payload?.rect) {
+      autofillPopover.hide();
+      return;
+    }
     if (!tabPool.isTabVisibleInStage(sourceTab.id)) return;
     const candidates = vault
       .findForOrigin(sourceTab.workspaceId, payload.origin)
@@ -2059,28 +2255,43 @@ function createAppWindow(): void {
       const kind = act.kind;
       if (kind === "focus-tab" && typeof act.tabId === "string") {
         const target = tabPool.getTab(act.tabId);
-        if (target && target.workspaceId !== store.getWorkspaces().activeWorkspaceId) {
-          store.selectWorkspace(target.workspaceId);
-          pendingWorkspaceSetup = null;
-          publishActiveWorkspaceData();
+        if (target) {
+          if (isIncognitoWorkspace(target.workspaceId)) {
+            if (!incognitoSelected) {
+              incognitoActive = true;
+              incognitoSelected = true;
+              pendingWorkspaceSetup = null;
+              publishActiveWorkspaceData();
+            }
+          } else if (incognitoSelected || target.workspaceId !== store.getWorkspaces().activeWorkspaceId) {
+            incognitoSelected = false;
+            store.selectWorkspace(target.workspaceId);
+            pendingWorkspaceSetup = null;
+            publishActiveWorkspaceData();
+          }
         }
         tabPool.focusTab(act.tabId);
       } else if (kind === "reopen-closed" && typeof act.index === "number") {
         tabPool.reopenClosedTabAt(act.index);
+      } else if (kind === "open-incognito") {
+        openIncognitoSession({ createNewTab: true });
+      } else if (kind === "close-incognito") {
+        void closeIncognitoSession();
       } else if (kind === "select-workspace" && typeof act.workspaceId === "string") {
         if (store.selectWorkspace(act.workspaceId)) {
+          incognitoSelected = false;
           pendingWorkspaceSetup = null;
           tabPool.switchWorkspace(act.workspaceId);
           publishActiveWorkspaceData();
         }
       } else if (kind === "restore-session" && typeof act.collectionId === "string") {
-        const wsId = store.getWorkspaces().activeWorkspaceId;
+        const wsId = getEffectiveWorkspaceId();
         const col = store.getSavedSessions(wsId).find((c) => c.id === act.collectionId);
         if (col) tabPool.restoreSessionCollection(col);
       } else if (kind === "open-url" && typeof act.url === "string") {
-        tabPool.createTab({ url: act.url, focus: true });
+        tabPool.createTab({ url: act.url, workspaceId: getEffectiveWorkspaceId(), focus: true });
       } else if (kind === "new-tab") {
-        tabPool.createTab({ url: "browzzer://newtab", focus: true });
+        tabPool.createTab({ url: "browzzer://newtab", workspaceId: getEffectiveWorkspaceId(), focus: true });
       } else if (kind === "toggle-split") {
         tabPool.toggleSplit();
       } else if (kind === "toggle-pip" && typeof act.tabId === "string") {
@@ -2179,9 +2390,18 @@ function createAppWindow(): void {
     ipcMain.removeListener("browzzer:popover-action", onPopoverAction);
   });
 
+  ipc.handle("incognito:open", () => {
+    openIncognitoSession();
+    return { ok: true };
+  });
+  ipc.handle("incognito:close", async () => {
+    await closeIncognitoSession();
+    return { ok: true };
+  });
   ipc.handle("workspaces:create", (p) => {
     const previousWorkspaceId =
       pendingWorkspaceSetup?.previousWorkspaceId ?? store.getWorkspaces().activeWorkspaceId;
+    incognitoSelected = false;
     const ws = store.createWorkspace(p.name, p.accentHex);
     tabPool.switchWorkspace(ws.id);
     pendingWorkspaceSetup = { workspaceId: ws.id, previousWorkspaceId };
@@ -2192,6 +2412,11 @@ function createAppWindow(): void {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
     autofillPopover.hide();
+    if (isIncognitoWorkspace(p.workspaceId)) {
+      openIncognitoSession();
+      return { ok: true };
+    }
+    incognitoSelected = false;
     const currentActiveId = store.getWorkspaces().activeWorkspaceId;
     const previousWorkspaceId = pendingWorkspaceSetup?.previousWorkspaceId ?? currentActiveId;
     const ok = store.selectWorkspace(p.workspaceId);
@@ -2398,7 +2623,7 @@ function createAppWindow(): void {
     clearTimeout(timer);
     pendingPermission = null;
     if (p.remember) {
-      store.setSitePermission(
+      setSitePermissionDecision(
         prompt.origin,
         prompt.permission,
         p.allow ? "allow" : "block",
@@ -2410,16 +2635,20 @@ function createAppWindow(): void {
     return { ok: true };
   });
   ipc.handle("permissions:set", (p) => {
-    const wsId = store.getWorkspaces().activeWorkspaceId;
-    store.setSitePermission(p.origin, p.permission, p.decision, wsId);
+    const wsId = getEffectiveWorkspaceId();
+    setSitePermissionDecision(p.origin, p.permission, p.decision, wsId);
     publishPermissionsState();
     return { ok: true };
   });
   ipc.handle("permissions:clear-site-data", async (p) => {
-    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const wsId = getEffectiveWorkspaceId();
     const sesForWs = resolveSession(wsId);
     await sesForWs.clearStorageData({ origin: p.origin }).catch(() => {});
-    store.clearSitePermissionsForOrigin(p.origin, wsId);
+    if (isIncognitoWorkspace(wsId)) {
+      delete incognitoSitePermissions[p.origin];
+    } else {
+      store.clearSitePermissionsForOrigin(p.origin, wsId);
+    }
     publishPermissionsState();
     return { ok: true };
   });
@@ -2452,7 +2681,12 @@ function createAppWindow(): void {
       // Keep internal fallback
     }
 
-    const perms = protocol === "internal" ? {} : store.getSitePermissions(wsId)[origin] ?? {};
+    const perms =
+      protocol === "internal"
+        ? {}
+        : (isIncognitoWorkspace(wsId)
+            ? incognitoSitePermissions[origin]
+            : store.getSitePermissions(wsId)[origin]) ?? {};
     const neverSleep =
       protocol !== "internal" &&
       (wsSettings.neverSleepHosts ?? []).some((h) => h.toLowerCase() === host.toLowerCase());
@@ -2508,6 +2742,7 @@ function createAppWindow(): void {
     });
   });
   ipc.handle("downloads:clear", () => {
+    incognitoDownloads.length = 0;
     const downloads = store.clearDownloads();
     ipc.publishState("downloads.state", { downloads });
     return { downloads };
@@ -2524,8 +2759,15 @@ function createAppWindow(): void {
     const item = activeDownloads.get(p.id);
     if (item && typeof item.pause === "function" && !item.isPaused()) {
       item.pause();
-      const downloads = store.updateDownload(p.id, { isPaused: true, speedBytesPerSec: 0 });
-      ipc.publishState("downloads.state", { downloads });
+      const incRec = incognitoDownloads.find((d) => d.id === p.id);
+      if (incRec) {
+        incRec.isPaused = true;
+        incRec.speedBytesPerSec = 0;
+        ipc.publishState("downloads.state", { downloads: getCombinedDownloads() });
+        return { paused: true };
+      }
+      store.updateDownload(p.id, { isPaused: true, speedBytesPerSec: 0 });
+      ipc.publishState("downloads.state", { downloads: getCombinedDownloads() });
       return { paused: true };
     }
     return { paused: false };
@@ -2534,8 +2776,14 @@ function createAppWindow(): void {
     const item = activeDownloads.get(p.id);
     if (item && typeof item.resume === "function" && item.canResume()) {
       item.resume();
-      const downloads = store.updateDownload(p.id, { isPaused: false });
-      ipc.publishState("downloads.state", { downloads });
+      const incRec = incognitoDownloads.find((d) => d.id === p.id);
+      if (incRec) {
+        incRec.isPaused = false;
+        ipc.publishState("downloads.state", { downloads: getCombinedDownloads() });
+        return { resumed: true };
+      }
+      store.updateDownload(p.id, { isPaused: false });
+      ipc.publishState("downloads.state", { downloads: getCombinedDownloads() });
       return { resumed: true };
     }
     return { resumed: false };
@@ -2998,6 +3246,14 @@ function createAppWindow(): void {
     if (pipWindow.currentTabId) {
       returnTabFromPip(pipWindow.currentTabId);
     }
+    if (incognitoActive || tabPool?.hasTabsInWorkspace(INCOGNITO_WORKSPACE_ID)) {
+      incognitoDownloads.length = 0;
+      for (const k of Object.keys(incognitoSitePermissions)) delete incognitoSitePermissions[k];
+      incognitoActive = false;
+      incognitoSelected = false;
+      void tabPool?.closeWorkspaceTabs(INCOGNITO_WORKSPACE_ID);
+      void clearAndRotateIncognitoSession();
+    }
     if (tabsRestored && tabPool) {
       const exported = tabPool.exportPersistedTabs();
       store.setPersistedTabs(exported.tabs, exported.activeTabIndexByWorkspace, exported.tabGroups);
@@ -3179,7 +3435,7 @@ if (!singleLock) {
     event.preventDefault();
     quitFlushDone = true;
     void Promise.race([
-      flushTouchedWorkspaceSessions(),
+      Promise.allSettled([flushTouchedWorkspaceSessions(), clearAndRotateIncognitoSession()]),
       new Promise<void>((resolve) => setTimeout(resolve, 450)),
     ]).finally(() => {
       app.quit();
