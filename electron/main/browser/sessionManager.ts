@@ -21,14 +21,17 @@ export const DOH_PRESET_TEMPLATES: Record<Exclude<DohPreset, "system" | "custom"
   nextdns: ["https://dns.nextdns.io/dns-query"],
 };
 
-export function resolveDohHostResolverConfig(config?: WorkspaceNetworkConfig): {
+export function resolveDohHostResolverConfig(
+  config?: WorkspaceNetworkConfig,
+  anyActiveTunnel = false,
+): {
   enableBuiltInResolver: boolean;
   secureDnsMode: "off" | "automatic" | "secure";
   secureDnsServers: string[];
 } {
-  // When a local SOCKS5 VPN/Onion tunnel is active, force Chromium to delegate
+  // When any workspace/Incognito SOCKS5 VPN/Onion tunnel is active, force Chromium to delegate
   // hostname resolution over SOCKS5 rather than probing external DoH endpoints directly.
-  if (config?.vpnMode && config.vpnMode !== "off") {
+  if (anyActiveTunnel || (config?.vpnMode && config.vpnMode !== "off")) {
     return {
       enableBuiltInResolver: false,
       secureDnsMode: "off",
@@ -98,7 +101,7 @@ export async function applyWorkspaceProxy(
   }
 }
 
-export function applyGlobalDohConfig(config?: WorkspaceNetworkConfig): void {
+export function applyGlobalDohConfig(config?: WorkspaceNetworkConfig, anyActiveTunnel = false): void {
   const hostApi = app as unknown as {
     configureHostResolver?: (opts: {
       enableBuiltInResolver?: boolean;
@@ -108,7 +111,7 @@ export function applyGlobalDohConfig(config?: WorkspaceNetworkConfig): void {
   };
   if (typeof hostApi?.configureHostResolver !== "function") return;
   try {
-    hostApi.configureHostResolver(resolveDohHostResolverConfig(config));
+    hostApi.configureHostResolver(resolveDohHostResolverConfig(config, anyActiveTunnel));
   } catch {
     // Ignore unsupported platform call
   }
@@ -559,7 +562,7 @@ export function ensureSessionHooks(
       }
     }
     const vpnMode = opts.getVpnMode ? opts.getVpnMode(targetSession) : "off";
-    const onionHeaders = applyOnionHeaderHygiene(mutated ?? reqHeaders, vpnMode);
+    const onionHeaders = applyOnionHeaderHygiene(mutated ?? reqHeaders, vpnMode, details.url);
     if (onionHeaders) {
       mutated = onionHeaders;
     }

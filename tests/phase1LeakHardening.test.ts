@@ -1,0 +1,430 @@
+import os from "node:os";
+import path from "node:path";
+import fs from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const { configureHostResolverMock } = vi.hoisted(() => ({
+  configureHostResolverMock: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  app: {
+    getPath: () => os.tmpdir(),
+    configureHostResolver: configureHostResolverMock,
+  },
+  session: {
+    fromPartition: vi.fn(() => ({})),
+  },
+  desktopCapturer: { getSources: vi.fn(async () => []) },
+}));
+
+import type { BrowserWindow, Event as ElectronEvent, Session, WebContents } from "electron";
+import { INCOGNITO_WORKSPACE_ID } from "../shared/types";
+import { AdblockEngine } from "../electron/main/browser/adblockEngine";
+import { attachPopupWindowHandlers } from "../electron/main/browser/popupHelper";
+import {
+  applyGlobalDohConfig,
+  applyWorkspaceProxy,
+  ensureSessionHooks,
+  resolveDohHostResolverConfig,
+} from "../electron/main/browser/sessionManager";
+import {
+  applyOnionHeaderHygiene,
+  buildTunnelProxyConfig,
+  enforceWebRtcPrivacyPolicy,
+  flushSessionNetworkState,
+  isKillSwitchPermittedUrl,
+  KillSwitchRegistry,
+  LoopbackProxyAuthRegistry,
+  shouldUseStrictWebRtc,
+} from "../electron/main/network/leakGuard";
+
+const tempDirs: string[] = [];
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-phase1-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeFakeSession() {
+  let beforeRequestFn:
+    | ((details: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) => void)
+    | null = null;
+  let beforeSendHeadersFn:
+    | ((details: Record<string, unknown>, cb: (r: Record<string, unknown>) => void) => void)
+    | null = null;
+
+  const ses = {
+    webRequest: {
+      onBeforeRequest: (fn: typeof beforeRequestFn) => {
+        beforeRequestFn = fn;
+      },
+      onBeforeSendHeaders: (fn: typeof beforeSendHeadersFn) => {
+        beforeSendHeadersFn = fn;
+      },
+      onHeadersReceived: () => {},
+    },
+    setProxy: vi.fn(async () => {}),
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn(),
+    setDisplayMediaRequestHandler: vi.fn(),
+    on: vi.fn(),
+    closeAllConnections: vi.fn(async () => {}),
+    clearHostResolverCache: vi.fn(async () => {}),
+    clearAuthCache: vi.fn(async () => {}),
+    fireBeforeRequest(details: Record<string, unknown>) {
+      const cb = vi.fn();
+      beforeRequestFn!(details, cb);
+      return cb.mock.calls[0]?.[0] as Record<string, unknown>;
+    },
+    fireBeforeSendHeaders(details: Record<string, unknown>) {
+      const cb = vi.fn();
+      beforeSendHeadersFn!(details, cb);
+      return cb.mock.calls[0]?.[0] as Record<string, unknown>;
+    },
+  };
+
+  return ses;
+}
+
+afterEach(() => {
+  configureHostResolverMock.mockClear();
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundaries", () => {
+  it("blocks UNC/SMB file:// IP+NTLM leaks, view-source wrappers, whitespace/control smuggling, SSRF, and metadata endpoints", () => {
+    // Blocked vectors
+    const mustBlock: Array<[string, string?]> = [
+      ["https://example.com/"],
+      ["http://example.com/"],
+      ["http://169.254.169.254/latest/meta-data/"],
+      ["http://[::1]:8080/local-api"],
+      ["http://[::ffff:127.0.0.1]/admin"],
+      ["ws://realtime.tracker.test/ws"],
+      ["wss://realtime.tracker.test/ws"],
+      ["ftp://files.example.com/archive.zip"],
+      // Windows UNC / SMB exfiltration bypassing HTTP proxies
+      ["file://198.51.100.44/share/pixel.png"],
+      ["file://attacker.evil/c$/secret"],
+      ["file:////10.0.0.5/public"],
+      // Local file:// triggered from remote web page origin
+      ["file:///C:/Windows/win.ini", "https://attacker.test/"],
+      ["file:///C:/Users/secret.txt", "http://127.0.0.1:8080/"],
+      // Wrapped view-source smuggling
+      ["view-source:https://example.com/secret"],
+      ["view-source:view-source:http://127.0.0.1:9000/metrics"],
+      ["view-source:file://attacker.test/share"],
+      // Whitespace / control char / malformed smuggling
+      [" https://example.com"],
+      ["browzzer://settings\n"],
+      ["browzzer://newtab\t"],
+      ["about:blank\x00"],
+      ["javascript:fetch('https://leak.test')"],
+      [""],
+    ];
+
+    for (const [url, initiator] of mustBlock) {
+      expect(isKillSwitchPermittedUrl(url, initiator), `Expected block for ${url}`).toBe(false);
+    }
+
+    // Permitted internal browser schemes
+    const mustAllow: Array<[string, string?]> = [
+      ["browzzer://newtab"],
+      ["browzzer://settings"],
+      ["devtools://devtools/bundled/inspector.html"],
+      ["chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"],
+      ["about:blank"],
+      ["data:text/html,<h1>Blocked</h1>"],
+      ["blob:https://example.com/a1b2c3d4"],
+      ["file:///C:/Users/demo/manual.html"],
+      ["view-source:browzzer://settings"],
+    ];
+
+    for (const [url, initiator] of mustAllow) {
+      expect(isKillSwitchPermittedUrl(url, initiator), `Expected allow for ${url}`).toBe(true);
+    }
+  });
+
+  it("cannot be bypassed by Adblock being disabled, mainFrame navigations, or site allowlists", () => {
+    const dir = makeTempDir();
+    const adblock = new AdblockEngine({
+      enabled: false,
+      initialBlockedTotal: 0,
+      exceptedSites: ["example.com"],
+      dataDir: dir,
+      deferHeavyLoad: true,
+      onChanged: vi.fn(),
+    });
+    const ks = new KillSwitchRegistry();
+    ks.registerShellWebContents(10);
+    adblock.setKillSwitchGuard((s, d) => ks.shouldBlockRequest(s, d));
+
+    const ses = makeFakeSession();
+    adblock.attachToSession(ses as unknown as Session, 10);
+
+    const onBlocked = vi.fn();
+    ks.setEngaged(ses as unknown as Session, true, onBlocked);
+
+    // Must block even when resourceType === "mainFrame" and domain is in adblock exceptedSites
+    expect(
+      ses.fireBeforeRequest({
+        webContentsId: 55,
+        url: "https://example.com/login",
+        resourceType: "mainFrame",
+      }),
+    ).toEqual({ cancel: true });
+
+    expect(
+      ses.fireBeforeRequest({
+        webContentsId: 55,
+        url: "file://198.51.100.99/leak.png",
+        resourceType: "image",
+      }),
+    ).toEqual({ cancel: true });
+
+    expect(ks.getBlockedCount(ses as unknown as Session)).toBe(2);
+    expect(ks.getLastBlockedUrl(ses as unknown as Session)).toBe("file://198.51.100.99/leak.png");
+    expect(onBlocked).toHaveBeenCalledTimes(2);
+
+    // Shell chrome UI stays exempt
+    expect(
+      ses.fireBeforeRequest({
+        webContentsId: 10,
+        url: "https://icons.test/favicon.png",
+        resourceType: "image",
+      }),
+    ).toEqual({ cancel: false });
+
+    // Disarming resets counters cleanly
+    ks.setEngaged(ses as unknown as Session, false);
+    expect(ks.getBlockedCount(ses as unknown as Session)).toBe(0);
+    expect(ks.getLastBlockedUrl(ses as unknown as Session)).toBeUndefined();
+    expect(
+      ses.fireBeforeRequest({
+        webContentsId: 55,
+        url: "https://example.com/login",
+        resourceType: "mainFrame",
+      }),
+    ).toEqual({ cancel: false });
+  });
+
+  it("enforces session-scoped LoopbackProxyAuthRegistry & rejects external/cross-workspace credential challenges", () => {
+    const auth = new LoopbackProxyAuthRegistry();
+    const sesA = { id: "ws-a" } as unknown as Session;
+    const sesB = { id: "ws-b" } as unknown as Session;
+
+    expect(() => auth.register({ port: 80, username: "u", password: "p" })).toThrow();
+    expect(() => auth.register({ port: 70000, username: "u", password: "p" })).toThrow();
+    expect(() => auth.register({ port: NaN, username: "u", password: "p" })).toThrow();
+
+    auth.register({ port: 51234, username: "bz_a", password: "pw_a", session: sesA });
+
+    // Authorized loopback hosts on matching session succeed
+    for (const host of ["127.0.0.1", "localhost", "LOCALHOST", "::1", "[::1]"]) {
+      const cb = vi.fn();
+      const ev = { preventDefault: vi.fn() } as unknown as ElectronEvent;
+      expect(
+        auth.handleAppLogin(ev, { isProxy: true, host, port: 51234 }, cb, sesA),
+      ).toBe(true);
+      expect(ev.preventDefault).toHaveBeenCalledTimes(1);
+      expect(cb).toHaveBeenCalledWith("bz_a", "pw_a");
+    }
+
+    // Cross-workspace session, wrong ports, HTTP 401 non-proxy, and non-loopback hosts MUST FAIL
+    const deniedCases: Array<{ challenge: { isProxy?: boolean; host?: string; port?: number }; caller?: Session }> = [
+      { challenge: { isProxy: true, host: "127.0.0.1", port: 51234 }, caller: sesB },
+      { challenge: { isProxy: true, host: "127.0.0.2", port: 51234 }, caller: sesA },
+      { challenge: { isProxy: true, host: "0.0.0.0", port: 51234 }, caller: sesA },
+      { challenge: { isProxy: true, host: "127.0.0.1.attacker.com", port: 51234 }, caller: sesA },
+      { challenge: { isProxy: true, host: "evil.proxy", port: 51234 }, caller: sesA },
+      { challenge: { isProxy: false, host: "127.0.0.1", port: 51234 }, caller: sesA },
+      { challenge: { isProxy: true, host: "127.0.0.1", port: 51235 }, caller: sesA },
+    ];
+    for (const { challenge, caller } of deniedCases) {
+      const cb = vi.fn();
+      const ev = { preventDefault: vi.fn() } as unknown as ElectronEvent;
+      expect(auth.handleAppLogin(ev, challenge, cb, caller)).toBe(false);
+      expect(ev.preventDefault).not.toHaveBeenCalled();
+      expect(cb).not.toHaveBeenCalled();
+    }
+
+    auth.unregister(51234);
+    expect(auth.resolveCredentials({ isProxy: true, host: "127.0.0.1", port: 51234 }, sesA)).toBeNull();
+  });
+
+  it("enforces strict WebRTC policy across main tabs, Incognito, manual proxies, and nested popup chains", () => {
+    // Truth table for shouldUseStrictWebRtc
+    expect(shouldUseStrictWebRtc(INCOGNITO_WORKSPACE_ID, { proxyMode: "direct", dohPreset: "system", vpnMode: "off", vpnWebRtcStrict: false })).toBe(true);
+    expect(shouldUseStrictWebRtc("ws-1", { proxyMode: "direct", dohPreset: "system", vpnMode: "warp" })).toBe(true);
+    expect(shouldUseStrictWebRtc("ws-1", { proxyMode: "direct", dohPreset: "system", vpnMode: "tor", vpnWebRtcStrict: false })).toBe(false);
+    expect(shouldUseStrictWebRtc("ws-1", { proxyMode: "manual", dohPreset: "system", vpnWebRtcStrict: true })).toBe(true);
+    expect(shouldUseStrictWebRtc("ws-1", { proxyMode: "direct", dohPreset: "system", vpnMode: "off" })).toBe(false);
+
+    // Safe handling of null / destroyed WebContents
+    expect(() => enforceWebRtcPrivacyPolicy(null, true)).not.toThrow();
+    const destroyedWc = { isDestroyed: () => true, setWebRTCIPHandlingPolicy: vi.fn() };
+    enforceWebRtcPrivacyPolicy(destroyedWc, true);
+    expect(destroyedWc.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
+
+    // Nested popup chain inherits WebRTC restriction + UA cleanup + tracking registration
+    const childListeners = new Map<string, (...args: unknown[]) => void>();
+    const grandchildListeners = new Map<string, (...args: unknown[]) => void>();
+
+    const makeFakeWin = (listeners: Map<string, (...args: unknown[]) => void>) =>
+      ({
+        isDestroyed: () => false,
+        setMenuBarVisibility: vi.fn(),
+        webContents: {
+          isDestroyed: () => false,
+          setUserAgent: vi.fn(),
+          setWebRTCIPHandlingPolicy: vi.fn(),
+          setWindowOpenHandler: vi.fn(),
+          on: (evt: string, fn: (...args: unknown[]) => void) => {
+            listeners.set(evt, fn);
+          },
+        },
+      }) as unknown as BrowserWindow;
+
+    const tracked: WebContents[] = [];
+    const childWin = makeFakeWin(childListeners);
+    const grandchildWin = makeFakeWin(grandchildListeners);
+
+    attachPopupWindowHandlers(childWin, {
+      userAgent: "Mozilla/5.0 Chrome/134.0.0.0",
+      webrtcStrict: true,
+      onTrackPopupWebContents: (wc) => tracked.push(wc),
+      onOpenInTab: vi.fn(),
+    });
+
+    expect(
+      (childWin.webContents as unknown as { setWebRTCIPHandlingPolicy: ReturnType<typeof vi.fn> }).setWebRTCIPHandlingPolicy,
+    ).toHaveBeenCalledWith("disable_non_proxied_udp");
+    expect(tracked).toHaveLength(1);
+
+    // Fire nested did-create-window inside popup
+    childListeners.get("did-create-window")?.(grandchildWin);
+    expect(
+      (grandchildWin.webContents as unknown as { setWebRTCIPHandlingPolicy: ReturnType<typeof vi.fn> }).setWebRTCIPHandlingPolicy,
+    ).toHaveBeenCalledWith("disable_non_proxied_udp");
+    expect(tracked).toHaveLength(2);
+  });
+
+  it("flushes active connections + DNS resolver cache, prevents background DoH leaks across workspaces, and validates proxy ports", async () => {
+    const ses = makeFakeSession();
+    await flushSessionNetworkState(ses as unknown as Session, { clearAuthCache: true });
+    expect(ses.closeAllConnections).toHaveBeenCalledTimes(1);
+    expect(ses.clearHostResolverCache).toHaveBeenCalledTimes(1);
+    expect(ses.clearAuthCache).toHaveBeenCalledTimes(1);
+
+    // Even if direct DoH is configured on active workspace, any active tunnel elsewhere disables global DoH bypasses
+    expect(
+      resolveDohHostResolverConfig({ proxyMode: "direct", dohPreset: "cloudflare" }, true),
+    ).toEqual({
+      enableBuiltInResolver: false,
+      secureDnsMode: "off",
+      secureDnsServers: [],
+    });
+    applyGlobalDohConfig({ proxyMode: "direct", dohPreset: "nextdns" }, true);
+    expect(configureHostResolverMock).toHaveBeenCalledWith({
+      enableBuiltInResolver: false,
+      secureDnsMode: "off",
+      secureDnsServers: [],
+    });
+
+    // Strict proxyBypassRules === "" (never "<local>") & strict port checks
+    expect(buildTunnelProxyConfig(45000)).toEqual({
+      mode: "fixed_servers",
+      proxyRules: "socks5://127.0.0.1:45000",
+      proxyBypassRules: "",
+    });
+    for (const badPort of [0, 80, 1023, 65536, 12.5, NaN]) {
+      expect(() => buildTunnelProxyConfig(badPort)).toThrow();
+    }
+
+    await applyWorkspaceProxy(ses as unknown as Session, { proxyMode: "direct", dohPreset: "system" }, 45000);
+    expect(ses.setProxy).toHaveBeenCalledWith({
+      mode: "fixed_servers",
+      proxyRules: "socks5://127.0.0.1:45000",
+      proxyBypassRules: "",
+    });
+  });
+
+  it("strips high-entropy client hints, trims cross-origin Referers, preserves same-origin Referers, and runs cleanly inside sessionManager hooks", () => {
+    const crossOriginOut = applyOnionHeaderHygiene(
+      {
+        "Accept-Language": "fr-FR,fr;q=0.9",
+        "X-Client-Data": "CIa2yQE=",
+        "Save-Data": "on",
+        "Sec-CH-UA-Platform": '"Windows"',
+        "Sec-CH-UA-Platform-Version": '"15.0.0"',
+        "Sec-CH-UA-Arch": '"x86"',
+        "Sec-CH-UA-Bitness": '"64"',
+        "Sec-CH-UA-Model": '""',
+        "Sec-CH-UA-Full-Version-List": '"Chromium";v="134.0.0.0"',
+        RTT: "50",
+        Downlink: "10",
+        ECT: "4g",
+        "Device-Memory": "8",
+        "Viewport-Width": "1920",
+        DPR: "2",
+        Referer: "https://internal-mail.org/inbox/thread?id=secret-999",
+      },
+      "tor",
+      "https://third-party-cdn.example/pixel.png",
+    );
+
+    expect(crossOriginOut).toEqual({
+      "Accept-Language": "en-US,en;q=0.9",
+      Referer: "https://internal-mail.org/",
+      "Sec-GPC": "1",
+    });
+
+    // Same-origin Referer is preserved for web compatibility / CSRF checks
+    const sameOriginOut = applyOnionHeaderHygiene(
+      {
+        Referer: "https://internal-mail.org/login?next=/inbox",
+      },
+      "tor",
+      "https://internal-mail.org/api/session",
+    );
+    expect(sameOriginOut?.Referer).toBe("https://internal-mail.org/login?next=/inbox");
+
+    // Live sessionManager hook wires header hygiene end-to-end
+    const dir = makeTempDir();
+    const adblock = new AdblockEngine({
+      enabled: true,
+      initialBlockedTotal: 0,
+      exceptedSites: [],
+      dataDir: dir,
+      deferHeavyLoad: true,
+      onChanged: vi.fn(),
+    });
+    const ses = makeFakeSession();
+    ensureSessionHooks(ses as unknown as Session, {
+      adblock,
+      uiShellWcId: 1,
+      normalizeUserAgent: (ua) => ua.replace(/\s*Electron\/[\d.]+/gi, "").trim(),
+      getVpnMode: () => "tor",
+      onDownload: vi.fn(),
+    });
+
+    const hookResult = ses.fireBeforeSendHeaders({
+      url: "https://tracker.other.org/script.js",
+      requestHeaders: {
+        "User-Agent": "Mozilla/5.0 Chrome/134.0.0.0 Electron/35.0.0",
+        "X-Client-Data": "leak",
+        "Accept-Language": "hi-IN,hi;q=0.8",
+        Referer: "https://docs.sensitive.org/private/key?a=1",
+      },
+    }) as { requestHeaders?: Record<string, string> };
+
+    expect(hookResult.requestHeaders?.["User-Agent"]).toBe("Mozilla/5.0 Chrome/134.0.0.0");
+    expect(hookResult.requestHeaders?.["X-Client-Data"]).toBeUndefined();
+    expect(hookResult.requestHeaders?.["Accept-Language"]).toBe("en-US,en;q=0.9");
+    expect(hookResult.requestHeaders?.Referer).toBe("https://docs.sensitive.org/");
+    expect(hookResult.requestHeaders?.["Sec-GPC"]).toBe("1");
+  });
+});

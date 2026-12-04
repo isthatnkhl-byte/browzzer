@@ -81,6 +81,7 @@ import { SmtcService } from "./smtc/smtcService";
 import { AppStore } from "./storage/appStore";
 import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
 import { VaultStore } from "./storage/vaultStore";
+import { shouldUseStrictWebRtc } from "./network/leakGuard";
 import { VpnManager } from "./network/vpnManager";
 
 export function normalizeUserAgentHeader(raw: string): string {
@@ -197,6 +198,7 @@ let activeVpnLoginHandler:
       event: electron.Event,
       authInfo: { isProxy?: boolean; host?: string; port?: number },
       callback: (username?: string, password?: string) => void,
+      callerSession?: electron.Session,
     ) => boolean)
   | null = null;
 
@@ -367,7 +369,7 @@ function createAppWindow(): void {
       const sesForWs = resolveSession(wsId);
       const socksPort = vpnManager.getWorkspaceStatus(wsId).localSocksPort;
       await applyWorkspaceProxy(sesForWs, cfg, socksPort);
-      applyGlobalDohConfig(cfg);
+      applyGlobalDohConfig(cfg, vpnManager.hasAnyActiveTunnel());
     },
     applyWebRtcStrictForWorkspace: (wsId, strict) => {
       tabPool?.applyWebRtcPolicyForWorkspace(wsId, strict);
@@ -385,7 +387,8 @@ function createAppWindow(): void {
     vpnManager.killSwitch.shouldBlockRequest(sesForReq, details),
   );
   activeVpnShutdown = () => vpnManager.shutdownAll();
-  activeVpnLoginHandler = (ev, authInfo, cb) => vpnManager.proxyAuth.handleAppLogin(ev, authInfo, cb);
+  activeVpnLoginHandler = (ev, authInfo, cb, callerSession) =>
+    vpnManager.proxyAuth.handleAppLogin(ev, authInfo, cb, callerSession);
   let tabsRestored = false;
   let incognitoActive = IS_INCOGNITO_PROCESS;
   let incognitoSelected = IS_INCOGNITO_PROCESS;
@@ -558,7 +561,7 @@ function createAppWindow(): void {
     const activeSes = resolveSession(activeWsId);
     const activeVpnPort = vpnManager.getWorkspaceStatus(activeWsId).localSocksPort;
     void applyWorkspaceProxy(activeSes, wsSettings.networkConfig, activeVpnPort);
-    applyGlobalDohConfig(wsSettings.networkConfig);
+    applyGlobalDohConfig(wsSettings.networkConfig, vpnManager.hasAnyActiveTunnel());
     ipc.publishState("settings.state", wsSettings);
     ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
     ipc.publishState("bookmarks.state", { bookmarks: store.getBookmarks(activeWsId) });
@@ -978,6 +981,7 @@ function createAppWindow(): void {
     }
     const ws = store.getWorkspaces().workspaces.find((w) => w.id === workspaceId);
     if (!ws || ws.isolatedSession === false) {
+      ensureSessionHooks(session.defaultSession, buildSessionHooks(), "default");
       syncExtensionsToSession(session.defaultSession);
       return session.defaultSession;
     }
@@ -3050,11 +3054,8 @@ function createAppWindow(): void {
     const activeSes = resolveSession(activeWsId);
     const activePort = vpnManager.getWorkspaceStatus(activeWsId).localSocksPort;
     await applyWorkspaceProxy(activeSes, merged, activePort);
-    applyGlobalDohConfig(merged);
-    const strictWebRtc =
-      isIncognitoWorkspace(activeWsId) ||
-      (Boolean(merged.vpnMode && merged.vpnMode !== "off") && merged.vpnWebRtcStrict !== false);
-    tabPool.applyWebRtcPolicyForWorkspace(activeWsId, strictWebRtc);
+    applyGlobalDohConfig(merged, vpnManager.hasAnyActiveTunnel());
+    tabPool.applyWebRtcPolicyForWorkspace(activeWsId, shouldUseStrictWebRtc(activeWsId, merged));
     ipc.publishState("settings.state", updated);
     ipc.publishState("vpn.state", vpnManager.getStateSnapshot());
     return { ok: true, settings: updated };
@@ -3735,8 +3736,8 @@ if (!singleLock) {
       // Continue even if optional CDM initialization fails offline
     }
     createAppWindow();
-    app.on("login", (event, _webContents, _details, authInfo, callback) => {
-      activeVpnLoginHandler?.(event, authInfo, callback);
+    app.on("login", (event, webContents, _details, authInfo, callback) => {
+      activeVpnLoginHandler?.(event, authInfo, callback, webContents?.session);
     });
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createAppWindow();

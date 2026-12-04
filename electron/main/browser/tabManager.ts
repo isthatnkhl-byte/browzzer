@@ -61,7 +61,16 @@ import {
   buildPopupBrowserWindowOptions,
   classifyWindowOpenRequest,
 } from "./popupHelper";
-import { enforceWebRtcPrivacyPolicy } from "../network/leakGuard";
+import { enforceWebRtcPrivacyPolicy, shouldUseStrictWebRtc } from "../network/leakGuard";
+
+function sanitizeDesktopChromeUserAgent(rawUA: string): string {
+  return rawUA
+    .replace(/\s*Electron\/[\d.]+/, "")
+    .replace(/\s*Browzzer\/[\d.]+/, "")
+    .replace(/\bElectron\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 function popupTabContextMenu(opts: {
   wc: WebContents;
@@ -358,24 +367,15 @@ export class TabRuntime {
     // redirect to a "Download our app" page instead of playing in-browser.
     // We replace the default "Electron/x" UA with a matching Chrome UA so the
     // site sees a normal desktop Chrome browser.
-    const defaultUA = view.webContents.getUserAgent();
-    // Strip the Electron/x.x.x token and anything that leaks the shell name.
-    // Keep the Chrome/x and Safari/x tokens which sites rely on for feature detection.
-    const chromeUA = defaultUA
-      .replace(/\s*Electron\/[\d.]+/, "")          // remove " Electron/35.x"
-      .replace(/\s*Browzzer\/[\d.]+/, "")          // remove " Browzzer/x" if present
-      .replace(/\bElectron\b/gi, "")               // any stray mention
-      .replace(/\s{2,}/g, " ")
-      .trim();
+    const chromeUA = sanitizeDesktopChromeUserAgent(view.webContents.getUserAgent());
     this.chromeUserAgent = chromeUA;
     view.webContents.setUserAgent(chromeUA);
 
     const initialNet = this.getSettings().networkConfig;
-    const strictWebRtc =
-      isIncognitoWorkspace(this.workspaceId) ||
-      (Boolean(initialNet?.vpnMode && initialNet.vpnMode !== "off") &&
-        initialNet?.vpnWebRtcStrict !== false);
-    enforceWebRtcPrivacyPolicy(view.webContents, strictWebRtc);
+    enforceWebRtcPrivacyPolicy(
+      view.webContents,
+      shouldUseStrictWebRtc(this.workspaceId, initialNet),
+    );
 
     this.view = view;
     if (typeof view.setBackgroundColor === "function") {
@@ -1534,7 +1534,9 @@ export class TabPoolManager {
   private readonly onPeekStateChanged?: (state: PeekState) => void;
   private readonly onLastIncognitoTabClosed?: () => void;
   private peekView: WebContentsView | null = null;
+  private peekWorkspaceId: string | null = null;
   private peekBounds: LayoutViewportRect | null = null;
+  private readonly popupWcByWorkspace = new Map<string, Set<WebContents>>();
   private peekState: PeekState = {
     isOpen: false,
     url: "",
@@ -1736,9 +1738,25 @@ export class TabPoolManager {
         });
 
         view.webContents.on("did-create-window", (childWindow) => {
+          const strict = shouldUseStrictWebRtc(
+            rt.workspaceId,
+            this.getSettings(rt.workspaceId).networkConfig,
+          );
           attachPopupWindowHandlers(childWindow, {
             userAgent: rt.userAgent,
             session: rt.view?.webContents.session,
+            webrtcStrict: strict,
+            onTrackPopupWebContents: (popupWc) => {
+              let set = this.popupWcByWorkspace.get(rt.workspaceId);
+              if (!set) {
+                set = new Set();
+                this.popupWcByWorkspace.set(rt.workspaceId, set);
+              }
+              set.add(popupWc);
+              popupWc.once("destroyed", () => {
+                set?.delete(popupWc);
+              });
+            },
             onOpenInTab: (targetUrl, background) => {
               this.createTab({ url: targetUrl, workspaceId: rt.workspaceId, focus: !background });
             },
@@ -2877,6 +2895,15 @@ export class TabPoolManager {
         enforceWebRtcPrivacyPolicy(tab.view.webContents, effectiveStrict);
       }
     }
+    if (this.peekView && this.peekWorkspaceId === workspaceId) {
+      enforceWebRtcPrivacyPolicy(this.peekView.webContents, effectiveStrict);
+    }
+    const popups = this.popupWcByWorkspace.get(workspaceId);
+    if (popups) {
+      for (const pwc of popups) {
+        enforceWebRtcPrivacyPolicy(pwc, effectiveStrict);
+      }
+    }
   }
 
   getStatePayload() {
@@ -2933,6 +2960,7 @@ export class TabPoolManager {
       },
     });
     this.peekView = view;
+    this.peekWorkspaceId = wsId;
     this.peekState = {
       isOpen: true,
       url,
@@ -2949,6 +2977,11 @@ export class TabPoolManager {
     }
 
     const wc = view.webContents;
+    wc.setUserAgent(sanitizeDesktopChromeUserAgent(wc.getUserAgent()));
+    enforceWebRtcPrivacyPolicy(
+      wc,
+      shouldUseStrictWebRtc(wsId, this.getSettings(wsId).networkConfig),
+    );
     wc.on("before-input-event", (event, input) => {
       if (input.type === "keyDown" && input.key === "Escape") {
         event.preventDefault();
@@ -3003,6 +3036,7 @@ export class TabPoolManager {
   closePeek(): void {
     const view = this.peekView;
     this.peekView = null;
+    this.peekWorkspaceId = null;
     this.peekBounds = null;
     if (view) {
       try {

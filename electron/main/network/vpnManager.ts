@@ -18,6 +18,7 @@ import {
 } from "../../../shared/types";
 import {
   buildTunnelProxyConfig,
+  flushSessionNetworkState,
   KillSwitchRegistry,
   LoopbackProxyAuthRegistry,
 } from "./leakGuard";
@@ -161,6 +162,10 @@ export class VpnManager {
       }
     }
     return "off";
+  }
+
+  hasAnyActiveTunnel(): boolean {
+    return this.activeTunnels.size > 0;
   }
 
   getWorkspaceStatus(workspaceId: string): VpnWorkspaceStatus {
@@ -324,7 +329,12 @@ export class VpnManager {
     const socksPassword = crypto.randomBytes(16).toString("hex");
     const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-vpn-"));
 
-    this.proxyAuth.register({ port: socksPort, username: socksUsername, password: socksPassword });
+    this.proxyAuth.register({
+      port: socksPort,
+      username: socksUsername,
+      password: socksPassword,
+      session: targetSession,
+    });
 
     const profileMeta = profileId
       ? this.keyStore.listProfiles().find((p) => p.id === profileId)
@@ -374,6 +384,7 @@ export class VpnManager {
       const proxyCfg = buildTunnelProxyConfig(socksPort);
       await targetSession.setProxy(proxyCfg);
       await this.opts.applySessionNetwork(workspaceId, this.opts.getNetworkConfig(workspaceId));
+      await flushSessionNetworkState(targetSession, { clearAuthCache: true });
 
       if (opts.mode === "tor") {
         await this.startTorProcess(runtime, opts.torBridgeMode ?? "none");
@@ -545,6 +556,7 @@ export class VpnManager {
       runtime.error = `Tunnel process exited unexpectedly (code ${code ?? "unknown"}).`;
       if (runtime.killSwitch) {
         this.killSwitch.setEngaged(runtime.session, true, () => this.emitState());
+        void flushSessionNetworkState(runtime.session);
       }
       this.lastStatusByWs.set(runtime.workspaceId, this.getWorkspaceStatus(runtime.workspaceId));
       this.emitState();
@@ -561,6 +573,7 @@ export class VpnManager {
           runtime.phase = "kill-switch-blocked";
           runtime.error = "Tunnel health check failed; fail-closed Kill Switch engaged.";
           this.killSwitch.setEngaged(runtime.session, true, () => this.emitState());
+          void flushSessionNetworkState(runtime.session);
           this.lastStatusByWs.set(runtime.workspaceId, this.getWorkspaceStatus(runtime.workspaceId));
           this.emitState();
         }
@@ -582,6 +595,7 @@ export class VpnManager {
         cookieFile: runtime.cookieFile,
         command: "SIGNAL NEWNYM",
       });
+      await flushSessionNetworkState(runtime.session);
       runtime.circuitEpoch += 1;
       this.emitState();
       return this.getWorkspaceStatus(workspaceId);
@@ -625,11 +639,14 @@ export class VpnManager {
 
     const loopbackAuthActive = Boolean(
       runtime &&
-        this.proxyAuth.resolveCredentials({
-          isProxy: true,
-          host: "127.0.0.1",
-          port: runtime.socksPort,
-        }),
+        this.proxyAuth.resolveCredentials(
+          {
+            isProxy: true,
+            host: "127.0.0.1",
+            port: runtime.socksPort,
+          },
+          targetSession ?? undefined,
+        ),
     );
 
     const dnsIsolated = Boolean(
@@ -695,6 +712,7 @@ export class VpnManager {
       ...(netCfg ?? { proxyMode: "direct", dohPreset: "system" }),
       vpnMode: "off",
     });
+    await flushSessionNetworkState(this.safeResolveSession(workspaceId), { clearAuthCache: true });
     this.opts.applyWebRtcStrictForWorkspace(workspaceId, isIncognitoWorkspace(workspaceId));
     const status = this.getWorkspaceStatus(workspaceId);
     this.lastStatusByWs.set(workspaceId, status);

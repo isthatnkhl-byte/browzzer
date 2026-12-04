@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Session } from "electron";
+import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Session, WebContents } from "electron";
+import { enforceWebRtcPrivacyPolicy } from "../network/leakGuard";
 
 function resolveAppIconPath(): string | undefined {
   const candidate = path.resolve(__dirname, "../../../assets/browzzer.ico");
@@ -86,6 +87,8 @@ export function attachPopupWindowHandlers(
   opts: {
     userAgent: string;
     session?: Session;
+    webrtcStrict?: boolean;
+    onTrackPopupWebContents?: (wc: WebContents) => void;
     onOpenInTab: (url: string, background: boolean) => void;
   },
 ): void {
@@ -99,6 +102,10 @@ export function attachPopupWindowHandlers(
     if (opts.userAgent && typeof wc.setUserAgent === "function") {
       wc.setUserAgent(opts.userAgent);
     }
+    if (typeof opts.webrtcStrict === "boolean") {
+      enforceWebRtcPrivacyPolicy(wc, opts.webrtcStrict);
+    }
+    opts.onTrackPopupWebContents?.(wc);
     wc.setWindowOpenHandler((details: HandlerDetails) => {
       const decision = classifyWindowOpenRequest({
         url: details.url,
