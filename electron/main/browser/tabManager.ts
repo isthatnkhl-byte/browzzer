@@ -1200,18 +1200,28 @@ export class TabRuntime {
     });
   }
 
+  private crashRetryTimestamps: number[] = [];
+
   private wireWebContentsEvents(): void {
     if (!this.view) return;
     const wc = this.view.webContents;
 
     // ── Crash recovery ───────────────────────────────────────────────────
     // YouTube / Spotify trigger GPU-intensive video/audio pipelines.
-    // If the renderer or GPU process crashes, we auto-reload rather than
-    // leaving the user with a blank tab. This prevents the app-level crash.
+    // Auto-reload cleanly up to 2 times in a 15s window; stop if a page crash-loops.
     wc.on("render-process-gone", (_event, details) => {
       if (this.released) return;
       // "clean-exit" means the tab was intentionally closed — don't reload.
       if (details.reason === "clean-exit") return;
+      const now = Date.now();
+      this.crashRetryTimestamps = this.crashRetryTimestamps.filter((ts) => now - ts < 15_000);
+      this.crashRetryTimestamps.push(now);
+      if (this.crashRetryTimestamps.length > 2) {
+        this.isLoading = false;
+        this.errorInfo = describeNavigationError(`RENDERER_${details.reason.toUpperCase()}`, this.url);
+        this.onSnapshotChanged();
+        return;
+      }
       console.warn(`[Browzzer] Tab ${this.id} renderer gone (${details.reason}). Reloading...`);
       // Brief delay so GPU process has time to recover before we request a new frame
       setTimeout(() => {

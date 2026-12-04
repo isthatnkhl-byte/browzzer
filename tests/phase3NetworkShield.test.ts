@@ -181,4 +181,55 @@ describe("Feature C: Per-Workspace Proxy, DoH & Live Shield Inspector", () => {
     expect(general.adblockAllowedHosts).toEqual(["metrics.dev.local"]);
     expect(reloaded.getSettings("ws-research").networkConfig?.proxyMode).toBe("direct");
   });
+
+  it("cancels blocked ad/redirect requests directly without passing data: redirectURL into Chromium onBeforeRequest", () => {
+    const dataDir = makeTempDir();
+    const engine = new AdblockEngine({
+      enabled: true,
+      initialBlockedTotal: 0,
+      exceptedSites: [],
+      dataDir,
+      deferHeavyLoad: true,
+      onChanged: vi.fn(),
+    });
+
+    let beforeRequestHandler: ((details: Record<string, unknown>, cb: (res: Record<string, unknown>) => void) => void) | null = null;
+    const mockSession = {
+      webRequest: {
+        onBeforeRequest: (fn: typeof beforeRequestHandler) => {
+          beforeRequestHandler = fn;
+        },
+        onHeadersReceived: () => {},
+      },
+    } as never;
+
+    engine.attachToSession(mockSession, 999);
+    expect(beforeRequestHandler).not.toBeNull();
+
+    const blockedUrls = [
+      { url: "https://static.doubleclick.net/instream/ad_status.js", resourceType: "script" },
+      { url: "https://googleads.g.doubleclick.net/pagead/id", resourceType: "xhr" },
+      { url: "https://www.google-analytics.com/analytics.js", resourceType: "script" },
+    ];
+
+    for (const item of blockedUrls) {
+      const match = engine.matchNetworkRule(item.url, "https://www.youtube.com/watch?v=2G5-WWPWzZ8", item.resourceType);
+      expect(match.blocked).toBe(true);
+
+      const cb = vi.fn();
+      beforeRequestHandler!(
+        {
+          webContentsId: 77,
+          url: item.url,
+          referrer: "https://www.youtube.com/watch?v=2G5-WWPWzZ8",
+          resourceType: item.resourceType,
+        },
+        cb,
+      );
+      expect(cb).toHaveBeenCalledTimes(1);
+      const response = cb.mock.calls[0][0] as Record<string, unknown>;
+      expect(response).toEqual({ cancel: true });
+      expect(response.redirectURL).toBeUndefined();
+    }
+  });
 });

@@ -291,6 +291,7 @@ const BROWZZER_SHIELD_SCRIPTLET = `(() => {
   safeDefineConst(window, 'canRunAds', true);
   safeDefineConst(window, 'isAdBlockActive', false);
   safeDefineConst(window, 'adBlockDetected', () => {});
+  safeDefineConst(window, 'google_ad_status', 1);
 
   // 2. href-sanitizer: strip common click-tracking query params on outbound links
   const TRACKING_PARAMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'mc_cid', 'mc_eid'];
@@ -660,11 +661,10 @@ export class AdblockEngine {
           }
         }
         this.scheduleStatsNotification(wcId ?? null, pageUrl);
-        if (match.redirectDataUrl) {
-          callback({ redirectURL: match.redirectDataUrl });
-        } else {
-          callback({ cancel: true });
-        }
+        // Always cancel blocked requests directly rather than redirecting XHR/fetch/CORS chains
+        // to data: URLs via webRequest.onBeforeRequest (which triggers a native Chromium
+        // ProxyingURLLoaderFactory EXCEPTION_ACCESS_VIOLATION crash on YouTube follow_on/ad redirects).
+        callback({ cancel: true });
         return;
       }
       callback({ cancel: false });
