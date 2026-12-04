@@ -65,7 +65,7 @@ export class VaultStore {
   private flush(): void {
     try {
       const tmp = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.entries, null, 2), "utf8");
+      fs.writeFileSync(tmp, JSON.stringify(this.entries, null, 2), { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, this.filePath);
     } catch {
       // Ignore write failures

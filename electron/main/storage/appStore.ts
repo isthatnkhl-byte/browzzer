@@ -100,7 +100,11 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   },
 };
 
-function cloneSettings(raw?: Partial<BrowserSettings>): BrowserSettings {
+function cloneSettings(
+  raw?: Partial<BrowserSettings>,
+  customStorage?: SafeStorageLike | null,
+): BrowserSettings {
+  const aiRaw = raw?.ai;
   return {
     ...DEFAULT_SETTINGS,
     ...(raw ?? {}),
@@ -122,9 +126,73 @@ function cloneSettings(raw?: Partial<BrowserSettings>): BrowserSettings {
         : {},
     ai: {
       ...DEFAULT_SETTINGS.ai,
-      ...(raw?.ai ?? {}),
+      ...(aiRaw ?? {}),
+      apiKey:
+        typeof aiRaw?.apiKey === "string"
+          ? decryptSecretField(aiRaw.apiKey, customStorage)
+          : DEFAULT_SETTINGS.ai.apiKey,
     },
   };
+}
+
+const DPAPI_PREFIX = "enc:dpapi:";
+
+export interface SafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(value: string): Buffer;
+  decryptString(buf: Buffer): string;
+}
+
+function getSafeStorageApi(): SafeStorageLike | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const electronMod = require("electron") as {
+      safeStorage?: {
+        isEncryptionAvailable?: () => boolean;
+        encryptString?: (v: string) => Buffer;
+        decryptString?: (b: Buffer) => string;
+      };
+    };
+    const ss = electronMod?.safeStorage;
+    if (
+      ss &&
+      typeof ss.isEncryptionAvailable === "function" &&
+      typeof ss.encryptString === "function" &&
+      typeof ss.decryptString === "function"
+    ) {
+      return ss as SafeStorageLike;
+    }
+  } catch {
+    // Non-Electron Node test environment
+  }
+  return null;
+}
+
+export function encryptSecretField(plain: string, customStorage?: SafeStorageLike | null): string {
+  if (!plain || plain.startsWith(DPAPI_PREFIX)) return plain;
+  const ss = customStorage ?? getSafeStorageApi();
+  try {
+    if (ss && ss.isEncryptionAvailable()) {
+      return `${DPAPI_PREFIX}${ss.encryptString(plain).toString("base64")}`;
+    }
+  } catch {
+    // Fall through if OS keystore unavailable
+  }
+  return plain;
+}
+
+export function decryptSecretField(stored: string, customStorage?: SafeStorageLike | null): string {
+  if (!stored || !stored.startsWith(DPAPI_PREFIX)) return stored;
+  const ss = customStorage ?? getSafeStorageApi();
+  try {
+    if (ss && ss.isEncryptionAvailable()) {
+      const buf = Buffer.from(stored.slice(DPAPI_PREFIX.length), "base64");
+      return ss.decryptString(buf);
+    }
+  } catch {
+    return "";
+  }
+  return "";
 }
 
 function cloneBookmarks(items?: BookmarkRecord[]): BookmarkRecord[] {
@@ -175,12 +243,14 @@ const DEFAULT_WORKSPACES: Workspace[] = [
 
 export class AppStore {
   private readonly filePath: string;
+  private readonly secretStorage?: SafeStorageLike | null;
   private data: PersistedAppData;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, opts?: { safeStorage?: SafeStorageLike | null }) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.filePath = path.join(dataDir, "browzzer-store.json");
+    this.secretStorage = opts?.safeStorage;
     this.data = this.loadOrInit();
   }
 
@@ -188,7 +258,7 @@ export class AppStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedAppData>;
-        const legacySettings = cloneSettings(parsed.settings);
+        const legacySettings = cloneSettings(parsed.settings, this.secretStorage);
         const persistedTabs: PersistedTabRecord[] = Array.isArray(parsed.persistedTabs)
           ? parsed.persistedTabs.filter(
               (t): t is PersistedTabRecord =>
@@ -233,11 +303,11 @@ export class AppStore {
         const workspaceSettings: Record<string, BrowserSettings> = {};
         if (parsed.workspaceSettings && typeof parsed.workspaceSettings === "object") {
           for (const [wsId, wsSet] of Object.entries(parsed.workspaceSettings)) {
-            workspaceSettings[wsId] = cloneSettings(wsSet);
+            workspaceSettings[wsId] = cloneSettings(wsSet, this.secretStorage);
           }
         }
         if (!workspaceSettings[activeWorkspaceId]) {
-          workspaceSettings[activeWorkspaceId] = cloneSettings(legacySettings);
+          workspaceSettings[activeWorkspaceId] = cloneSettings(legacySettings, this.secretStorage);
         }
 
         const legacyBookmarks = cloneBookmarks(parsed.bookmarks);
@@ -309,7 +379,20 @@ export class AppStore {
             parsed.workspaceSitePermissions && typeof parsed.workspaceSitePermissions === "object"
               ? parsed.workspaceSitePermissions
               : {},
-          spotifyTokens: parsed.spotifyTokens ?? null,
+          spotifyTokens:
+            parsed.spotifyTokens && typeof parsed.spotifyTokens === "object"
+              ? {
+                  ...parsed.spotifyTokens,
+                  accessToken: decryptSecretField(
+                    parsed.spotifyTokens.accessToken || "",
+                    this.secretStorage,
+                  ),
+                  refreshToken: decryptSecretField(
+                    parsed.spotifyTokens.refreshToken || "",
+                    this.secretStorage,
+                  ),
+                }
+              : null,
         };
       }
     } catch {
@@ -1212,13 +1295,53 @@ export class AppStore {
     this.scheduleFlush();
   }
 
+  private serializeForDisk(): PersistedAppData {
+    const encryptedWorkspaceSettings: Record<string, BrowserSettings> = {};
+    for (const [wsId, wsSet] of Object.entries(this.data.workspaceSettings)) {
+      encryptedWorkspaceSettings[wsId] = {
+        ...wsSet,
+        ai: {
+          ...wsSet.ai,
+          apiKey: encryptSecretField(wsSet.ai.apiKey, this.secretStorage),
+        },
+      };
+    }
+    return {
+      ...this.data,
+      settings: {
+        ...this.data.settings,
+        ai: {
+          ...this.data.settings.ai,
+          apiKey: encryptSecretField(this.data.settings.ai.apiKey, this.secretStorage),
+        },
+      },
+      workspaceSettings: encryptedWorkspaceSettings,
+      spotifyTokens: this.data.spotifyTokens
+        ? {
+            ...this.data.spotifyTokens,
+            accessToken: encryptSecretField(
+              this.data.spotifyTokens.accessToken,
+              this.secretStorage,
+            ),
+            refreshToken: encryptSecretField(
+              this.data.spotifyTokens.refreshToken,
+              this.secretStorage,
+            ),
+          }
+        : null,
+    };
+  }
+
   flushSync(): void {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
     const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), "utf8");
+    fs.writeFileSync(tmp, JSON.stringify(this.serializeForDisk(), null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     fs.renameSync(tmp, this.filePath);
   }
 

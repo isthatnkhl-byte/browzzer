@@ -1,15 +1,46 @@
+# Build artifacts & dependencies
 node_modules/
 dist/
 dist-electron/
 release/
 *.log
+updater.log
 .DS_Store
 Thumbs.db
+
+# Environment & API secrets
 .env
 .env.*
-.agents/
-GEMINI.md
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Browser user profiles, sessions, cookies, cache & encrypted vaults
 browzzer-data/
 user-data/
+Partitions/
+Session Storage/
+Local Storage/
+IndexedDB/
+Cache/
+Code Cache/
+GPUCache/
+Network/
+Service Worker/
+Preferences
+Cookies*
+browzzer-store.json*
+browzzer-vault.json*
+*.browzzer-vault
 *.sqlite
 *.sqlite-*
+
+# Packaged archives / installers / extensions
+*.crx
+Browzzer-*.zip
+BrowzzerSetup*.exe
+
+# Agent workspace configs (local preference)
+.agents/
+GEMINI.md

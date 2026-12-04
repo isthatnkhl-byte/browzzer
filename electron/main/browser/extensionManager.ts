@@ -99,8 +99,13 @@ export function extractZipBuffer(zipBuf: Buffer, destDir: string): void {
   }
 
   const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  if (totalEntries > 5000) {
+    throw new Error(`ZIP archive exceeds maximum entry limit (${totalEntries}).`);
+  }
   const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
   let cursor = cdOffset;
+  let totalUncompressedBytes = 0;
+  const MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024;
 
   for (let n = 0; n < totalEntries; n += 1) {
     if (cursor + 46 > zipBuf.length || zipBuf.readUInt32LE(cursor) !== 0x02014b50) {
@@ -108,10 +113,16 @@ export function extractZipBuffer(zipBuf: Buffer, destDir: string): void {
     }
     const method = zipBuf.readUInt16LE(cursor + 10);
     const compressedSize = zipBuf.readUInt32LE(cursor + 20);
+    const uncompressedSize = zipBuf.readUInt32LE(cursor + 24);
     const fileNameLen = zipBuf.readUInt16LE(cursor + 28);
     const extraLen = zipBuf.readUInt16LE(cursor + 30);
     const commentLen = zipBuf.readUInt16LE(cursor + 32);
     const localHeaderOffset = zipBuf.readUInt32LE(cursor + 42);
+
+    totalUncompressedBytes += uncompressedSize;
+    if (totalUncompressedBytes > MAX_UNCOMPRESSED_BYTES) {
+      throw new Error("Extension ZIP exceeds safe extracted size limit.");
+    }
 
     const rawName = zipBuf.toString("utf8", cursor + 46, cursor + 46 + fileNameLen);
     cursor += 46 + fileNameLen + extraLen + commentLen;
@@ -136,13 +147,16 @@ export function extractZipBuffer(zipBuf: Buffer, destDir: string): void {
     const lFileNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
     const lExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + lFileNameLen + lExtraLen;
+    if (dataStart + compressedSize > zipBuf.length) {
+      throw new Error(`Corrupt entry bounds for ${rawName}`);
+    }
     const slice = zipBuf.subarray(dataStart, dataStart + compressedSize);
 
     let fileData: Buffer;
     if (method === 0) {
       fileData = slice;
     } else if (method === 8) {
-      fileData = zlib.inflateRawSync(slice);
+      fileData = zlib.inflateRawSync(slice, { maxOutputLength: 64 * 1024 * 1024 });
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${rawName}`);
     }
@@ -163,7 +177,21 @@ export function downloadWebStoreCrx(extId: string, redirectsLeft = 5): Promise<B
   return fetchBinaryWithRedirects(url, redirectsLeft);
 }
 
+function isTrustedExtensionHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "clients2.google.com" ||
+    h.endsWith(".googleusercontent.com") ||
+    h.endsWith(".gvt1.com") ||
+    h.endsWith(".googleapis.com")
+  );
+}
+
 function fetchBinaryWithRedirects(targetUrl: string, redirectsLeft: number): Promise<Buffer> {
+  const parsed = new URL(targetUrl);
+  if (parsed.protocol !== "https:" || !isTrustedExtensionHost(parsed.hostname)) {
+    return Promise.reject(new Error(`Blocked untrusted extension download host: ${parsed.hostname}`));
+  }
   return new Promise((resolve, reject) => {
     const req = https.get(
       targetUrl,
@@ -188,8 +216,17 @@ function fetchBinaryWithRedirects(targetUrl: string, redirectsLeft: number): Pro
           reject(new Error(`Extension download failed with HTTP ${status}.`));
           return;
         }
+        const MAX_EXTENSION_BYTES = 150 * 1024 * 1024;
+        let received = 0;
         const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("data", (c: Buffer) => {
+          received += c.length;
+          if (received > MAX_EXTENSION_BYTES) {
+            req.destroy(new Error("Extension package exceeds 150 MB limit."));
+            return;
+          }
+          chunks.push(c);
+        });
         res.on("end", () => resolve(Buffer.concat(chunks)));
         res.on("error", reject);
       },
@@ -296,6 +333,16 @@ export class ExtensionPopupController {
         sandbox: false,
       },
     });
+    if (typeof view.webContents?.setWindowOpenHandler === "function") {
+      view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    }
+    if (typeof view.webContents?.on === "function") {
+      view.webContents.on("will-navigate", (ev, navUrl) => {
+        if (!navUrl.startsWith(`chrome-extension://${extensionId}/`)) {
+          ev.preventDefault();
+        }
+      });
+    }
     this.view = view;
     this.currentKey = extensionId;
 

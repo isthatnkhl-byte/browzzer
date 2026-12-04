@@ -147,11 +147,33 @@ function escapePsSingleQuoted(value: string): string {
   return value.replace(/'/g, "''");
 }
 
+const TRUSTED_UPDATER_HOSTS = new Set([
+  "api.github.com",
+  "github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+  "codeload.github.com",
+]);
+
+export function assertTrustedUpdaterUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Blocked insecure updater URL scheme: ${parsed.protocol}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!TRUSTED_UPDATER_HOSTS.has(host)) {
+    throw new Error(`Blocked untrusted updater host: ${host}`);
+  }
+  return parsed;
+}
+
 function fetchJsonWithRedirects<T>(
   url: string,
   userAgent: string,
   maxRedirects = 5,
 ): Promise<T> {
+  assertTrustedUpdaterUrl(url);
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
@@ -208,6 +230,7 @@ function downloadBinaryWithProgress(
   onProgress: (downloaded: number, total?: number) => void,
   maxRedirects = 6,
 ): Promise<void> {
+  assertTrustedUpdaterUrl(url);
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,

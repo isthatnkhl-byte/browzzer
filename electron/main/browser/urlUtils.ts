@@ -1,6 +1,7 @@
 import type { BrowserSettings } from "../../../shared/types";
 
 const PROTOCOL_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const DANGEROUS_SCHEME_REGEX = /^(javascript|vbscript|jscript|livescript|ms-msdt|search-ms):/i;
 const HOST_PORT_REGEX =
   /^(?:(?:https?|ftp):\/\/)?(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?::\d+)?(?:\/[^\s]*)?$/;
 const SENSITIVE_PARAM_REGEX =
@@ -102,8 +103,11 @@ export function normalizeNavigationInput(
   rawInput: string,
   engine: BrowserSettings["searchEngine"] = "google",
 ): string {
-  const trimmed = rawInput.trim();
+  const trimmed = rawInput.replace(/[\u0000-\u001F\u007F]/g, "").trim();
   if (!trimmed) return "browzzer://newtab";
+  if (DANGEROUS_SCHEME_REGEX.test(trimmed)) {
+    return "about:blank";
+  }
   if (trimmed.toLowerCase().startsWith("browzzer://")) {
     return trimmed.toLowerCase();
   }
@@ -143,33 +147,39 @@ const SAFE_NAVIGATION_SCHEMES = new Set([
   "chrome-extension",
 ]);
 
+const REMOTE_PAGE_RESTRICTED_SCHEMES = new Set([
+  "file",
+  "devtools",
+  "chrome-extension",
+]);
+
 const EXTERNAL_HANDOFF_SCHEMES = new Set([
   "mailto",
   "tel",
   "sms",
-  "zoommtg",
-  "slack",
-  "discord",
-  "vscode",
-  "ms-settings",
   "spotify",
-  "intent",
-  "fb",
-  "fb-messenger",
-  "twitter",
-  "tidal",
-  "soundcloud",
-  "deezer",
   "apple-music",
-  "music",
 ]);
 
-export function classifyProtocolNavigation(navUrl: string): "allow" | "external" | "block" {
+export function classifyProtocolNavigation(
+  navUrl: string,
+  sourceUrl?: string,
+): "allow" | "external" | "block" {
+  if (!navUrl || navUrl.length > 4096 || /[\u0000-\u001F\u007F]/.test(navUrl)) {
+    return "block";
+  }
   let scheme: string;
   try {
     scheme = new URL(navUrl).protocol.replace(":", "").toLowerCase();
   } catch {
-    return "allow";
+    return "block";
+  }
+  if (scheme === "javascript" || scheme === "vbscript" || scheme === "jscript") {
+    return "block";
+  }
+  // Prevent untrusted http(s) origins from escalating to local file:// or extension/devtools URLs
+  if (sourceUrl && /^https?:/i.test(sourceUrl) && REMOTE_PAGE_RESTRICTED_SCHEMES.has(scheme)) {
+    return "block";
   }
   if (SAFE_NAVIGATION_SCHEMES.has(scheme)) return "allow";
   if (EXTERNAL_HANDOFF_SCHEMES.has(scheme)) return "external";

@@ -1190,7 +1190,8 @@ export class TabRuntime {
     const wc = this.view.webContents;
 
     wc.on("will-navigate", (event, navUrl) => {
-      const decision = classifyProtocolNavigation(navUrl);
+      const sourceUrl = !wc.isDestroyed() ? wc.getURL() : this.currentUrl;
+      const decision = classifyProtocolNavigation(navUrl, sourceUrl);
       if (decision === "allow") return;
       event.preventDefault();
       if (decision === "external") {

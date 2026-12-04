@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as electron from "electron";
 import {
   app,
@@ -161,6 +161,47 @@ function createAppWindow(): void {
       preload: path.join(__dirname, "../preload/uiPreload.js"),
     },
   });
+  uiView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const shellDistDir = path.resolve(__dirname, "../../../dist");
+  const devShellOrigin = process.env.VITE_DEV_SERVER_URL
+    ? (() => {
+        try {
+          return new URL(process.env.VITE_DEV_SERVER_URL).origin;
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+  uiView.webContents.on("will-navigate", (event, navUrl) => {
+    try {
+      const parsed = new URL(navUrl);
+      if (devShellOrigin && parsed.origin === devShellOrigin) return;
+      if (parsed.protocol === "file:") {
+        const targetFile = path.resolve(fileURLToPath(parsed));
+        if (targetFile.startsWith(shellDistDir + path.sep)) return;
+      }
+    } catch {
+      // Invalid URL — block navigation
+    }
+    event.preventDefault();
+  });
+  if (!devShellOrigin) {
+    uiView.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+      const urlStr = details.url || "";
+      if (urlStr.startsWith("file://")) {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            "Content-Security-Policy": [
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self';",
+            ],
+          },
+        });
+        return;
+      }
+      callback({ responseHeaders: details.responseHeaders });
+    });
+  }
   uiView.setBackgroundColor(store.getSettings().theme === "dark" ? "#101116" : "#f5f5f7");
   mainWindow.contentView.addChildView(uiView);
   ipc.attachShell(uiView.webContents);
@@ -2788,13 +2829,27 @@ function createAppWindow(): void {
     }
     return { resumed: false };
   });
+  const isAllowedDownloadFilePath = (candidatePath: string): boolean => {
+    if (!candidatePath) return false;
+    const resolved = path.resolve(candidatePath);
+    const tracked = getCombinedDownloads().some(
+      (d) => d.savePath && path.resolve(d.savePath) === resolved,
+    );
+    if (tracked) return true;
+    const downloadsRoot = path.resolve(app.getPath("downloads"));
+    return resolved.startsWith(downloadsRoot + path.sep);
+  };
   ipc.handle("downloads:open-file", async (p) => {
-    if (!p.savePath) return { error: "Missing save path" };
-    const error = await shell.openPath(p.savePath);
+    if (!p.savePath || !isAllowedDownloadFilePath(p.savePath)) {
+      return { error: "Blocked untrusted download path" };
+    }
+    const error = await shell.openPath(path.resolve(p.savePath));
     return { error };
   });
   ipc.handle("downloads:open-folder", (p) => {
-    if (p.savePath) shell.showItemInFolder(p.savePath);
+    if (p.savePath && isAllowedDownloadFilePath(p.savePath)) {
+      shell.showItemInFolder(path.resolve(p.savePath));
+    }
   });
   ipc.handle("adblock:toggle", (p) => {
     const next = typeof p.enabled === "boolean" ? p.enabled : !adblock.isEnabled();
@@ -3006,7 +3061,14 @@ function createAppWindow(): void {
   ipc.handle("update:open-release", async () => {
     const st = appUpdater.getState();
     if (st.releaseUrl) {
-      await shell.openExternal(st.releaseUrl);
+      try {
+        const parsed = new URL(st.releaseUrl);
+        if (parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "github.com") {
+          await shell.openExternal(parsed.toString());
+        }
+      } catch {
+        // Ignore invalid URL
+      }
     }
     return { ok: true };
   });
@@ -3075,9 +3137,40 @@ function createAppWindow(): void {
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
+        nodeIntegration: false,
         backgroundThrottling: false, // keep audio alive when hidden
         session: ytSession,
       },
+    });
+    ytMusicView.webContents.setWindowOpenHandler(({ url: nextUrl }) => {
+      try {
+        const parsed = new URL(nextUrl);
+        if (parsed.protocol === "https:" && (parsed.hostname === "accounts.google.com" || parsed.hostname.endsWith(".youtube.com"))) {
+          return { action: "allow" };
+        }
+      } catch {
+        // Deny malformed
+      }
+      return { action: "deny" };
+    });
+    ytMusicView.webContents.on("will-navigate", (ev, navUrl) => {
+      try {
+        const parsed = new URL(navUrl);
+        const h = parsed.hostname.toLowerCase();
+        const trustedYtHost =
+          h === "music.youtube.com" ||
+          h.endsWith(".youtube.com") ||
+          h === "youtube.com" ||
+          h === "accounts.google.com" ||
+          h.endsWith(".google.com") ||
+          h.endsWith(".gstatic.com") ||
+          h.endsWith(".googleapis.com");
+        if (parsed.protocol !== "https:" || !trustedYtHost) {
+          ev.preventDefault();
+        }
+      } catch {
+        ev.preventDefault();
+      }
     });
     // Strip Electron from UA so YouTube Music serves its full web app
     const rawUa = ytMusicView.webContents.getUserAgent();

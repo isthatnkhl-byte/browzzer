@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 
 /**
  * Local `ClaudeAgentHost` (ACP subprocess launcher):
- * Runs local `claude -p --output-format stream-json` or custom ACP adapter
- * without blocking Electron's main thread.
+ * Pipes prompts over stdin instead of CLI args so untrusted web content can never
+ * trigger Windows cmd.exe metacharacter injection.
  */
 export class ClaudeAcpHost {
   async runPrompt(opts: {
@@ -12,16 +12,19 @@ export class ClaudeAcpHost {
     apiKey?: string;
     signal?: AbortSignal;
   }): Promise<string> {
-    const exe = opts.executablePath?.trim() || "claude";
+    const exe = (opts.executablePath || "").trim() || "claude";
+    if (/[&|<>^;\r\n\0]/.test(exe)) {
+      throw new Error("Invalid Claude CLI executable path.");
+    }
     return new Promise((resolve, reject) => {
       const env = {
         ...process.env,
         ...(opts.apiKey ? { ANTHROPIC_API_KEY: opts.apiKey } : {}),
       };
-      const child = spawn(exe, ["-p", opts.prompt, "--output-format", "text"], {
+      const child = spawn(exe, ["-p", "--output-format", "text"], {
         env,
         shell: process.platform === "win32",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
 
       let stdout = "";
@@ -56,6 +59,12 @@ export class ClaudeAcpHost {
           reject(new Error(stderr.trim() || `Claude CLI exited with code ${code}`));
         }
       });
+
+      try {
+        child.stdin.end(opts.prompt);
+      } catch {
+        // Ignore broken pipe; child close handler will report error
+      }
     });
   }
 }

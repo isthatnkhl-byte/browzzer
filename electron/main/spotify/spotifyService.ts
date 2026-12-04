@@ -105,10 +105,13 @@ export class SpotifyService {
           }
 
           const code = reqUrl.searchParams.get("code");
-          const returnedState = reqUrl.searchParams.get("state");
+          const returnedState = reqUrl.searchParams.get("state") || "";
           const error = reqUrl.searchParams.get("error");
+          const stateMatches =
+            returnedState.length === state.length &&
+            crypto.timingSafeEqual(Buffer.from(returnedState, "utf8"), Buffer.from(state, "utf8"));
 
-          if (error || !code || returnedState !== state) {
+          if (error || !code || !stateMatches) {
             res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
             res.end("<h3>Authentication failed or was cancelled. You may close this window.</h3>");
             resolve({ success: false, error: error || "State mismatch or code missing." });
@@ -199,11 +202,37 @@ export class SpotifyService {
           webPreferences: {
             sandbox: true,
             contextIsolation: true,
+            nodeIntegration: false,
           },
+        });
+        this.authWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        this.authWindow.webContents.on("will-navigate", (ev, navUrl) => {
+          try {
+            const parsed = new URL(navUrl);
+            const allowedSpotify =
+              parsed.protocol === "https:" &&
+              (parsed.hostname === "accounts.spotify.com" ||
+                parsed.hostname.endsWith(".spotify.com") ||
+                parsed.hostname.endsWith(".facebook.com") ||
+                parsed.hostname.endsWith(".google.com") ||
+                parsed.hostname.endsWith(".apple.com"));
+            const allowedCallback =
+              parsed.origin === `http://127.0.0.1:${REDIRECT_PORT}`;
+            if (!allowedSpotify && !allowedCallback) {
+              ev.preventDefault();
+            }
+          } catch {
+            ev.preventDefault();
+          }
         });
         void this.authWindow.loadURL(authUrl.toString());
         this.authWindow.on("closed", () => {
           this.authWindow = null;
+          if (this.authServer === server) {
+            try { server.close(); } catch {}
+            this.authServer = null;
+            resolve({ success: false, error: "Spotify sign-in window was closed." });
+          }
         });
       });
     });
