@@ -105,6 +105,25 @@ export function selectReleaseAsset(
   return null;
 }
 
+export function selectReleaseSetupAsset(
+  assets?: GitHubReleaseAsset[],
+): { name: string; url: string; size?: number } | null {
+  if (!Array.isArray(assets) || assets.length === 0) return null;
+  const setupExe = assets.find(
+    (a) =>
+      typeof a.name === "string" &&
+      a.name.toLowerCase().endsWith(".exe") &&
+      typeof a.browser_download_url === "string" &&
+      a.browser_download_url.startsWith("https://"),
+  );
+  if (!setupExe) return null;
+  return {
+    name: setupExe.name!,
+    url: setupExe.browser_download_url!,
+    size: typeof setupExe.size === "number" ? setupExe.size : undefined,
+  };
+}
+
 export function resolveExtractedAppRoot(extractDir: string): string | null {
   if (!fs.existsSync(extractDir)) return null;
   if (fs.existsSync(path.join(extractDir, "Browzzer.exe"))) {
@@ -197,7 +216,6 @@ function downloadBinaryWithProgress(
           "User-Agent": userAgent,
           Accept: "application/octet-stream",
         },
-        timeout: 60000,
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -238,8 +256,9 @@ function downloadBinaryWithProgress(
         });
       },
     );
-    req.on("timeout", () => {
-      req.destroy(new Error("Update download timed out"));
+    // Idle socket timeout (35s of zero incoming bytes) instead of total request wall-time limit
+    req.setTimeout(35000, () => {
+      req.destroy(new Error("Update download stalled (no data received for 35s)"));
     });
     req.on("error", reject);
   });
@@ -267,6 +286,8 @@ export class AppUpdater {
   private onChange: (state: UpdateState) => void;
   private isPackaged: boolean;
   private execPath: string;
+  private logFilePath?: string;
+  private setupAssetUrl?: string;
   private onQuitForInstall: () => void;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
@@ -276,11 +297,13 @@ export class AppUpdater {
     currentVersion: string;
     isPackaged: boolean;
     execPath: string;
+    logFilePath?: string;
     onChange: (state: UpdateState) => void;
     onQuitForInstall: () => void;
   }) {
     this.isPackaged = options.isPackaged;
     this.execPath = options.execPath;
+    this.logFilePath = options.logFilePath;
     this.onChange = options.onChange;
     this.onQuitForInstall = options.onQuitForInstall;
     this.state = {
@@ -288,6 +311,16 @@ export class AppUpdater {
       status: "idle",
       releaseUrl: LATEST_RELEASE_PAGE_URL,
     };
+  }
+
+  private log(line: string): void {
+    if (!this.logFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.logFilePath), { recursive: true });
+      fs.appendFileSync(this.logFilePath, `[${new Date().toISOString()}] ${line}\n`, "utf8");
+    } catch {
+      // Non-fatal updater diagnostic log failure
+    }
   }
 
   getState(): UpdateState {
@@ -354,7 +387,10 @@ export class AppUpdater {
         }
         const latestVersion = normalizeVersionLabel(release.tag_name);
         const asset = selectReleaseAsset(release.assets);
+        const setupAsset = selectReleaseSetupAsset(release.assets);
+        this.setupAssetUrl = setupAsset?.url;
         const hasNewer = isNewerSemver(latestVersion, this.state.currentVersion);
+        this.log(`checkForUpdates(manual=${manual}): current=${this.state.currentVersion} latest=${latestVersion} newer=${hasNewer}`);
         const releaseUrl =
           typeof release.html_url === "string" && release.html_url.startsWith("https://")
             ? release.html_url
@@ -471,21 +507,76 @@ export class AppUpdater {
       }
 
       this.setState({ status: "installing", progressPercent: 100 });
+      const installDir = path.dirname(this.execPath);
+      const nextVersion = this.state.latestVersion || "";
+      this.log(`ZIP verified (${magic}). Launching native updater helper into ${installDir}`);
+
+      // Prefer compiled native C# updater binary (BrowzzerSetup.exe --apply-update) so Windows
+      // Defender/PowerShell policies never block updates cleanly.
+      let updaterExePath = "";
+      if (this.setupAssetUrl) {
+        const downloadedHelper = path.join(workDir, "BrowzzerUpdater.exe");
+        try {
+          await downloadBinaryWithProgress(
+            this.setupAssetUrl,
+            downloadedHelper,
+            `Browzzer/${this.state.currentVersion}`,
+            () => {},
+          );
+          if (fs.existsSync(downloadedHelper) && fs.statSync(downloadedHelper).size > 20000) {
+            updaterExePath = downloadedHelper;
+          }
+        } catch (err) {
+          this.log(`Optional helper fetch fallback: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      if (!updaterExePath) {
+        const localUninst = path.join(installDir, "BrowzzerUninstall.exe");
+        if (fs.existsSync(localUninst)) {
+          const copiedHelper = path.join(workDir, "BrowzzerUpdater.exe");
+          try {
+            fs.copyFileSync(localUninst, copiedHelper);
+            updaterExePath = copiedHelper;
+          } catch {
+            // Fall through to PowerShell fallback below
+          }
+        }
+      }
+
+      if (updaterExePath && fs.existsSync(updaterExePath)) {
+        const args = [
+          "--apply-update",
+          `--pid=${process.pid}`,
+          `--zip=${downloadPath}`,
+          `--install-dir=${installDir}`,
+          `--exe=${this.execPath}`,
+          `--version=${nextVersion}`,
+          ...(this.logFilePath ? [`--log=${this.logFilePath}`] : []),
+        ];
+        this.log(`Spawning native updater: ${updaterExePath}`);
+        const helper = spawn(updaterExePath, args, {
+          cwd: os.tmpdir(),
+          detached: true,
+          stdio: "ignore",
+        });
+        helper.unref();
+        setTimeout(() => this.onQuitForInstall(), 250);
+        return { ok: true };
+      }
+
+      // Fallback PowerShell updater if native helper binary wasn't found
       const extractDir = path.join(workDir, "extracted");
       fs.mkdirSync(extractDir, { recursive: true });
-
       await runPowerShell([
         "-Command",
         `Expand-Archive -LiteralPath '${escapePsSingleQuoted(downloadPath)}' -DestinationPath '${escapePsSingleQuoted(extractDir)}' -Force`,
       ]);
-
       const sourceDir = resolveExtractedAppRoot(extractDir);
       if (!sourceDir) {
         throw new Error("Update archive did not contain Browzzer.exe.");
       }
 
-      const installDir = path.dirname(this.execPath);
-      const nextVersion = this.state.latestVersion || "";
       const psScriptPath = path.join(workDir, "apply-update.ps1");
       const scriptContent = [
         `$targetPid = ${process.pid}`,
@@ -522,6 +613,7 @@ export class AppUpdater {
         "powershell.exe",
         ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", psScriptPath],
         {
+          cwd: os.tmpdir(),
           detached: true,
           stdio: "ignore",
           windowsHide: true,
@@ -532,6 +624,7 @@ export class AppUpdater {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      this.log(`downloadAndInstall ERROR: ${msg}`);
       this.setState({ status: "error", error: msg });
       try {
         fs.rmSync(workDir, { recursive: true, force: true });

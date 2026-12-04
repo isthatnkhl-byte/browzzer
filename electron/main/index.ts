@@ -239,6 +239,7 @@ function createAppWindow(): void {
     currentVersion: resolveRuntimeAppVersion(),
     isPackaged: app.isPackaged,
     execPath: process.execPath,
+    logFilePath: path.join(app.getPath("userData"), "updater.log"),
     onChange: (nextUpdateState) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         ipc.publishState("update.state", nextUpdateState);

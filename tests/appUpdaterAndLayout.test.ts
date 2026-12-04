@@ -8,6 +8,7 @@ import {
   parseSemverTuple,
   resolveExtractedAppRoot,
   selectReleaseAsset,
+  selectReleaseSetupAsset,
 } from "../electron/main/browser/appUpdater";
 import { AppStore } from "../electron/main/storage/appStore";
 
@@ -34,6 +35,12 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
       { name: "BrowzzerSetup.exe", browser_download_url: "https://example.com/BrowzzerSetup.exe" },
     ]);
     expect(fallback?.name).toBe("BrowzzerSetup.exe");
+    expect(
+      selectReleaseSetupAsset([
+        { name: "Browzzer-win32-x64.zip", browser_download_url: "https://example.com/zip.zip" },
+        { name: "BrowzzerSetup.exe", browser_download_url: "https://example.com/BrowzzerSetup.exe" },
+      ])?.name,
+    ).toBe("BrowzzerSetup.exe");
     expect(selectReleaseAsset([])).toBeNull();
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-extract-"));

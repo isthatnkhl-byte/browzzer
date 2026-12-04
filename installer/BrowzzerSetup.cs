@@ -16,7 +16,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Browzzer Setup & Uninstaller")]
 [assembly: AssemblyProduct("Browzzer")]
-[assembly: AssemblyVersion("1.2.9.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace BrowzzerInstaller
 {
@@ -43,6 +43,47 @@ namespace BrowzzerInstaller
             path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+
+        public static void CopyDirectoryOverwrite(string sourceDir, string targetDir)
+        {
+            Directory.CreateDirectory(targetDir);
+            foreach (string file in Directory.GetFiles(sourceDir))
+            {
+                string dest = Path.Combine(targetDir, Path.GetFileName(file));
+                File.Copy(file, dest, true);
+            }
+            foreach (string dir in Directory.GetDirectories(sourceDir))
+            {
+                string dest = Path.Combine(targetDir, Path.GetFileName(dir));
+                CopyDirectoryOverwrite(dir, dest);
+            }
+        }
+
+        public static string FindBrowzzerRoot(string extractDir)
+        {
+            string direct = Path.Combine(extractDir, "Browzzer.exe");
+            if (File.Exists(direct)) return extractDir;
+            var nested = Directory.GetFiles(extractDir, "Browzzer.exe", SearchOption.AllDirectories);
+            if (nested.Length > 0) return Path.GetDirectoryName(nested[0]) ?? extractDir;
+            return extractDir;
+        }
+
+        public static string ReadExeProductVersion(string exePath, string fallback)
+        {
+            try
+            {
+                if (File.Exists(exePath))
+                {
+                    var info = FileVersionInfo.GetVersionInfo(exePath);
+                    if (!string.IsNullOrWhiteSpace(info.ProductVersion))
+                    {
+                        return info.ProductVersion.Trim();
+                    }
+                }
+            }
+            catch { }
+            return fallback;
         }
 
         public static Panel CreateHeaderPanel(string title, string subtitle)
@@ -124,7 +165,7 @@ namespace BrowzzerInstaller
         private const string DefaultDownloadUrl =
             "https://github.com/isthatnkhl-byte/browzzer/releases/latest/download/Browzzer-win32-x64.zip";
         private const string AppDisplayName = "Browzzer";
-        private const string AppVersion = "1.2.9";
+        private const string AppVersion = "1.3.0";
 
         private Panel headerPanel;
         private Panel optionsPanel;
@@ -500,24 +541,12 @@ namespace BrowzzerInstaller
                 {
                     if (Directory.Exists(extractTemp)) Directory.Delete(extractTemp, true);
                     ZipFile.ExtractToDirectory(zipToExtract, extractTemp);
-
-                    string sourceRoot = extractTemp;
-                    string directExe = Path.Combine(extractTemp, "Browzzer.exe");
-                    if (!File.Exists(directExe))
-                    {
-                        var nestedExe = Directory.GetFiles(extractTemp, "Browzzer.exe", SearchOption.AllDirectories);
-                        if (nestedExe.Length > 0)
-                        {
-                            sourceRoot = Path.GetDirectoryName(nestedExe[0]);
-                        }
-                    }
-
+                    string sourceRoot = BrandChrome.FindBrowzzerRoot(extractTemp);
                     if (!File.Exists(Path.Combine(sourceRoot, "Browzzer.exe")))
                     {
                         throw new InvalidOperationException("Archive does not contain Browzzer.exe.");
                     }
-
-                    CopyDirectoryOverwrite(sourceRoot, targetDir);
+                    BrandChrome.CopyDirectoryOverwrite(sourceRoot, targetDir);
                 });
                 LogLine("Extracted Browzzer binaries and dependencies cleanly.");
 
@@ -663,21 +692,6 @@ namespace BrowzzerInstaller
             Close();
         }
 
-        private static void CopyDirectoryOverwrite(string sourceDir, string targetDir)
-        {
-            Directory.CreateDirectory(targetDir);
-            foreach (string file in Directory.GetFiles(sourceDir))
-            {
-                string dest = Path.Combine(targetDir, Path.GetFileName(file));
-                File.Copy(file, dest, true);
-            }
-            foreach (string dir in Directory.GetDirectories(sourceDir))
-            {
-                string dest = Path.Combine(targetDir, Path.GetFileName(dir));
-                CopyDirectoryOverwrite(dir, dest);
-            }
-        }
-
         private static void CreateShortcut(string lnkPath, string targetExe, string workDir, string iconPath)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(lnkPath) ?? "");
@@ -744,11 +758,12 @@ namespace BrowzzerInstaller
             string uninstallCommand = File.Exists(uninstallExe)
                 ? "\"" + uninstallExe + "\" --uninstall --install-dir=\"" + installDir + "\""
                 : "\"" + Application.ExecutablePath + "\" --uninstall --install-dir=\"" + installDir + "\"";
+            string actualVersion = BrandChrome.ReadExeProductVersion(exePath, AppVersion);
 
             using (var uKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
             {
                 uKey.SetValue("DisplayName", AppDisplayName);
-                uKey.SetValue("DisplayVersion", AppVersion);
+                uKey.SetValue("DisplayVersion", actualVersion);
                 uKey.SetValue("Publisher", AppDisplayName);
                 uKey.SetValue("InstallLocation", installDir);
                 uKey.SetValue("DisplayIcon", iconPath);
@@ -768,6 +783,228 @@ namespace BrowzzerInstaller
                 return;
             }
             base.OnFormClosing(e);
+        }
+    }
+
+    public sealed class UpdateApplyForm : Form
+    {
+        private readonly int targetPid;
+        private readonly string zipPath;
+        private readonly string installDir;
+        private readonly string exePath;
+        private readonly string nextVersion;
+        private readonly string logFilePath;
+
+        private Label statusLbl;
+        private Label subLbl;
+        private ProgressBar bar;
+
+        public UpdateApplyForm(int pid, string zip, string dir, string exe, string ver, string logPath)
+        {
+            targetPid = pid;
+            zipPath = zip;
+            installDir = string.IsNullOrWhiteSpace(dir) ? (Path.GetDirectoryName(exe) ?? "") : dir;
+            exePath = string.IsNullOrWhiteSpace(exe) ? Path.Combine(installDir, "Browzzer.exe") : exe;
+            nextVersion = ver;
+            logFilePath = logPath;
+
+            Text = "Updating Browzzer";
+            ClientSize = new Size(460, 178);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            ControlBox = false;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = BrandChrome.BodyBg;
+            Font = new Font("Segoe UI", 9.5f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Controls.Add(BrandChrome.CreateHeaderPanel(
+                string.IsNullOrEmpty(nextVersion) ? "Updating Browzzer" : "Updating Browzzer to v" + nextVersion,
+                "Applying update cleanly while keeping all tabs, workspaces & saved data."));
+
+            statusLbl = new Label
+            {
+                Text = "Waiting for Browzzer to close...",
+                Location = new Point(22, 100),
+                Size = new Size(416, 22),
+                Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
+                ForeColor = BrandChrome.Ink,
+            };
+            subLbl = new Label
+            {
+                Text = installDir,
+                Location = new Point(22, 122),
+                Size = new Size(416, 18),
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = BrandChrome.SubInk,
+            };
+            bar = new ProgressBar
+            {
+                Location = new Point(22, 144),
+                Size = new Size(416, 18),
+                Minimum = 0,
+                Maximum = 100,
+                Style = ProgressBarStyle.Continuous,
+            };
+            Controls.AddRange(new Control[] { statusLbl, subLbl, bar });
+
+            Shown += async (s, e) => await ApplyAsync();
+        }
+
+        private void AppendLog(string msg)
+        {
+            if (string.IsNullOrWhiteSpace(logFilePath)) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(logFilePath) ?? "");
+                File.AppendAllText(logFilePath, "[" + DateTime.Now.ToString("s") + "] " + msg + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void SetUi(int pct, string status, string sub)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<int, string, string>(SetUi), pct, status, sub);
+                return;
+            }
+            bar.Value = Math.Max(0, Math.Min(100, pct));
+            statusLbl.Text = status;
+            if (sub != null) subLbl.Text = sub;
+        }
+
+        private async Task ApplyAsync()
+        {
+            string extractTemp = Path.Combine(Path.GetTempPath(), "browzzer-apply-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                AppendLog("Updater binary started. targetPid=" + targetPid + " installDir=" + installDir + " zip=" + zipPath);
+                SetUi(12, "Closing Browzzer processes...", null);
+                await Task.Run(() => WaitAndCloseBrowzzer());
+
+                SetUi(35, "Extracting update package...", Path.GetFileName(zipPath));
+                string sourceRoot = await Task.Run(() =>
+                {
+                    if (Directory.Exists(extractTemp)) Directory.Delete(extractTemp, true);
+                    ZipFile.ExtractToDirectory(zipPath, extractTemp);
+                    return BrandChrome.FindBrowzzerRoot(extractTemp);
+                });
+
+                if (!File.Exists(Path.Combine(sourceRoot, "Browzzer.exe")))
+                {
+                    throw new InvalidOperationException("Extracted package did not contain Browzzer.exe.");
+                }
+
+                SetUi(68, "Replacing Browzzer application files...", installDir);
+                await Task.Run(() =>
+                {
+                    BrandChrome.CopyDirectoryOverwrite(sourceRoot, installDir);
+                    string uninstallDest = Path.Combine(installDir, "BrowzzerUninstall.exe");
+                    if (!string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(uninstallDest), StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Copy(Application.ExecutablePath, uninstallDest, true); } catch { }
+                    }
+                    string actualVer = BrandChrome.ReadExeProductVersion(exePath, nextVersion);
+                    if (!string.IsNullOrEmpty(actualVer))
+                    {
+                        try
+                        {
+                            using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer", true))
+                            {
+                                if (uKey != null) uKey.SetValue("DisplayVersion", actualVer);
+                            }
+                        }
+                        catch { }
+                    }
+                    AppendLog("Files replaced successfully. ProductVersion now " + actualVer);
+                });
+
+                SetUi(95, "Relaunching Browzzer...", null);
+                try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+
+                if (File.Exists(exePath))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        WorkingDirectory = installDir,
+                        UseShellExecute = true,
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Updater ERROR: " + ex);
+                MessageBox.Show(
+                    this,
+                    "Could not finish applying the update:\n" + ex.Message,
+                    "Browzzer Updater",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            finally
+            {
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                try { if (Directory.Exists(extractTemp)) Directory.Delete(extractTemp, true); } catch { }
+                Close();
+            }
+        }
+
+        private void WaitAndCloseBrowzzer()
+        {
+            if (targetPid > 0)
+            {
+                try
+                {
+                    var p = Process.GetProcessById(targetPid);
+                    p.WaitForExit(6000);
+                }
+                catch { }
+            }
+
+            string normalizedExe = Path.GetFullPath(exePath);
+            for (int round = 0; round < 3; round++)
+            {
+                foreach (var proc in Process.GetProcessesByName("Browzzer"))
+                {
+                    try
+                    {
+                        string procPath = "";
+                        try { procPath = proc.MainModule != null ? Path.GetFullPath(proc.MainModule.FileName) : ""; } catch { }
+                        if (string.IsNullOrEmpty(procPath) || string.Equals(procPath, normalizedExe, StringComparison.OrdinalIgnoreCase))
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(2000);
+                        }
+                    }
+                    catch { }
+                }
+                if (CanWriteExclusive(normalizedExe)) break;
+                System.Threading.Thread.Sleep(250);
+            }
+
+            for (int i = 0; i < 24; i++)
+            {
+                if (CanWriteExclusive(normalizedExe)) break;
+                System.Threading.Thread.Sleep(200);
+            }
+        }
+
+        private static bool CanWriteExclusive(string filePath)
+        {
+            if (!File.Exists(filePath)) return true;
+            try
+            {
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 
@@ -1402,7 +1639,14 @@ namespace BrowzzerInstaller
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool uninstallMode = false;
+            bool applyUpdateMode = false;
             string installDirArg = "";
+            string zipArg = "";
+            string exeArg = "";
+            string versionArg = "";
+            string logArg = "";
+            int pidArg = 0;
+
             string exeName = Path.GetFileNameWithoutExtension(Application.ExecutablePath) ?? "";
             if (exeName.IndexOf("Uninstall", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -1413,20 +1657,50 @@ namespace BrowzzerInstaller
             {
                 foreach (var arg in args)
                 {
+                    if (string.IsNullOrEmpty(arg)) continue;
                     if (string.Equals(arg, "--uninstall", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(arg, "-uninstall", StringComparison.OrdinalIgnoreCase))
                     {
                         uninstallMode = true;
                     }
-                    else if (arg != null && arg.StartsWith("--install-dir=", StringComparison.OrdinalIgnoreCase))
+                    else if (string.Equals(arg, "--apply-update", StringComparison.OrdinalIgnoreCase))
+                    {
+                        applyUpdateMode = true;
+                        uninstallMode = false;
+                    }
+                    else if (arg.StartsWith("--install-dir=", StringComparison.OrdinalIgnoreCase))
                     {
                         installDirArg = arg.Substring("--install-dir=".Length).Trim('"');
+                    }
+                    else if (arg.StartsWith("--zip=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        zipArg = arg.Substring("--zip=".Length).Trim('"');
+                    }
+                    else if (arg.StartsWith("--exe=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        exeArg = arg.Substring("--exe=".Length).Trim('"');
+                    }
+                    else if (arg.StartsWith("--version=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        versionArg = arg.Substring("--version=".Length).Trim('"');
+                    }
+                    else if (arg.StartsWith("--log=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        logArg = arg.Substring("--log=".Length).Trim('"');
+                    }
+                    else if (arg.StartsWith("--pid=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int.TryParse(arg.Substring("--pid=".Length).Trim(), out pidArg);
                     }
                 }
             }
 
-            if (uninstallMode)
+            if (applyUpdateMode && !string.IsNullOrEmpty(zipArg))
+            {
+                Application.Run(new UpdateApplyForm(pidArg, zipArg, installDirArg, exeArg, versionArg, logArg));
+            }
+            else if (uninstallMode)
             {
                 Application.Run(new UninstallForm(installDirArg));
             }
