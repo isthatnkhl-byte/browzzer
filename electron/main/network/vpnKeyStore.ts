@@ -3,7 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
 import type { VpnProfile } from "../../../shared/types";
-import { parseWireGuardConfig, type ParsedWireGuardConfig } from "./wireguardParser";
+import {
+  parseWireGuardConfig,
+  serializeSanitizedWireGuardConfig,
+  type ParsedWireGuardConfig,
+} from "./wireguardParser";
 
 interface StoredVpnProfile {
   id: string;
@@ -13,12 +17,15 @@ interface StoredVpnProfile {
   exitLabel: string;
   hasPresharedKey: boolean;
   createdAt: number;
+  configSha256?: string;
   encryptedRawConfig: string; // base64 of safeStorage buffer or "plain:" + base64
 }
 
 /**
  * Encrypted-at-rest profile store for WireGuard and Cloudflare WARP configurations.
- * Secrets (`PrivateKey`, `PresharedKey`) never leave the main process or cross IPC.
+ * - Sanitizes imported configs via `serializeSanitizedWireGuardConfig` BEFORE persisting
+ * - Verifies SHA-256 integrity upon decryption (timing-safe) to detect disk tampering
+ * - Never leaks `PrivateKey` or `PresharedKey` over IPC (`listProfiles()`)
  */
 export class VpnKeyStore {
   private readonly filePath: string;
@@ -91,8 +98,8 @@ export class VpnKeyStore {
     }
   }
 
-  listProfiles(): VpnProfile[] {
-    return this.profiles.map((p) => ({
+  private toPublicView(p: StoredVpnProfile): VpnProfile {
+    return {
       id: p.id,
       name: p.name,
       backend: p.backend,
@@ -100,21 +107,16 @@ export class VpnKeyStore {
       exitLabel: p.exitLabel,
       hasPresharedKey: p.hasPresharedKey,
       createdAt: p.createdAt,
-    }));
+    };
+  }
+
+  listProfiles(): VpnProfile[] {
+    return this.profiles.map((p) => this.toPublicView(p));
   }
 
   getWarpProfile(): VpnProfile | null {
     const found = this.profiles.find((p) => p.backend === "warp");
-    if (!found) return null;
-    return {
-      id: found.id,
-      name: found.name,
-      backend: found.backend,
-      endpointHost: found.endpointHost,
-      exitLabel: found.exitLabel,
-      hasPresharedKey: found.hasPresharedKey,
-      createdAt: found.createdAt,
-    };
+    return found ? this.toPublicView(found) : null;
   }
 
   saveProfile(opts: {
@@ -125,7 +127,10 @@ export class VpnKeyStore {
     exitLabel?: string;
   }): { profile: VpnProfile; strippedDirectives: string[] } {
     const parsed = parseWireGuardConfig(opts.rawConfig);
+    const sanitizedRaw = serializeSanitizedWireGuardConfig(parsed);
+    const configSha256 = crypto.createHash("sha256").update(sanitizedRaw, "utf8").digest("hex");
     const id = opts.id || `${opts.backend}-${crypto.randomUUID().slice(0, 8)}`;
+
     const record: StoredVpnProfile = {
       id,
       name: (opts.name || parsed.endpointHost || "WireGuard Tunnel").trim().slice(0, 64),
@@ -134,7 +139,8 @@ export class VpnKeyStore {
       exitLabel: (opts.exitLabel || parsed.endpointHost).trim().slice(0, 64),
       hasPresharedKey: Boolean(parsed.presharedKey),
       createdAt: Date.now(),
-      encryptedRawConfig: this.encrypt(opts.rawConfig),
+      configSha256,
+      encryptedRawConfig: this.encrypt(sanitizedRaw),
     };
 
     if (opts.backend === "warp") {
@@ -148,15 +154,7 @@ export class VpnKeyStore {
     this.flush();
 
     return {
-      profile: {
-        id: record.id,
-        name: record.name,
-        backend: record.backend,
-        endpointHost: record.endpointHost,
-        exitLabel: record.exitLabel,
-        hasPresharedKey: record.hasPresharedKey,
-        createdAt: record.createdAt,
-      },
+      profile: this.toPublicView(record),
       strippedDirectives: parsed.strippedDangerousDirectives,
     };
   }
@@ -166,6 +164,20 @@ export class VpnKeyStore {
     if (!found) return null;
     const raw = this.decrypt(found.encryptedRawConfig);
     if (!raw) return null;
+
+    if (found.configSha256) {
+      const actualSha = crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+      if (actualSha.length !== found.configSha256.length) return null;
+      if (
+        !crypto.timingSafeEqual(
+          Buffer.from(actualSha, "utf8"),
+          Buffer.from(found.configSha256, "utf8"),
+        )
+      ) {
+        return null;
+      }
+    }
+
     try {
       return parseWireGuardConfig(raw);
     } catch {
@@ -174,9 +186,10 @@ export class VpnKeyStore {
   }
 
   deleteProfile(profileId: string): boolean {
-    const before = this.profiles.length;
-    this.profiles = this.profiles.filter((p) => p.id !== profileId);
-    if (this.profiles.length === before) return false;
+    const idx = this.profiles.findIndex((p) => p.id === profileId);
+    if (idx < 0) return false;
+    this.profiles[idx].encryptedRawConfig = "";
+    this.profiles.splice(idx, 1);
     this.flush();
     return true;
   }

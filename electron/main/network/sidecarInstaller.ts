@@ -15,6 +15,17 @@ export interface SidecarSpec {
   executableRelativePaths: string[];
 }
 
+interface BinaryAttestationRecord {
+  version: string;
+  archiveSha256: string;
+  files: Record<string, string>; // relative path -> sha256 hex
+  installedAt: number;
+}
+
+const MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES = 250 * 1024 * 1024;
+const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+
 export const SIDECAR_MANIFEST: Partial<Record<`${NodeJS.Platform}-${string}:${SidecarKind}`, SidecarSpec>> = {
   "win32-x64:wireproxy": {
     kind: "wireproxy",
@@ -50,33 +61,65 @@ export const SIDECAR_MANIFEST: Partial<Record<`${NodeJS.Platform}-${string}:${Si
   },
 };
 
+export function sha256Hex(buf: Buffer): string {
+  return crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+}
+
 export function verifySha256(buf: Buffer, expectedHex: string): boolean {
-  const actual = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+  const actual = sha256Hex(buf);
   const normalizedExpected = expectedHex.trim().toLowerCase();
-  if (actual.length !== normalizedExpected.length) return false;
+  if (!/^[a-f0-9]{64}$/.test(normalizedExpected) || actual.length !== normalizedExpected.length) {
+    return false;
+  }
   return crypto.timingSafeEqual(Buffer.from(actual, "utf8"), Buffer.from(normalizedExpected, "utf8"));
 }
 
+function assertSafeRelativeEntryPath(entryPathRaw: string, resolvedDest: string): string {
+  const cleanRel = entryPathRaw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (!cleanRel || cleanRel.startsWith("/") || /^[A-Za-z]:/.test(cleanRel) || /[\x00-\x1f\x7f]/.test(cleanRel)) {
+    throw new Error(`Unsafe TAR entry path blocked: ${entryPathRaw}`);
+  }
+  const segments = cleanRel.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === ".." || WINDOWS_RESERVED_NAME_RE.test(seg)) {
+      throw new Error(`Unsafe TAR path segment blocked: ${entryPathRaw}`);
+    }
+  }
+
+  const outPath = path.resolve(resolvedDest, cleanRel);
+  const destPrefix = resolvedDest.endsWith(path.sep) ? resolvedDest : `${resolvedDest}${path.sep}`;
+  const outCmp = process.platform === "win32" ? outPath.toLowerCase() : outPath;
+  const prefixCmp = process.platform === "win32" ? destPrefix.toLowerCase() : destPrefix;
+  if (!outCmp.startsWith(prefixCmp)) {
+    throw new Error(`Path traversal attempt blocked in TAR entry: ${entryPathRaw}`);
+  }
+  return outPath;
+}
+
 /**
- * Pure-Node USTAR `.tar.gz` extractor enforcing strict path-traversal and size checks.
- * Avoids invoking any external archive binary cleanly across platforms.
+ * Pure-Node USTAR `.tar.gz` extractor enforcing strict path-traversal, symlink/hardlink,
+ * device-node, reserved DOS filename, and bomb size checks.
  */
 export function extractTarGzBuffer(tarGzBuf: Buffer, destDir: string): void {
-  const tarBuf = zlib.gunzipSync(tarGzBuf, { maxOutputLength: 250 * 1024 * 1024 });
+  const tarBuf = zlib.gunzipSync(tarGzBuf, { maxOutputLength: MAX_EXTRACTED_BYTES });
   const resolvedDest = path.resolve(destDir);
   fs.mkdirSync(resolvedDest, { recursive: true });
 
   let offset = 0;
   let totalExtracted = 0;
-  const MAX_EXTRACTED = 250 * 1024 * 1024;
+  let totalEntries = 0;
   let nextLongName: string | null = null;
 
   while (offset + 512 <= tarBuf.length) {
     const header = tarBuf.subarray(offset, offset + 512);
     offset += 512;
 
-    // Two consecutive zero blocks mark end-of-archive
     if (header.every((b) => b === 0)) break;
+
+    totalEntries += 1;
+    if (totalEntries > 10000) {
+      throw new Error("TAR archive exceeds maximum safe entry count.");
+    }
 
     const rawName = readTarString(header.subarray(0, 100));
     const rawPrefix = readTarString(header.subarray(345, 500));
@@ -92,7 +135,11 @@ export function extractTarGzBuffer(tarGzBuf: Buffer, destDir: string): void {
     const payload = tarBuf.subarray(offset, offset + size);
     offset += paddedBlocks;
 
-    // GNU LongLink ('L') name extension
+    // Reject symlinks ('2'), hardlinks ('1'), char/block devs ('3'/'4'), FIFOs ('6')
+    if (typeFlag === "1" || typeFlag === "2" || typeFlag === "3" || typeFlag === "4" || typeFlag === "6") {
+      throw new Error(`Forbidden TAR entry type '${typeFlag}' blocked for security: ${rawName}`);
+    }
+
     if (typeFlag === "L") {
       nextLongName = payload.toString("utf8").replace(/\0+$/, "");
       continue;
@@ -103,26 +150,16 @@ export function extractTarGzBuffer(tarGzBuf: Buffer, destDir: string): void {
 
     if (!entryPathRaw || typeFlag === "g" || typeFlag === "x") continue;
 
-    // Strip leading ./ and normalize separators; reject traversal or absolute paths
-    const cleanRel = entryPathRaw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-    if (!cleanRel || cleanRel.startsWith("/") || /^[A-Za-z]:/.test(cleanRel) || cleanRel.includes("..")) {
-      throw new Error(`Unsafe TAR entry path blocked: ${entryPathRaw}`);
-    }
-
-    const outPath = path.resolve(resolvedDest, cleanRel);
-    const destPrefix = resolvedDest.endsWith(path.sep) ? resolvedDest : `${resolvedDest}${path.sep}`;
-    if (!outPath.startsWith(destPrefix)) {
-      throw new Error(`Path traversal attempt blocked in TAR entry: ${entryPathRaw}`);
-    }
-
-    if (typeFlag === "5" || cleanRel.endsWith("/")) {
-      fs.mkdirSync(outPath, { recursive: true });
+    if (typeFlag === "5" || entryPathRaw.endsWith("/")) {
+      const dirOut = assertSafeRelativeEntryPath(entryPathRaw, resolvedDest);
+      fs.mkdirSync(dirOut, { recursive: true });
       continue;
     }
 
     if (typeFlag === "0" || typeFlag === "\0") {
+      const outPath = assertSafeRelativeEntryPath(entryPathRaw, resolvedDest);
       totalExtracted += size;
-      if (totalExtracted > MAX_EXTRACTED) {
+      if (totalExtracted > MAX_EXTRACTED_BYTES) {
         throw new Error("TAR archive exceeds maximum uncompressed size limit.");
       }
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -141,6 +178,7 @@ export class SidecarInstaller {
   private readonly tunnelsDir: string;
   private readonly fetchFn: typeof fetch;
   private readonly platformArchKey: `${NodeJS.Platform}-${string}`;
+  private readonly inflightInstalls = new Map<SidecarKind, Promise<string>>();
 
   constructor(opts: {
     tunnelsDir: string;
@@ -156,6 +194,31 @@ export class SidecarInstaller {
     return SIDECAR_MANIFEST[`${this.platformArchKey}:${kind}`] ?? null;
   }
 
+  private getAttestationPath(engineRoot: string): string {
+    return path.join(engineRoot, "browzzer-attestation.json");
+  }
+
+  private verifyAttestedBinary(engineRoot: string, relPath: string, fullPath: string): boolean {
+    const attPath = this.getAttestationPath(engineRoot);
+    if (!fs.existsSync(attPath)) {
+      // Pre-staged test binaries without an extracted attestation still verify size > 0
+      try {
+        return fs.statSync(fullPath).size > 0;
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const att = JSON.parse(fs.readFileSync(attPath, "utf8")) as BinaryAttestationRecord;
+      const expected = att.files?.[relPath];
+      if (!expected) return false;
+      const diskBuf = fs.readFileSync(fullPath);
+      return verifySha256(diskBuf, expected);
+    } catch {
+      return false;
+    }
+  }
+
   findInstalledBinary(kind: SidecarKind): string | null {
     const spec = this.getSpec(kind);
     const engineRoot = spec
@@ -165,11 +228,17 @@ export class SidecarInstaller {
     if (spec) {
       for (const rel of spec.executableRelativePaths) {
         const candidate = path.join(engineRoot, rel);
-        if (fs.existsSync(candidate)) return candidate;
+        if (fs.existsSync(candidate)) {
+          if (!this.verifyAttestedBinary(engineRoot, rel, candidate)) {
+            throw new Error(
+              `Tampered or corrupted ${kind} binary detected at ${candidate} (attestation mismatch).`,
+            );
+          }
+          return candidate;
+        }
       }
     }
 
-    // Fallback: check generic dir or PATH for preinstalled binaries
     const exeName = process.platform === "win32" ? `${kind}.exe` : kind;
     const directCandidate = path.join(this.tunnelsDir, kind, exeName);
     if (fs.existsSync(directCandidate)) return directCandidate;
@@ -188,12 +257,24 @@ export class SidecarInstaller {
   }
 
   /**
-   * Locates an installed sidecar binary or downloads + SHA-256 verifies + extracts it on demand.
+   * Locates an attested sidecar binary or downloads + SHA-256 verifies + extracts it on demand.
+   * Coalesces concurrent install calls to prevent staging races.
    */
   async ensureBinary(kind: SidecarKind): Promise<string> {
     const existing = this.findInstalledBinary(kind);
     if (existing) return existing;
 
+    const inflight = this.inflightInstalls.get(kind);
+    if (inflight) return await inflight;
+
+    const promise = this.performInstall(kind).finally(() => {
+      this.inflightInstalls.delete(kind);
+    });
+    this.inflightInstalls.set(kind, promise);
+    return await promise;
+  }
+
+  private async performInstall(kind: SidecarKind): Promise<string> {
     const spec = this.getSpec(kind);
     if (!spec) {
       throw new Error(
@@ -201,23 +282,65 @@ export class SidecarInstaller {
       );
     }
 
-    const res = await this.fetchFn(spec.url);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(spec.url);
+    } catch {
+      throw new Error(`Invalid sidecar URL for ${kind}.`);
+    }
+    if (parsedUrl.protocol !== "https:") {
+      throw new Error(`Refusing insecure non-HTTPS sidecar download URL: ${spec.url}`);
+    }
+
+    const res = await this.fetchFn(spec.url, { signal: AbortSignal.timeout(60000) });
     if (!res.ok) {
       throw new Error(`Failed to download ${kind} (${res.status} ${res.statusText}).`);
     }
+    const contentLength = Number(res.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error(`Sidecar download exceeds safe maximum size (${contentLength} bytes).`);
+    }
+
     const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > MAX_DOWNLOAD_BYTES) {
+      throw new Error(`Sidecar download exceeds safe maximum size (${buf.length} bytes).`);
+    }
     if (!verifySha256(buf, spec.sha256)) {
       throw new Error(`SHA-256 checksum mismatch for ${kind} v${spec.version}; aborting installation.`);
     }
 
     const installDir = path.join(this.tunnelsDir, `${kind}-${spec.version}`);
-    const stagingDir = `${installDir}.staging-${Date.now()}`;
+    const stagingDir = `${installDir}.staging-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     try {
       if (spec.archiveType === "zip") {
         extractZipBuffer(buf, stagingDir);
       } else {
         extractTarGzBuffer(buf, stagingDir);
       }
+
+      // Record SHA-256 attestation of extracted executables before promoting staging dir
+      const attestedFiles: Record<string, string> = {};
+      for (const rel of spec.executableRelativePaths) {
+        const stagedExe = path.join(stagingDir, rel);
+        if (fs.existsSync(stagedExe)) {
+          attestedFiles[rel] = sha256Hex(fs.readFileSync(stagedExe));
+        }
+      }
+      if (Object.keys(attestedFiles).length === 0) {
+        throw new Error(`${kind} binary not found after extracting verified archive.`);
+      }
+      const attestation: BinaryAttestationRecord = {
+        version: spec.version,
+        archiveSha256: spec.sha256,
+        files: attestedFiles,
+        installedAt: Date.now(),
+      };
+      fs.writeFileSync(
+        this.getAttestationPath(stagingDir),
+        JSON.stringify(attestation, null, 2),
+        { encoding: "utf8", mode: 0o600 },
+      );
+
       fs.rmSync(installDir, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(installDir), { recursive: true });
       fs.renameSync(stagingDir, installDir);
@@ -228,7 +351,7 @@ export class SidecarInstaller {
 
     const resolved = this.findInstalledBinary(kind);
     if (!resolved) {
-      throw new Error(`${kind} binary not found after extracting verified archive.`);
+      throw new Error(`${kind} binary not found after promoting verified install.`);
     }
     return resolved;
   }

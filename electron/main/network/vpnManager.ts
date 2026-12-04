@@ -134,6 +134,57 @@ export function parseCloudflareTrace(rawText: string): {
   return out;
 }
 
+/**
+ * Overwrites a temporary config file with zeros before unlinking so decrypted
+ * WireGuard private keys do not linger on disk or unallocated temp blocks.
+ */
+export function secureWipeFile(filePath: string): void {
+  try {
+    if (!fs.existsSync(filePath)) return;
+    const size = fs.statSync(filePath).size;
+    if (size > 0 && size <= 1024 * 1024) {
+      fs.writeFileSync(filePath, Buffer.alloc(size, 0));
+    }
+    fs.unlinkSync(filePath);
+  } catch {
+    // Ignore best-effort wipe errors on locked descriptors
+  }
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function sweepStaleVpnRuntimeDirs(baseTmpDir = os.tmpdir()): number {
+  let swept = 0;
+  try {
+    for (const entry of fs.readdirSync(baseTmpDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const m = entry.name.match(/^browzzer-vpn-(\d+)-/);
+      if (!m) continue;
+      const ownerPid = Number(m[1]);
+      if (isProcessAlive(ownerPid)) continue;
+      const dirPath = path.join(baseTmpDir, entry.name);
+      secureWipeFile(path.join(dirPath, "wireproxy.conf"));
+      try {
+        fs.rmSync(dirPath, { recursive: true, force: true });
+        swept += 1;
+      } catch {
+        // Ignore still-locked temp folders
+      }
+    }
+  } catch {
+    // Ignore tmpdir scan failures
+  }
+  return swept;
+}
+
 export class VpnManager {
   readonly keyStore: VpnKeyStore;
   readonly installer: SidecarInstaller;
@@ -153,6 +204,7 @@ export class VpnManager {
       tunnelsDir: opts.tunnelsDir ?? path.join(opts.dataDir, "tunnels"),
       fetchFn: opts.fetchFn,
     });
+    sweepStaleVpnRuntimeDirs();
   }
 
   getVpnModeForSession(targetSession: Session): VpnBackendKind {
@@ -327,7 +379,7 @@ export class VpnManager {
     const controlPort = opts.mode === "tor" ? await allocateLoopbackPort() : undefined;
     const socksUsername = `bz_${crypto.randomBytes(6).toString("hex")}`;
     const socksPassword = crypto.randomBytes(16).toString("hex");
-    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-vpn-"));
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), `browzzer-vpn-${process.pid}-`));
 
     this.proxyAuth.register({
       port: socksPort,
@@ -443,21 +495,26 @@ export class VpnManager {
     runtime.child = child;
     this.attachChildLifecycleHandlers(runtime, child);
 
-    // Wait for wireproxy's authenticated 127.0.0.1 SOCKS5 port to begin listening
+    // Wait for wireproxy's authenticated 127.0.0.1 SOCKS5 port to begin listening,
+    // then zero-fill and unlink the temporary config file immediately from disk.
     const deadline = Date.now() + 12000;
-    while (Date.now() < deadline) {
-      if (runtime.intentionallyStopped) {
-        throw new Error("Tunnel start cancelled.");
+    try {
+      while (Date.now() < deadline) {
+        if (runtime.intentionallyStopped) {
+          throw new Error("Tunnel start cancelled.");
+        }
+        if (child.exitCode !== null) {
+          throw new Error(`wireproxy exited prematurely with code ${child.exitCode}.`);
+        }
+        if (await probeLoopbackTcpPort(runtime.socksPort, 400)) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 150));
       }
-      if (child.exitCode !== null) {
-        throw new Error(`wireproxy exited prematurely with code ${child.exitCode}.`);
-      }
-      if (await probeLoopbackTcpPort(runtime.socksPort, 400)) {
-        return;
-      }
-      await new Promise((r) => setTimeout(r, 150));
+      throw new Error("Timed out waiting for wireproxy local SOCKS5 listener.");
+    } finally {
+      secureWipeFile(confPath);
     }
-    throw new Error("Timed out waiting for wireproxy local SOCKS5 listener.");
   }
 
   private async startTorProcess(
@@ -753,6 +810,7 @@ export class VpnManager {
       }
     }
 
+    secureWipeFile(path.join(existing.runtimeDir, "wireproxy.conf"));
     try {
       fs.rmSync(existing.runtimeDir, { recursive: true, force: true });
     } catch {
