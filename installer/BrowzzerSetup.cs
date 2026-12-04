@@ -1,5 +1,5 @@
 using System;
-using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -10,21 +10,121 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Browzzer Setup")]
+[assembly: AssemblyTitle("Browzzer Setup & Uninstaller")]
 [assembly: AssemblyProduct("Browzzer")]
-[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
 
 namespace BrowzzerInstaller
 {
+    internal static class BrandChrome
+    {
+        public static readonly Color HeaderBg = Color.FromArgb(245, 239, 226);
+        public static readonly Color BodyBg = Color.FromArgb(247, 245, 240);
+        public static readonly Color Ink = Color.FromArgb(17, 17, 17);
+        public static readonly Color SubInk = Color.FromArgb(75, 72, 66);
+        public static readonly Color BorderCream = Color.FromArgb(209, 198, 175);
+        public static readonly Color DividerCream = Color.FromArgb(221, 211, 190);
+        public static readonly Color DangerBg = Color.FromArgb(185, 28, 28);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        public static GraphicsPath RoundedRect(RectangleF bounds, float radius)
+        {
+            float d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static Panel CreateHeaderPanel(string title, string subtitle)
+        {
+            var panel = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 86,
+                BackColor = HeaderBg,
+            };
+            panel.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(20, 17, 50, 50);
+                using (var path = RoundedRect(rect, 11))
+                using (var fill = new SolidBrush(HeaderBg))
+                using (var pen = new Pen(BorderCream, 1.4f))
+                {
+                    e.Graphics.FillPath(fill, path);
+                    e.Graphics.DrawPath(pen, path);
+                }
+
+                string[] glyph = {
+                    "######.......",
+                    "##...##......",
+                    "##...##......",
+                    "##...##......",
+                    "######..#####",
+                    "##...##...##.",
+                    "##...##..##..",
+                    "##...##.##...",
+                    "######..#####"
+                };
+                using (var blk = new SolidBrush(Ink))
+                {
+                    float cw = 32f / 13f;
+                    float ch = 26f / 9f;
+                    for (int r = 0; r < glyph.Length; r++)
+                    {
+                        for (int c = 0; c < glyph[r].Length; c++)
+                        {
+                            if (glyph[r][c] == '#')
+                            {
+                                e.Graphics.FillRectangle(blk, 29f + c * cw, 29f + r * ch, cw + 0.35f, ch + 0.35f);
+                            }
+                        }
+                    }
+                }
+                using (var div = new Pen(DividerCream, 1))
+                {
+                    e.Graphics.DrawLine(div, 0, panel.Height - 1, panel.Width, panel.Height - 1);
+                }
+            };
+
+            panel.Controls.Add(new Label
+            {
+                Text = title,
+                Location = new Point(84, 18),
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 15f, FontStyle.Bold),
+                ForeColor = Ink,
+                BackColor = Color.Transparent,
+            });
+            panel.Controls.Add(new Label
+            {
+                Text = subtitle,
+                Location = new Point(85, 48),
+                Size = new Size(515, 24),
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = SubInk,
+                BackColor = Color.Transparent,
+            });
+            return panel;
+        }
+    }
+
     public sealed class SetupForm : Form
     {
         private const string DefaultDownloadUrl =
             "https://github.com/isthatnkhl-byte/browzzer/releases/latest/download/Browzzer-win32-x64.zip";
         private const string AppDisplayName = "Browzzer";
-        private const string AppVersion = "1.2.2";
+        private const string AppVersion = "1.2.3";
 
         private Panel headerPanel;
         private Panel optionsPanel;
@@ -50,9 +150,6 @@ namespace BrowzzerInstaller
         private string installedExePath = "";
         private bool isInstalling = false;
 
-        [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
-
         public SetupForm()
         {
             Text = "Browzzer Setup";
@@ -60,90 +157,17 @@ namespace BrowzzerInstaller
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(247, 245, 240);
+            BackColor = BrandChrome.BodyBg;
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            BuildHeader();
+            headerPanel = BrandChrome.CreateHeaderPanel(
+                "Install Browzzer",
+                "Downloads & installs Browzzer cleanly with workspace isolation, shortcuts, and link permissions.");
+            Controls.Add(headerPanel);
             BuildOptionsPanel();
             BuildProgressPanel();
             DetectSiblingZip();
-        }
-
-        private void BuildHeader()
-        {
-            headerPanel = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 86,
-                BackColor = Color.FromArgb(245, 239, 226),
-            };
-            headerPanel.Paint += (s, e) =>
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                // Cream Bz emblem box
-                var rect = new RectangleF(20, 17, 50, 50);
-                using (var path = RoundedRect(rect, 11))
-                using (var fill = new SolidBrush(Color.FromArgb(245, 239, 226)))
-                using (var pen = new Pen(Color.FromArgb(209, 198, 175), 1.4f))
-                {
-                    e.Graphics.FillPath(fill, path);
-                    e.Graphics.DrawPath(pen, path);
-                }
-
-                string[] glyph = {
-                    "######.......",
-                    "##...##......",
-                    "##...##......",
-                    "##...##......",
-                    "######..#####",
-                    "##...##...##.",
-                    "##...##..##..",
-                    "##...##.##...",
-                    "######..#####"
-                };
-                using (var blk = new SolidBrush(Color.FromArgb(17, 17, 17)))
-                {
-                    float cw = 32f / 13f;
-                    float ch = 26f / 9f;
-                    for (int r = 0; r < glyph.Length; r++)
-                    {
-                        for (int c = 0; c < glyph[r].Length; c++)
-                        {
-                            if (glyph[r][c] == '#')
-                            {
-                                e.Graphics.FillRectangle(blk, 29f + c * cw, 29f + r * ch, cw + 0.35f, ch + 0.35f);
-                            }
-                        }
-                    }
-                }
-                using (var div = new Pen(Color.FromArgb(221, 211, 190), 1))
-                {
-                    e.Graphics.DrawLine(div, 0, headerPanel.Height - 1, headerPanel.Width, headerPanel.Height - 1);
-                }
-            };
-
-            var titleLbl = new Label
-            {
-                Text = "Install Browzzer",
-                Location = new Point(84, 18),
-                AutoSize = true,
-                Font = new Font("Segoe UI Semibold", 15f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(17, 17, 17),
-                BackColor = Color.Transparent,
-            };
-            var subLbl = new Label
-            {
-                Text = "Downloads & installs Browzzer cleanly with workspace isolation, shortcuts, and link permissions.",
-                Location = new Point(85, 48),
-                Size = new Size(515, 24),
-                Font = new Font("Segoe UI", 9f),
-                ForeColor = Color.FromArgb(75, 72, 66),
-                BackColor = Color.Transparent,
-            };
-            headerPanel.Controls.Add(titleLbl);
-            headerPanel.Controls.Add(subLbl);
-            Controls.Add(headerPanel);
         }
 
         private void BuildOptionsPanel()
@@ -152,7 +176,7 @@ namespace BrowzzerInstaller
             {
                 Location = new Point(0, 86),
                 Size = new Size(620, 394),
-                BackColor = Color.FromArgb(247, 245, 240),
+                BackColor = BrandChrome.BodyBg,
             };
 
             var locLabel = new Label
@@ -246,7 +270,7 @@ namespace BrowzzerInstaller
 
             sourceHintLbl = new Label
             {
-                Text = "Installer will download the latest Browzzer package automatically (~130 MB).",
+                Text = "Installer will download the latest Browzzer package automatically (~140 MB).",
                 Location = new Point(24, 248),
                 Size = new Size(572, 22),
                 Font = new Font("Segoe UI", 8.8f),
@@ -268,8 +292,8 @@ namespace BrowzzerInstaller
                 Text = "Install Browzzer",
                 Location = new Point(436, 334),
                 Size = new Size(160, 38),
-                BackColor = Color.FromArgb(17, 17, 17),
-                ForeColor = Color.FromArgb(245, 239, 226),
+                BackColor = BrandChrome.Ink,
+                ForeColor = BrandChrome.HeaderBg,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold),
                 Cursor = Cursors.Hand,
@@ -292,7 +316,7 @@ namespace BrowzzerInstaller
             {
                 Location = new Point(0, 86),
                 Size = new Size(620, 394),
-                BackColor = Color.FromArgb(247, 245, 240),
+                BackColor = BrandChrome.BodyBg,
                 Visible = false,
             };
 
@@ -302,7 +326,7 @@ namespace BrowzzerInstaller
                 Location = new Point(24, 20),
                 Size = new Size(572, 26),
                 Font = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(17, 17, 17),
+                ForeColor = BrandChrome.Ink,
             };
 
             statusSubLbl = new Label
@@ -341,8 +365,8 @@ namespace BrowzzerInstaller
                 Text = "Launch Browzzer",
                 Location = new Point(342, 336),
                 Size = new Size(146, 36),
-                BackColor = Color.FromArgb(17, 17, 17),
-                ForeColor = Color.FromArgb(245, 239, 226),
+                BackColor = BrandChrome.Ink,
+                ForeColor = BrandChrome.HeaderBg,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
                 Visible = false,
@@ -520,9 +544,16 @@ namespace BrowzzerInstaller
                 if (startMenuChk.Checked)
                 {
                     CreateShortcut(startMenuLnk, installedExePath, targetDir, icoPath);
-                    WriteUninstallerAndRegistry(targetDir, installedExePath, desktopLnk, startMenuLnk);
-                    LogLine("Created Start Menu shortcut & Windows Installed Apps entry.");
+                    LogLine("Created Start Menu shortcut: " + startMenuLnk);
                 }
+
+                WriteUninstallerAndRegistry(
+                    targetDir,
+                    installedExePath,
+                    icoPath,
+                    desktopChk.Checked ? desktopLnk : "",
+                    startMenuChk.Checked ? startMenuLnk : "");
+                LogLine("Installed GUI Uninstaller (BrowzzerUninstall.exe) and Windows Installed Apps entry.");
 
                 if (defaultPermsChk.Checked)
                 {
@@ -531,7 +562,7 @@ namespace BrowzzerInstaller
                     LogLine("Registered Windows protocol & file associations (http, https, .html, .htm, .pdf).");
                 }
 
-                try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
                 SetProgress(100, "Browzzer is installed and ready!", "Installation completed cleanly.");
                 LogLine("Setup finished successfully.");
 
@@ -587,7 +618,7 @@ namespace BrowzzerInstaller
             var tcs = new TaskCompletionSource<bool>();
             using (var wc = new WebClient())
             {
-                wc.Headers.Add("User-Agent", "BrowzzerSetup/1.1.0");
+                wc.Headers.Add("User-Agent", "BrowzzerSetup/" + AppVersion);
                 int lastLogged = -10;
                 wc.DownloadProgressChanged += (s, ev) =>
                 {
@@ -696,23 +727,23 @@ namespace BrowzzerInstaller
             }
         }
 
-        private static void WriteUninstallerAndRegistry(string installDir, string exePath, string desktopLnk, string startMenuLnk)
+        private static void WriteUninstallerAndRegistry(
+            string installDir,
+            string exePath,
+            string iconPath,
+            string desktopLnk,
+            string startMenuLnk)
         {
-            string uninstallBat = Path.Combine(installDir, "uninstall-browzzer.cmd");
-            string script = string.Join("\r\n", new[]
+            string uninstallExe = Path.Combine(installDir, "BrowzzerUninstall.exe");
+            try
             {
-                "@echo off",
-                "taskkill /IM Browzzer.exe /F >nul 2>&1",
-                "timeout /t 1 >nul",
-                "del /f /q \"" + desktopLnk + "\" >nul 2>&1",
-                "del /f /q \"" + startMenuLnk + "\" >nul 2>&1",
-                "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browzzer\" /f >nul 2>&1",
-                "reg delete \"HKCU\\Software\\Clients\\StartMenuInternet\\Browzzer\" /f >nul 2>&1",
-                "reg delete \"HKCU\\Software\\RegisteredApplications\" /v Browzzer /f >nul 2>&1",
-                "echo Browzzer shortcuts and registry entries removed. You may delete \"" + installDir + "\" now.",
-                "pause"
-            });
-            File.WriteAllText(uninstallBat, script, Encoding.ASCII);
+                File.Copy(Application.ExecutablePath, uninstallExe, true);
+            }
+            catch { }
+
+            string uninstallCommand = File.Exists(uninstallExe)
+                ? "\"" + uninstallExe + "\" --uninstall --install-dir=\"" + installDir + "\""
+                : "\"" + Application.ExecutablePath + "\" --uninstall --install-dir=\"" + installDir + "\"";
 
             using (var uKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
             {
@@ -720,23 +751,13 @@ namespace BrowzzerInstaller
                 uKey.SetValue("DisplayVersion", AppVersion);
                 uKey.SetValue("Publisher", AppDisplayName);
                 uKey.SetValue("InstallLocation", installDir);
-                uKey.SetValue("DisplayIcon", exePath);
-                uKey.SetValue("UninstallString", "\"" + uninstallBat + "\"");
+                uKey.SetValue("DisplayIcon", iconPath);
+                uKey.SetValue("UninstallString", uninstallCommand);
+                uKey.SetValue("DesktopShortcut", desktopLnk);
+                uKey.SetValue("StartMenuShortcut", startMenuLnk);
                 uKey.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 uKey.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             }
-        }
-
-        private static GraphicsPath RoundedRect(RectangleF bounds, float radius)
-        {
-            float d = radius * 2;
-            var path = new GraphicsPath();
-            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -748,13 +769,671 @@ namespace BrowzzerInstaller
             }
             base.OnFormClosing(e);
         }
+    }
 
+    public sealed class UninstallForm : Form
+    {
+        private readonly string installDir;
+        private Panel headerPanel;
+        private Panel optionsPanel;
+        private Panel progressPanel;
+
+        private CheckBox chkCacheData;
+        private CheckBox chkHistory;
+        private CheckBox chkBookmarks;
+        private CheckBox chkPasswords;
+        private CheckBox chkAllProfileData;
+        private Button selectAllBtn;
+        private Button keepPersonalBtn;
+        private Button uninstallBtn;
+        private Button cancelBtn;
+
+        private Label statusTitleLbl;
+        private Label statusSubLbl;
+        private ProgressBar progressBar;
+        private TextBox logBox;
+        private Button finishBtn;
+
+        private bool isUninstalling = false;
+        private bool finishedCleanly = false;
+
+        private static readonly string[] CacheAndSessionTargets = {
+            "Cache",
+            "Code Cache",
+            "GPUCache",
+            "DawnGraphiteCache",
+            "DawnWebGPUCache",
+            "ShaderCache",
+            "GrShaderCache",
+            "blob_storage",
+            "logs",
+            "Partitions",
+            "Service Worker",
+            "Session Storage",
+            "Local Storage",
+            "IndexedDB",
+            "Cookies",
+            "Cookies-journal",
+            "Network",
+        };
+
+        public UninstallForm(string targetInstallDir)
+        {
+            installDir = ResolveInstallDir(targetInstallDir);
+            Text = "Uninstall Browzzer";
+            ClientSize = new Size(620, 500);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = BrandChrome.BodyBg;
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            headerPanel = BrandChrome.CreateHeaderPanel(
+                "Uninstall Browzzer",
+                "Choose whether to keep or remove your history, bookmarks, cache, and saved browser data.");
+            Controls.Add(headerPanel);
+            BuildOptionsPanel();
+            BuildProgressPanel();
+        }
+
+        private static string ResolveInstallDir(string candidate)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+            {
+                return candidate.Trim();
+            }
+            try
+            {
+                using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
+                {
+                    var fromReg = uKey != null ? uKey.GetValue("InstallLocation") as string : null;
+                    if (!string.IsNullOrWhiteSpace(fromReg) && Directory.Exists(fromReg))
+                    {
+                        return fromReg.Trim();
+                    }
+                }
+            }
+            catch { }
+
+            string exeDir = Path.GetDirectoryName(Application.ExecutablePath) ?? "";
+            if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "Browzzer.exe")))
+            {
+                return exeDir;
+            }
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "Browzzer");
+        }
+
+        private void BuildOptionsPanel()
+        {
+            optionsPanel = new Panel
+            {
+                Location = new Point(0, 86),
+                Size = new Size(620, 414),
+                BackColor = BrandChrome.BodyBg,
+            };
+
+            var infoLbl = new Label
+            {
+                Text = "Application folder to remove:",
+                Location = new Point(24, 18),
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(24, 24, 27),
+            };
+
+            var pathLbl = new Label
+            {
+                Text = installDir,
+                Location = new Point(24, 42),
+                Size = new Size(572, 22),
+                Font = new Font("Consolas", 8.8f),
+                ForeColor = BrandChrome.SubInk,
+            };
+
+            var dataHeader = new Label
+            {
+                Text = "Choose personal data to delete during uninstall:",
+                Location = new Point(24, 78),
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(24, 24, 27),
+            };
+
+            chkCacheData = new CheckBox
+            {
+                Text = "Delete browser caches, cookies, site logins & workspace disk data",
+                Location = new Point(26, 108),
+                Size = new Size(566, 24),
+                Checked = true,
+            };
+
+            chkHistory = new CheckBox
+            {
+                Text = "Delete browsing history & Browse Time usage stats",
+                Location = new Point(26, 138),
+                Size = new Size(566, 24),
+                Checked = false,
+            };
+
+            chkBookmarks = new CheckBox
+            {
+                Text = "Delete saved bookmarks, favorites, saved sessions & open tabs",
+                Location = new Point(26, 168),
+                Size = new Size(566, 24),
+                Checked = false,
+            };
+
+            chkPasswords = new CheckBox
+            {
+                Text = "Delete encrypted passwords & 2FA authenticator vault",
+                Location = new Point(26, 198),
+                Size = new Size(566, 24),
+                Checked = false,
+            };
+
+            chkAllProfileData = new CheckBox
+            {
+                Text = "Delete all remaining settings, extensions & entire Browzzer AppData profile",
+                Location = new Point(26, 228),
+                Size = new Size(566, 24),
+                Checked = false,
+            };
+            chkAllProfileData.CheckedChanged += (s, e) =>
+            {
+                if (chkAllProfileData.Checked)
+                {
+                    chkCacheData.Checked = true;
+                    chkHistory.Checked = true;
+                    chkBookmarks.Checked = true;
+                    chkPasswords.Checked = true;
+                }
+            };
+
+            selectAllBtn = new Button
+            {
+                Text = "Select All Data",
+                Location = new Point(26, 268),
+                Size = new Size(124, 28),
+                FlatStyle = FlatStyle.Standard,
+                Cursor = Cursors.Hand,
+            };
+            selectAllBtn.Click += (s, e) =>
+            {
+                chkCacheData.Checked = true;
+                chkHistory.Checked = true;
+                chkBookmarks.Checked = true;
+                chkPasswords.Checked = true;
+                chkAllProfileData.Checked = true;
+            };
+
+            keepPersonalBtn = new Button
+            {
+                Text = "Keep Personal Data",
+                Location = new Point(160, 268),
+                Size = new Size(146, 28),
+                FlatStyle = FlatStyle.Standard,
+                Cursor = Cursors.Hand,
+            };
+            keepPersonalBtn.Click += (s, e) =>
+            {
+                chkAllProfileData.Checked = false;
+                chkHistory.Checked = false;
+                chkBookmarks.Checked = false;
+                chkPasswords.Checked = false;
+                chkCacheData.Checked = true;
+            };
+
+            var noteLbl = new Label
+            {
+                Text = "Unchecked personal items stay safely backed up in AppData if you reinstall later.",
+                Location = new Point(24, 308),
+                Size = new Size(572, 22),
+                Font = new Font("Segoe UI", 8.8f),
+                ForeColor = Color.FromArgb(95, 92, 86),
+            };
+
+            uninstallBtn = new Button
+            {
+                Text = "Uninstall Browzzer",
+                Location = new Point(324, 354),
+                Size = new Size(164, 38),
+                BackColor = BrandChrome.DangerBg,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+            };
+            uninstallBtn.FlatAppearance.BorderSize = 0;
+            uninstallBtn.Click += async (s, e) => await StartUninstallAsync();
+
+            cancelBtn = new Button
+            {
+                Text = "Cancel",
+                Location = new Point(498, 354),
+                Size = new Size(98, 38),
+                FlatStyle = FlatStyle.Standard,
+                Cursor = Cursors.Hand,
+            };
+            cancelBtn.Click += (s, e) => Close();
+
+            optionsPanel.Controls.AddRange(new Control[]
+            {
+                infoLbl, pathLbl, dataHeader,
+                chkCacheData, chkHistory, chkBookmarks, chkPasswords, chkAllProfileData,
+                selectAllBtn, keepPersonalBtn, noteLbl, uninstallBtn, cancelBtn
+            });
+            Controls.Add(optionsPanel);
+        }
+
+        private void BuildProgressPanel()
+        {
+            progressPanel = new Panel
+            {
+                Location = new Point(0, 86),
+                Size = new Size(620, 414),
+                BackColor = BrandChrome.BodyBg,
+                Visible = false,
+            };
+
+            statusTitleLbl = new Label
+            {
+                Text = "Uninstalling Browzzer...",
+                Location = new Point(24, 20),
+                Size = new Size(572, 26),
+                Font = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold),
+                ForeColor = BrandChrome.Ink,
+            };
+
+            statusSubLbl = new Label
+            {
+                Text = "Removing shortcuts, application files, and selected browser data.",
+                Location = new Point(24, 48),
+                Size = new Size(572, 20),
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = Color.FromArgb(82, 82, 91),
+            };
+
+            progressBar = new ProgressBar
+            {
+                Location = new Point(24, 76),
+                Size = new Size(572, 22),
+                Minimum = 0,
+                Maximum = 100,
+                Style = ProgressBarStyle.Continuous,
+            };
+
+            logBox = new TextBox
+            {
+                Location = new Point(24, 112),
+                Size = new Size(572, 226),
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Color.FromArgb(18, 20, 24),
+                ForeColor = Color.FromArgb(224, 232, 226),
+                Font = new Font("Consolas", 8.8f),
+                BorderStyle = BorderStyle.FixedSingle,
+            };
+
+            finishBtn = new Button
+            {
+                Text = "Finish",
+                Location = new Point(476, 354),
+                Size = new Size(120, 38),
+                BackColor = BrandChrome.Ink,
+                ForeColor = BrandChrome.HeaderBg,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 9.8f, FontStyle.Bold),
+                Enabled = false,
+                Cursor = Cursors.Hand,
+            };
+            finishBtn.FlatAppearance.BorderSize = 0;
+            finishBtn.Click += (s, e) => Close();
+
+            progressPanel.Controls.AddRange(new Control[]
+            {
+                statusTitleLbl, statusSubLbl, progressBar, logBox, finishBtn
+            });
+            Controls.Add(progressPanel);
+        }
+
+        private void LogLine(string message)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<string>(LogLine), message);
+                return;
+            }
+            string stamp = DateTime.Now.ToString("HH:mm:ss");
+            logBox.AppendText("[" + stamp + "] " + message + Environment.NewLine);
+        }
+
+        private void SetProgress(int pct, string title, string sub = null)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<int, string, string>(SetProgress), pct, title, sub);
+                return;
+            }
+            progressBar.Value = Math.Max(0, Math.Min(100, pct));
+            if (!string.IsNullOrEmpty(title)) statusTitleLbl.Text = title;
+            if (sub != null) statusSubLbl.Text = sub;
+        }
+
+        private async Task StartUninstallAsync()
+        {
+            isUninstalling = true;
+            optionsPanel.Visible = false;
+            progressPanel.Visible = true;
+            finishBtn.Enabled = false;
+            logBox.Clear();
+
+            bool rmCache = chkCacheData.Checked;
+            bool rmHistory = chkHistory.Checked;
+            bool rmBookmarks = chkBookmarks.Checked;
+            bool rmPasswords = chkPasswords.Checked;
+            bool rmAllProfile = chkAllProfileData.Checked;
+
+            try
+            {
+                SetProgress(12, "Closing running Browzzer processes...", "");
+                LogLine("Closing active Browzzer windows...");
+                await Task.Run(() =>
+                {
+                    foreach (var proc in Process.GetProcessesByName("Browzzer"))
+                    {
+                        try { proc.Kill(); proc.WaitForExit(4000); } catch { }
+                    }
+                });
+
+                SetProgress(30, "Removing shortcuts & Windows registrations...", "");
+                await Task.Run(() =>
+                {
+                    string regDesktop = "";
+                    string regStartMenu = "";
+                    try
+                    {
+                        using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
+                        {
+                            if (uKey != null)
+                            {
+                                regDesktop = uKey.GetValue("DesktopShortcut") as string ?? "";
+                                regStartMenu = uKey.GetValue("StartMenuShortcut") as string ?? "";
+                            }
+                        }
+                    }
+                    catch { }
+
+                    var shortcuts = new List<string>
+                    {
+                        regDesktop,
+                        regStartMenu,
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Browzzer.lnk"),
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Browzzer.lnk"),
+                    };
+                    foreach (var lnk in shortcuts)
+                    {
+                        if (!string.IsNullOrWhiteSpace(lnk) && File.Exists(lnk))
+                        {
+                            try
+                            {
+                                File.Delete(lnk);
+                                LogLine("Removed shortcut: " + lnk);
+                            }
+                            catch { }
+                        }
+                    }
+
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer");
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Clients\StartMenuInternet\Browzzer");
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Classes\BrowzzerHTML");
+                    try
+                    {
+                        using (var regApps = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true))
+                        {
+                            if (regApps != null) regApps.DeleteValue("Browzzer", false);
+                        }
+                    }
+                    catch { }
+                });
+                LogLine("Removed Windows Start Menu / App registration entries.");
+
+                SetProgress(55, "Cleaning selected user data & caches...", "");
+                await Task.Run(() => CleanUserData(rmCache, rmHistory, rmBookmarks, rmPasswords, rmAllProfile));
+
+                SetProgress(82, "Removing installed Browzzer application files...", installDir);
+                await Task.Run(() => CleanApplicationDirectory());
+
+                try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                SetProgress(100, "Browzzer has been uninstalled.", "You can close this window now.");
+                LogLine("Uninstall completed.");
+                finishedCleanly = true;
+            }
+            catch (Exception ex)
+            {
+                SetProgress(0, "Uninstall finished with warnings", ex.Message);
+                LogLine("ERROR: " + ex.Message);
+            }
+            finally
+            {
+                isUninstalling = false;
+                finishBtn.Enabled = true;
+            }
+        }
+
+        private void CleanUserData(bool rmCache, bool rmHistory, bool rmBookmarks, bool rmPasswords, bool rmAllProfile)
+        {
+            if (!rmCache && !rmHistory && !rmBookmarks && !rmPasswords && !rmAllProfile)
+            {
+                LogLine("Preserved all personal browsing data, bookmarks, history, vault & settings.");
+                return;
+            }
+
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var userDataCandidates = new[]
+            {
+                Path.Combine(roaming, "browzzer-v2"),
+                Path.Combine(roaming, "Browzzer"),
+            };
+
+            foreach (var profileDir in userDataCandidates)
+            {
+                if (!Directory.Exists(profileDir)) continue;
+
+                if (rmAllProfile)
+                {
+                    try
+                    {
+                        Directory.Delete(profileDir, true);
+                        LogLine("Deleted entire Browzzer profile directory: " + profileDir);
+                    }
+                    catch (Exception ex)
+                    {
+                        LogLine("Could not remove some files in " + profileDir + ": " + ex.Message);
+                    }
+                    continue;
+                }
+
+                if (rmCache)
+                {
+                    foreach (var target in CacheAndSessionTargets)
+                    {
+                        string p = Path.Combine(profileDir, target);
+                        try
+                        {
+                            if (Directory.Exists(p)) Directory.Delete(p, true);
+                            else if (File.Exists(p)) File.Delete(p);
+                        }
+                        catch { }
+                    }
+                    LogLine("Cleared caches, cookies & workspace storage in " + profileDir);
+                }
+
+                string dataDir = Path.Combine(profileDir, "browzzer-data");
+                if (rmPasswords)
+                {
+                    string vaultPath = Path.Combine(dataDir, "browzzer-vault.json");
+                    if (File.Exists(vaultPath))
+                    {
+                        try
+                        {
+                            File.Delete(vaultPath);
+                            LogLine("Deleted encrypted password & 2FA vault.");
+                        }
+                        catch { }
+                    }
+                }
+
+                string storePath = Path.Combine(dataDir, "browzzer-store.json");
+                if ((rmHistory || rmBookmarks || rmCache) && File.Exists(storePath))
+                {
+                    PruneStoreJson(storePath, rmHistory, rmBookmarks, rmCache);
+                }
+            }
+        }
+
+        private void PruneStoreJson(string storePath, bool rmHistory, bool rmBookmarks, bool rmCache)
+        {
+            try
+            {
+                string raw = File.ReadAllText(storePath, Encoding.UTF8);
+                var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                var obj = ser.DeserializeObject(raw) as Dictionary<string, object>;
+                if (obj == null) return;
+
+                if (rmHistory)
+                {
+                    obj["history"] = new object[0];
+                    obj["workspaceHistory"] = new Dictionary<string, object>();
+                    obj["browseTime"] = new Dictionary<string, object>();
+                    obj["workspaceBrowseTime"] = new Dictionary<string, object>();
+                    LogLine("Cleared browsing history & Browse Time stats from store.");
+                }
+                if (rmBookmarks)
+                {
+                    obj["bookmarks"] = new object[0];
+                    obj["workspaceBookmarks"] = new Dictionary<string, object>();
+                    obj["workspaceFavorites"] = new Dictionary<string, object>();
+                    obj["workspaceSavedSessions"] = new Dictionary<string, object>();
+                    obj["persistedTabs"] = new object[0];
+                    obj["persistedTabGroups"] = new object[0];
+                    obj["activeTabIndexByWorkspace"] = new Dictionary<string, object>();
+                    LogLine("Cleared bookmarks, favorites, saved sessions & tabs from store.");
+                }
+                if (rmCache)
+                {
+                    obj["downloads"] = new object[0];
+                    obj["blockedTotal"] = 0;
+                    obj["agentVisits"] = new object[0];
+                }
+
+                File.WriteAllText(storePath, ser.Serialize(obj), Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                LogLine("Store cleanup warning: " + ex.Message);
+            }
+        }
+
+        private void CleanApplicationDirectory()
+        {
+            if (!Directory.Exists(installDir))
+            {
+                LogLine("Install folder already absent: " + installDir);
+                return;
+            }
+
+            string selfExe = Path.GetFullPath(Application.ExecutablePath);
+            foreach (string file in Directory.GetFiles(installDir))
+            {
+                string full = Path.GetFullPath(file);
+                if (string.Equals(full, selfExe, StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(file); } catch { }
+            }
+            foreach (string dir in Directory.GetDirectories(installDir))
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+            LogLine("Removed Browzzer application files in " + installDir);
+        }
+
+        private static void DeleteSubKeySafe(RegistryKey root, string subKeyPath)
+        {
+            try { root.DeleteSubKeyTree(subKeyPath, false); } catch { }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (isUninstalling)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (finishedCleanly && Directory.Exists(installDir))
+            {
+                try
+                {
+                    string safeDir = installDir.Replace("\"", "");
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = "/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"" + safeDir + "\"",
+                        WorkingDirectory = Path.GetTempPath(),
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                    });
+                }
+                catch { }
+            }
+            base.OnFormClosing(e);
+        }
+    }
+
+    internal static class Program
+    {
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new SetupForm());
+
+            bool uninstallMode = false;
+            string installDirArg = "";
+            string exeName = Path.GetFileNameWithoutExtension(Application.ExecutablePath) ?? "";
+            if (exeName.IndexOf("Uninstall", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                uninstallMode = true;
+            }
+
+            if (args != null)
+            {
+                foreach (var arg in args)
+                {
+                    if (string.Equals(arg, "--uninstall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "/uninstall", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "-uninstall", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uninstallMode = true;
+                    }
+                    else if (arg != null && arg.StartsWith("--install-dir=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        installDirArg = arg.Substring("--install-dir=".Length).Trim('"');
+                    }
+                }
+            }
+
+            if (uninstallMode)
+            {
+                Application.Run(new UninstallForm(installDirArg));
+            }
+            else
+            {
+                Application.Run(new SetupForm());
+            }
         }
     }
 }

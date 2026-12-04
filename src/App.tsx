@@ -292,7 +292,7 @@ export const App: React.FC = () => {
   >(null);
   const [newWsName, setNewWsName] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({
-    currentVersion: "1.2.2",
+    currentVersion: "1.2.3",
     status: "idle",
   });
 
