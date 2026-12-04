@@ -53,6 +53,7 @@ import {
 import {
   buildSearchUrl,
   classifyProtocolNavigation,
+  isDedicatedInternalRoute,
   normalizeNavigationInput,
   resolveUnreachableDomainSearchUrl,
 } from "./urlUtils";
@@ -275,6 +276,9 @@ export class TabRuntime {
   private httpsUpgraded = false;
   private pendingHttpsUpgrade: { originalHttpUrl: string; upgradedHttpsUrl: string } | null = null;
   private lastAutoRedirectedPage = "";
+  private navEntries: string[] = [];
+  private navIndex = -1;
+  private steppingNavHistory = false;
   private takeoverAttempt = 0;
   private released = false;
   private lastRawNavigationInput: string | undefined;
@@ -356,6 +360,10 @@ export class TabRuntime {
     this.allowedHttpHosts = opts.allowedHttpHosts ?? new Set<string>();
     this.isHttpsOnlyActive = opts.isHttpsOnlyActive ?? (() => false);
     this.isTorAutoOnionActive = opts.isTorAutoOnionActive ?? (() => false);
+    if (opts.initialUrl) {
+      this.navEntries = [opts.initialUrl];
+      this.navIndex = 0;
+    }
 
     if (opts.startHibernated) {
       this.isHibernated = true;
@@ -780,14 +788,31 @@ export class TabRuntime {
     }
   }
 
-  navigate(url: string, rawInput?: string, isFallbackSearch = false): void {
+  private recordNavEntry(entryUrl: string): void {
+    if (!entryUrl || entryUrl === "about:blank") return;
+    if (this.steppingNavHistory) {
+      this.steppingNavHistory = false;
+      return;
+    }
+    if (this.navIndex >= 0 && this.navEntries[this.navIndex] === entryUrl) {
+      return;
+    }
+    this.navEntries = this.navEntries.slice(0, this.navIndex + 1);
+    this.navEntries.push(entryUrl);
+    if (this.navEntries.length > 50) {
+      this.navEntries.shift();
+    }
+    this.navIndex = this.navEntries.length - 1;
+  }
+
+  navigate(url: string, rawInput?: string, isFallbackSearch = false, fromHistory = false): void {
     this.lastActiveAt = Date.now();
     if (this.isHibernated) {
       this.wake();
     }
     const wc = this.getAliveWebContents();
     if (!wc) return;
-    const targetUrl = this.resolveNavigationTargetWithHttpsOnly(url);
+    const targetUrl = fromHistory ? url : this.resolveNavigationTargetWithHttpsOnly(url);
     this.url = targetUrl;
     this.pwaCandidate = undefined;
     this.onionLocationUrl = undefined;
@@ -795,6 +820,9 @@ export class TabRuntime {
     this.lastRawNavigationInput = rawInput;
     this.fallbackSearchActive = isFallbackSearch;
     if (targetUrl.startsWith("browzzer://")) {
+      if (!fromHistory) {
+        this.recordNavEntry(targetUrl);
+      }
       const page = targetUrl.replace("browzzer://", "");
       this.title =
         page === "newtab"
@@ -883,20 +911,49 @@ export class TabRuntime {
     }
   }
 
-  goBack(): void {
+  private stepHistory(delta: -1 | 1): void {
     if (this.isHibernated) this.wake();
     const wc = this.getAliveWebContents();
-    if (wc && !this.isInternalPage() && wc.navigationHistory.canGoBack()) {
-      wc.navigationHistory.goBack();
+    const nextIdx = this.navIndex + delta;
+    if (nextIdx >= 0 && nextIdx < this.navEntries.length) {
+      const wasInternal = this.isInternalPage();
+      const targetUrl = this.navEntries[nextIdx];
+      this.navIndex = nextIdx;
+      if (targetUrl.startsWith("browzzer://")) {
+        this.navigate(targetUrl, targetUrl, false, true);
+        return;
+      }
+      if (wc && !wasInternal) {
+        if (delta < 0 && wc.navigationHistory.canGoBack()) {
+          this.steppingNavHistory = true;
+          wc.navigationHistory.goBack();
+          return;
+        }
+        if (delta > 0 && wc.navigationHistory.canGoForward()) {
+          this.steppingNavHistory = true;
+          wc.navigationHistory.goForward();
+          return;
+        }
+      }
+      this.steppingNavHistory = true;
+      this.navigate(targetUrl, targetUrl, false, true);
+      return;
+    }
+    if (wc && !this.isInternalPage()) {
+      if (delta < 0 && wc.navigationHistory.canGoBack()) {
+        wc.navigationHistory.goBack();
+      } else if (delta > 0 && wc.navigationHistory.canGoForward()) {
+        wc.navigationHistory.goForward();
+      }
     }
   }
 
+  goBack(): void {
+    this.stepHistory(-1);
+  }
+
   goForward(): void {
-    if (this.isHibernated) this.wake();
-    const wc = this.getAliveWebContents();
-    if (wc && !this.isInternalPage() && wc.navigationHistory.canGoForward()) {
-      wc.navigationHistory.goForward();
-    }
+    this.stepHistory(1);
   }
 
   reload(): void {
@@ -1155,8 +1212,12 @@ export class TabRuntime {
 
   getSnapshot(): TabSnapshot {
     const wc = this.getAliveWebContents();
-    const canGoBack = Boolean(wc && !this.isInternalPage() && wc.navigationHistory.canGoBack());
-    const canGoForward = Boolean(wc && !this.isInternalPage() && wc.navigationHistory.canGoForward());
+    const canGoBack =
+      this.navIndex > 0 ||
+      Boolean(wc && !this.isInternalPage() && wc.navigationHistory.canGoBack());
+    const canGoForward =
+      (this.navIndex >= 0 && this.navIndex < this.navEntries.length - 1) ||
+      Boolean(wc && !this.isInternalPage() && wc.navigationHistory.canGoForward());
     const control = this.pageControl;
     return {
       id: this.id,
@@ -1541,6 +1602,7 @@ export class TabRuntime {
       this.errorInfo = null;
       this.url = navUrl;
       this.title = wc.getTitle() || navUrl;
+      this.recordNavEntry(navUrl);
       this.applySavedSiteZoom(navUrl);
       this.onNavigationCommitted(this.id, navUrl, this.title);
       this.onSnapshotChanged();
@@ -1554,6 +1616,9 @@ export class TabRuntime {
       this.errorInfo = null;
       this.url = navUrl;
       this.title = nextTitle;
+      if (urlChanged) {
+        this.recordNavEntry(navUrl);
+      }
       this.onNavigationCommitted(this.id, navUrl, nextTitle);
       if (urlChanged) {
         this.onSnapshotChanged();
@@ -2591,6 +2656,18 @@ export class TabPoolManager {
     const tab = this.tabs.get(tabId);
     if (!tab) return false;
     const url = normalizeNavigationInput(rawInput, this.getSettings(tab.workspaceId).searchEngine);
+    if (!tab.isInternalPage() && isDedicatedInternalRoute(url)) {
+      const cleanTarget = url.toLowerCase();
+      const existing = this.listTabs().find(
+        (t) => t.workspaceId === tab.workspaceId && t.currentUrl.toLowerCase() === cleanTarget,
+      );
+      if (existing) {
+        this.focusTab(existing.id);
+      } else {
+        this.createTab({ url, workspaceId: tab.workspaceId, focus: true });
+      }
+      return true;
+    }
     tab.navigate(url, rawInput);
     this.relayout();
     this.onTabsChanged();

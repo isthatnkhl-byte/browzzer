@@ -134,6 +134,26 @@ export function normalizeNavigationInput(
   return buildSearchUrl(trimmed, engine);
 }
 
+const DEDICATED_INTERNAL_ROUTES = new Set([
+  "browzzer://settings",
+  "browzzer://history",
+  "browzzer://bookmarks",
+  "browzzer://downloads",
+  "browzzer://extensions",
+  "browzzer://apps",
+  "browzzer://browsetime",
+  "browzzer://passwords",
+]);
+
+/**
+ * Returns true for dedicated Browzzer management pages (`settings`, `history`, etc.)
+ * that should open in their own tab rather than overwriting an active web tab.
+ */
+export function isDedicatedInternalRoute(rawUrl: string): boolean {
+  const normalized = (rawUrl || "").trim().toLowerCase().split(/[?#]/)[0];
+  return DEDICATED_INTERNAL_ROUTES.has(normalized);
+}
+
 const SAFE_NAVIGATION_SCHEMES = new Set([
   "http",
   "https",
