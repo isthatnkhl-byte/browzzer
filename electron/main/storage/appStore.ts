@@ -244,17 +244,61 @@ const DEFAULT_WORKSPACES: Workspace[] = [
 export class AppStore {
   private readonly filePath: string;
   private readonly secretStorage?: SafeStorageLike | null;
+  private readonly ephemeral: boolean;
+  private readonly initialSettings?: Partial<BrowserSettings>;
   private data: PersistedAppData;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(dataDir: string, opts?: { safeStorage?: SafeStorageLike | null }) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  constructor(
+    dataDir: string,
+    opts?: {
+      safeStorage?: SafeStorageLike | null;
+      ephemeral?: boolean;
+      initialSettings?: Partial<BrowserSettings>;
+    },
+  ) {
+    this.ephemeral = Boolean(opts?.ephemeral);
+    this.initialSettings = opts?.initialSettings;
+    if (!this.ephemeral) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
     this.filePath = path.join(dataDir, "browzzer-store.json");
     this.secretStorage = opts?.safeStorage;
     this.data = this.loadOrInit();
   }
 
+  private buildDefaultData(initialOverride?: Partial<BrowserSettings>): PersistedAppData {
+    const initialWsId = DEFAULT_WORKSPACES[0].id;
+    const initialSettings = cloneSettings(initialOverride, this.secretStorage);
+    return {
+      settings: initialSettings,
+      workspaceSettings: { [initialWsId]: cloneSettings(initialSettings, this.secretStorage) },
+      workspaces: DEFAULT_WORKSPACES.map((w) => ({ ...w })),
+      activeWorkspaceId: initialWsId,
+      bookmarks: [],
+      workspaceBookmarks: {},
+      history: [],
+      workspaceHistory: {},
+      downloads: [],
+      blockedTotal: 0,
+      agentVisits: [],
+      pendingRateAlerts: [],
+      browseTime: {},
+      workspaceBrowseTime: {},
+      persistedTabs: [],
+      persistedTabGroups: [],
+      activeTabIndexByWorkspace: {},
+      workspaceFavorites: {},
+      workspaceSavedSessions: {},
+      workspaceSitePermissions: {},
+      spotifyTokens: null,
+    };
+  }
+
   private loadOrInit(): PersistedAppData {
+    if (this.ephemeral) {
+      return this.buildDefaultData(this.initialSettings);
+    }
     try {
       if (fs.existsSync(this.filePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedAppData>;
@@ -398,31 +442,7 @@ export class AppStore {
     } catch {
       // Recover cleanly with defaults if store file is corrupted
     }
-    const initialWsId = DEFAULT_WORKSPACES[0].id;
-    const initialSettings = cloneSettings();
-    return {
-      settings: initialSettings,
-      workspaceSettings: { [initialWsId]: cloneSettings(initialSettings) },
-      workspaces: DEFAULT_WORKSPACES.map((w) => ({ ...w })),
-      activeWorkspaceId: initialWsId,
-      bookmarks: [],
-      workspaceBookmarks: {},
-      history: [],
-      workspaceHistory: {},
-      downloads: [],
-      blockedTotal: 0,
-      agentVisits: [],
-      pendingRateAlerts: [],
-      browseTime: {},
-      workspaceBrowseTime: {},
-      persistedTabs: [],
-      persistedTabGroups: [],
-      activeTabIndexByWorkspace: {},
-      workspaceFavorites: {},
-      workspaceSavedSessions: {},
-      workspaceSitePermissions: {},
-      spotifyTokens: null,
-    };
+    return this.buildDefaultData();
   }
 
   private resolveWorkspaceId(workspaceId?: string): string {
@@ -1333,6 +1353,7 @@ export class AppStore {
   }
 
   flushSync(): void {
+    if (this.ephemeral) return;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
@@ -1346,6 +1367,7 @@ export class AppStore {
   }
 
   private scheduleFlush(): void {
+    if (this.ephemeral) return;
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;

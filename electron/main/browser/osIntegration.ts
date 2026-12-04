@@ -55,3 +55,20 @@ export function normalizeNeverSleepHost(rawOrUrl: string): string | null {
     return null;
   }
 }
+
+export function buildIncognitoSpawnSpec(opts: {
+  isPackaged: boolean;
+  execPath: string;
+  appPath: string;
+}): { command: string; args: string[] } {
+  if (opts.isPackaged) {
+    return {
+      command: opts.execPath,
+      args: ["--incognito"],
+    };
+  }
+  return {
+    command: opts.execPath,
+    args: [opts.appPath, "--incognito"],
+  };
+}

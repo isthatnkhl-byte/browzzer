@@ -84,6 +84,10 @@ import {
   clearAndRotateIncognitoSession,
   getIncognitoSession,
 } from "../electron/main/browser/sessionManager";
+import {
+  buildIncognitoSpawnSpec,
+  extractDeepLinkTargetFromArgv,
+} from "../electron/main/browser/osIntegration";
 import { TabHoverPreviewController } from "../electron/main/browser/tabHoverPreview";
 
 describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
@@ -223,5 +227,33 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
       "right",
     );
     expect(childViews[0].bounds.height).toBe(196);
+  });
+
+  it("spawns standalone --incognito OS process cleanly and keeps AppStore 100% RAM-only when ephemeral", () => {
+    const packagedSpec = buildIncognitoSpawnSpec({
+      isPackaged: true,
+      execPath: "C:\\Program Files\\Browzzer\\Browzzer.exe",
+      appPath: "C:\\Program Files\\Browzzer\\resources\\app",
+    });
+    expect(packagedSpec.args).toEqual(["--incognito"]);
+    expect(extractDeepLinkTargetFromArgv(["Browzzer.exe", "--incognito"])).toBeNull();
+
+    const devSpec = buildIncognitoSpawnSpec({
+      isPackaged: false,
+      execPath: "electron.exe",
+      appPath: "C:\\work\\browzzer",
+    });
+    expect(devSpec.args).toEqual(["C:\\work\\browzzer", "--incognito"]);
+
+    const ghostDir = path.join(os.tmpdir(), `browzzer-ephemeral-${Date.now()}`);
+    const ephStore = new AppStore(ghostDir, {
+      ephemeral: true,
+      initialSettings: { searchEngine: "duckduckgo", theme: "dark", mechanicalKeySounds: false },
+    });
+    expect(ephStore.getSettings().searchEngine).toBe("duckduckgo");
+    expect(ephStore.getSettings().mechanicalKeySounds).toBe(false);
+    ephStore.recordHistory("https://ephemeral.example", "Ephemeral Page");
+    ephStore.flushSync();
+    expect(fs.existsSync(ghostDir)).toBe(false);
   });
 });

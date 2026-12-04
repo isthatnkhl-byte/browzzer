@@ -1,5 +1,7 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as electron from "electron";
@@ -68,7 +70,11 @@ import {
 import { SiteInfoPopoverController } from "./browser/siteInfoPopover";
 import { TabPoolManager, resolveTabPreloadPath, type TabRuntime } from "./browser/tabManager";
 import { TabHoverPreviewController } from "./browser/tabHoverPreview";
-import { extractDeepLinkTargetFromArgv, normalizeNeverSleepHost } from "./browser/osIntegration";
+import {
+  buildIncognitoSpawnSpec,
+  extractDeepLinkTargetFromArgv,
+  normalizeNeverSleepHost,
+} from "./browser/osIntegration";
 import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { SmtcService } from "./smtc/smtcService";
@@ -129,9 +135,89 @@ let ytMusicOpen = false;
 let pendingLaunchUrl: string | null = extractDeepLinkTargetFromArgv(process.argv);
 let openDeepLinkTarget: ((targetUrl: string) => void) | null = null;
 
+const IS_INCOGNITO_PROCESS = process.argv.includes("--incognito");
+const INCOGNITO_TMP_PREFIX = "browzzer-incog-proc-";
+
+function readIncognitoBaselineSettings(defaultUserDataDir: string): Partial<import("../../shared/types").BrowserSettings> | undefined {
+  try {
+    const storeFile = path.join(defaultUserDataDir, "browzzer-data", "browzzer-store.json");
+    if (!fs.existsSync(storeFile)) return undefined;
+    const raw = JSON.parse(fs.readFileSync(storeFile, "utf8")) as {
+      settings?: Record<string, unknown>;
+    };
+    const s = raw?.settings;
+    if (!s || typeof s !== "object") return undefined;
+    return {
+      searchEngine:
+        s.searchEngine === "duckduckgo" || s.searchEngine === "bing" ? s.searchEngine : "google",
+      tabLayout: s.tabLayout === "top" ? "top" : "left",
+      mechanicalKeySounds: typeof s.mechanicalKeySounds === "boolean" ? s.mechanicalKeySounds : true,
+      adblockEnabled: typeof s.adblockEnabled === "boolean" ? s.adblockEnabled : true,
+      adBlockExceptedSites: Array.isArray(s.adBlockExceptedSites)
+        ? s.adBlockExceptedSites.filter((x): x is string => typeof x === "string")
+        : [],
+      adblockAllowedHosts: Array.isArray(s.adblockAllowedHosts)
+        ? s.adblockAllowedHosts.filter((x): x is string => typeof x === "string")
+        : [],
+      hibernationTimeoutMinutes:
+        typeof s.hibernationTimeoutMinutes === "number" ? s.hibernationTimeoutMinutes : 20,
+      theme: "dark",
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanupStaleIncognitoTempDirs(): void {
+  try {
+    const tmpRoot = os.tmpdir();
+    const cutoff = Date.now() - 6 * 60 * 60 * 1000;
+    for (const entry of fs.readdirSync(tmpRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(INCOGNITO_TMP_PREFIX)) continue;
+      const full = path.join(tmpRoot, entry.name);
+      try {
+        if (fs.statSync(full).mtimeMs < cutoff) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore locked active incognito dirs
+      }
+    }
+  } catch {
+    // Ignore tmpdir scan issues
+  }
+}
+
+let incognitoTempUserDataDir: string | null = null;
+let incognitoBaselineSettings: Partial<import("../../shared/types").BrowserSettings> | undefined;
+if (IS_INCOGNITO_PROCESS) {
+  incognitoBaselineSettings = readIncognitoBaselineSettings(app.getPath("userData"));
+  incognitoTempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), INCOGNITO_TMP_PREFIX));
+  app.setPath("userData", incognitoTempUserDataDir);
+} else {
+  cleanupStaleIncognitoTempDirs();
+}
+
+function launchDetachedIncognitoProcess(): void {
+  const spec = buildIncognitoSpawnSpec({
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    appPath: app.getAppPath(),
+  });
+  const child = spawn(spec.command, spec.args, {
+    cwd: os.tmpdir(),
+    env: process.env,
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+}
+
 function createAppWindow(): void {
   const dataDir = path.join(app.getPath("userData"), "browzzer-data");
-  const store = new AppStore(dataDir);
+  const store = IS_INCOGNITO_PROCESS
+    ? new AppStore(dataDir, { ephemeral: true, initialSettings: incognitoBaselineSettings })
+    : new AppStore(dataDir);
   const vault = new VaultStore(dataDir);
   const ipc = new IpcGatekeeper();
   ipc.registerHandlers();
@@ -148,8 +234,12 @@ function createAppWindow(): void {
     show: false,
     frame: false,
     icon: path.join(__dirname, "../../../assets/browzzer.ico"),
-    backgroundColor: store.getSettings().theme === "dark" ? "#101116" : "#f4f3f6",
-    title: "Browzzer",
+    backgroundColor: IS_INCOGNITO_PROCESS
+      ? "#13151a"
+      : store.getSettings().theme === "dark"
+        ? "#101116"
+        : "#f4f3f6",
+    title: IS_INCOGNITO_PROCESS ? "Browzzer — Incognito" : "Browzzer",
   });
 
   // Isolated Chrome UI shell WebContentsView layer
@@ -243,8 +333,8 @@ function createAppWindow(): void {
 
   let tabPool!: TabPoolManager;
   let tabsRestored = false;
-  let incognitoActive = false;
-  let incognitoSelected = false;
+  let incognitoActive = IS_INCOGNITO_PROCESS;
+  let incognitoSelected = IS_INCOGNITO_PROCESS;
   const incognitoDownloads: DownloadRecord[] = [];
   const incognitoSitePermissions: Record<
     string,
@@ -339,7 +429,7 @@ function createAppWindow(): void {
       const exported = tabPool.exportPersistedTabs();
       store.setPersistedTabs(exported.tabs, exported.activeTabIndexByWorkspace, exported.tabGroups);
     }
-    const { workspaces } = store.getWorkspaces();
+    const workspaces = IS_INCOGNITO_PROCESS ? [] : store.getWorkspaces().workspaces;
     const activeWorkspaceId = getEffectiveWorkspaceId();
     const payload = tabPool.getStatePayload();
     ipc.publishState("tabs.state", {
@@ -760,27 +850,26 @@ function createAppWindow(): void {
     publishExtensions();
   };
 
-  const openIncognitoSession = (opts?: { createNewTab?: boolean }) => {
-    const alreadyViewingIncognito = incognitoActive && incognitoSelected;
-    incognitoActive = true;
-    incognitoSelected = true;
-    pendingWorkspaceSetup = null;
-    tabHoverPreview.hide();
-    siteInfoPopover.hide();
-    autofillPopover.hide();
-    resolveSession(INCOGNITO_WORKSPACE_ID);
-    const { hasTabs } = tabPool.switchWorkspace(INCOGNITO_WORKSPACE_ID);
-    if (!hasTabs || opts?.createNewTab || alreadyViewingIncognito) {
-      tabPool.createTab({
-        url: "browzzer://newtab",
-        workspaceId: INCOGNITO_WORKSPACE_ID,
-        focus: true,
-      });
-    }
-    publishActiveWorkspaceData();
+  const openIncognitoSession = (_opts?: { createNewTab?: boolean }) => {
+    // Launch a completely separate OS process & window so Incognito never sits over normal tabs
+    launchDetachedIncognitoProcess();
   };
 
   const closeIncognitoSession = async () => {
+    if (IS_INCOGNITO_PROCESS) {
+      incognitoDownloads.length = 0;
+      for (const originKey of Object.keys(incognitoSitePermissions)) {
+        delete incognitoSitePermissions[originKey];
+      }
+      if (tabPool) {
+        await tabPool.closeWorkspaceTabs(INCOGNITO_WORKSPACE_ID);
+      }
+      await clearAndRotateIncognitoSession();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.close();
+      }
+      return;
+    }
     if (!incognitoActive && !tabPool.hasTabsInWorkspace(INCOGNITO_WORKSPACE_ID)) return;
     tabHoverPreview.hide();
     siteInfoPopover.hide();
@@ -1001,7 +1090,7 @@ function createAppWindow(): void {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
     autofillPopover.hide();
-    const { workspaces } = store.getWorkspaces();
+    const workspaces = IS_INCOGNITO_PROCESS ? [] : store.getWorkspaces().workspaces;
     const activeWorkspaceId = getEffectiveWorkspaceId();
     const wsSettings = store.getSettings(activeWorkspaceId);
     const theme = wsSettings.theme === "light" ? "light" : "dark";
@@ -3214,59 +3303,63 @@ function createAppWindow(): void {
   });
 
   // Restore persisted tabs per workspace (non-active tabs stay hibernated until focused)
-  const activeWsAtBoot = store.getWorkspaces().activeWorkspaceId;
-  const { tabs: savedTabs, tabGroups: savedTabGroups, activeTabIndexByWorkspace } =
-    store.getPersistedTabs();
-  const validSavedTabs = savedTabs.filter((t) => Boolean(store.getWorkspace(t.workspaceId)));
-  if (validSavedTabs.length > 0) {
-    const seenIndexByWs = new Map<string, number>();
-    const createdBySavedIndex: TabRuntime[] = [];
-    const createdToSavedGroup = new Map<number, number>();
-    for (const saved of validSavedTabs) {
-      const idxInWs = seenIndexByWs.get(saved.workspaceId) ?? 0;
-      seenIndexByWs.set(saved.workspaceId, idxInWs + 1);
-      const targetActiveIdx = activeTabIndexByWorkspace[saved.workspaceId] ?? 0;
-      const isFocusedOnBoot =
-        saved.workspaceId === activeWsAtBoot && idxInWs === targetActiveIdx;
-      const created = tabPool.createTab({
-        url: saved.url,
-        workspaceId: saved.workspaceId,
-        focus: isFocusedOnBoot,
-        initialTitle: saved.title,
-        initialFaviconUrl: saved.faviconUrl,
-        isPinned: saved.isPinned,
-        startHibernated: !isFocusedOnBoot,
-      });
-      const origIndex = savedTabs.indexOf(saved);
-      if (origIndex !== -1) {
-        createdToSavedGroup.set(origIndex, createdBySavedIndex.length);
+  const activeWsAtBoot = IS_INCOGNITO_PROCESS
+    ? INCOGNITO_WORKSPACE_ID
+    : store.getWorkspaces().activeWorkspaceId;
+  if (!IS_INCOGNITO_PROCESS) {
+    const { tabs: savedTabs, tabGroups: savedTabGroups, activeTabIndexByWorkspace } =
+      store.getPersistedTabs();
+    const validSavedTabs = savedTabs.filter((t) => Boolean(store.getWorkspace(t.workspaceId)));
+    if (validSavedTabs.length > 0) {
+      const seenIndexByWs = new Map<string, number>();
+      const createdBySavedIndex: TabRuntime[] = [];
+      const createdToSavedGroup = new Map<number, number>();
+      for (const saved of validSavedTabs) {
+        const idxInWs = seenIndexByWs.get(saved.workspaceId) ?? 0;
+        seenIndexByWs.set(saved.workspaceId, idxInWs + 1);
+        const targetActiveIdx = activeTabIndexByWorkspace[saved.workspaceId] ?? 0;
+        const isFocusedOnBoot =
+          saved.workspaceId === activeWsAtBoot && idxInWs === targetActiveIdx;
+        const created = tabPool.createTab({
+          url: saved.url,
+          workspaceId: saved.workspaceId,
+          focus: isFocusedOnBoot,
+          initialTitle: saved.title,
+          initialFaviconUrl: saved.faviconUrl,
+          isPinned: saved.isPinned,
+          startHibernated: !isFocusedOnBoot,
+        });
+        const origIndex = savedTabs.indexOf(saved);
+        if (origIndex !== -1) {
+          createdToSavedGroup.set(origIndex, createdBySavedIndex.length);
+        }
+        createdBySavedIndex.push(created);
       }
-      createdBySavedIndex.push(created);
-    }
-    if (savedTabGroups.length > 0) {
-      const remappedGroups = savedTabGroups
-        .map((g) => ({
-          ...g,
-          tabIndices: g.tabIndices
-            .map((origIdx) => createdToSavedGroup.get(origIdx) ?? -1)
-            .filter((idx) => idx >= 0),
-        }))
-        .filter((g) => g.tabIndices.length >= 2);
-      tabPool.restorePersistedTabGroups(createdBySavedIndex, remappedGroups);
+      if (savedTabGroups.length > 0) {
+        const remappedGroups = savedTabGroups
+          .map((g) => ({
+            ...g,
+            tabIndices: g.tabIndices
+              .map((origIdx) => createdToSavedGroup.get(origIdx) ?? -1)
+              .filter((idx) => idx >= 0),
+          }))
+          .filter((g) => g.tabIndices.length >= 2);
+        tabPool.restorePersistedTabGroups(createdBySavedIndex, remappedGroups);
+      }
     }
   }
   if (tabPool.getWorkspaceTabCount(activeWsAtBoot) === 0) {
     tabPool.createTab({ url: "browzzer://newtab", workspaceId: activeWsAtBoot, focus: true });
   }
-  tabsRestored = true;
+  tabsRestored = !IS_INCOGNITO_PROCESS;
   openDeepLinkTarget = (targetUrl: string) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
-    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const wsId = getEffectiveWorkspaceId();
     tabPool.createTab({ url: targetUrl, workspaceId: wsId, focus: true });
   };
-  if (pendingLaunchUrl) {
+  if (pendingLaunchUrl && !IS_INCOGNITO_PROCESS) {
     const initialTarget = pendingLaunchUrl;
     pendingLaunchUrl = null;
     openDeepLinkTarget(initialTarget);
@@ -3320,7 +3413,9 @@ function createAppWindow(): void {
       tabHoverPreview.warmUp();
       void adblock.hydrateAsync().then(() => publishTabsAndAdblock());
       publishExtensions();
-      appUpdater.startAutoChecks();
+      if (!IS_INCOGNITO_PROCESS) {
+        appUpdater.startAutoChecks();
+      }
     }, 120);
   };
   uiView.webContents.once("did-finish-load", revealWindowOnce);
@@ -3390,7 +3485,7 @@ function createAppWindow(): void {
   });
 }
 
-const singleLock = app.requestSingleInstanceLock();
+const singleLock = IS_INCOGNITO_PROCESS ? true : app.requestSingleInstanceLock();
 if (!singleLock) {
   app.quit();
 } else {
@@ -3531,8 +3626,25 @@ if (!singleLock) {
       Promise.allSettled([flushTouchedWorkspaceSessions(), clearAndRotateIncognitoSession()]),
       new Promise<void>((resolve) => setTimeout(resolve, 450)),
     ]).finally(() => {
+      if (incognitoTempUserDataDir) {
+        try {
+          fs.rmSync(incognitoTempUserDataDir, { recursive: true, force: true });
+        } catch {
+          // Will be swept on next launch if Chromium still holds a lock until exit
+        }
+      }
       app.quit();
     });
+  });
+
+  app.on("will-quit", () => {
+    if (incognitoTempUserDataDir) {
+      try {
+        fs.rmSync(incognitoTempUserDataDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup
+      }
+    }
   });
 
   app.on("window-all-closed", () => {
