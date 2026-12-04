@@ -140,6 +140,8 @@ function fetchJsonWithRedirects<T>(
         headers: {
           "User-Agent": userAgent,
           Accept: "application/vnd.github+json",
+          "Cache-Control": "no-cache, no-store",
+          Pragma: "no-cache",
         },
         timeout: 15000,
       },
@@ -483,6 +485,7 @@ export class AppUpdater {
       }
 
       const installDir = path.dirname(this.execPath);
+      const nextVersion = this.state.latestVersion || "";
       const psScriptPath = path.join(workDir, "apply-update.ps1");
       const scriptContent = [
         `$targetPid = ${process.pid}`,
@@ -490,12 +493,26 @@ export class AppUpdater {
         `$installDir = '${escapePsSingleQuoted(installDir)}'`,
         `$exePath = '${escapePsSingleQuoted(this.execPath)}'`,
         `$workDir = '${escapePsSingleQuoted(workDir)}'`,
-        `for ($i = 0; $i -lt 80; $i++) {`,
+        `$nextVersion = '${escapePsSingleQuoted(nextVersion)}'`,
+        `for ($i = 0; $i -lt 40; $i++) {`,
         `  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }`,
-        `  Start-Sleep -Milliseconds 250`,
+        `  Start-Sleep -Milliseconds 200`,
         `}`,
-        `Start-Sleep -Milliseconds 400`,
-        `robocopy $sourceDir $installDir /MIR /R:4 /W:1 | Out-Null`,
+        `Start-Sleep -Milliseconds 300`,
+        `Get-Process -Name Browzzer -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $exePath } catch { $false } } | Stop-Process -Force -ErrorAction SilentlyContinue`,
+        `for ($j = 0; $j -lt 32; $j++) {`,
+        `  try {`,
+        `    $fs = [System.IO.File]::Open($exePath, 'Open', 'ReadWrite', 'None')`,
+        `    $fs.Close()`,
+        `    break`,
+        `  } catch {`,
+        `    Start-Sleep -Milliseconds 250`,
+        `  }`,
+        `}`,
+        `robocopy $sourceDir $installDir /E /IS /IT /R:10 /W:1 | Out-Null`,
+        `if ($nextVersion -and (Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browzzer')) {`,
+        `  Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browzzer' -Name 'DisplayVersion' -Value $nextVersion -ErrorAction SilentlyContinue`,
+        `}`,
         `if (Test-Path $exePath) { Start-Process -FilePath $exePath }`,
         `try { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,
       ].join("\r\n");

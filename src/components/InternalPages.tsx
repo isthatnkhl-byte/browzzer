@@ -629,7 +629,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               <strong>Browzzer Updates (GitHub Releases)</strong>
               <div className="row-between">
                 <div>
-                  <span>Installed Version: <strong>v{updateState?.currentVersion ?? "1.2.4"}</strong></span>
+                  <span>Installed Version: <strong>{updateState?.currentVersion ? `v${updateState.currentVersion}` : "Checking..."}</strong></span>
                   <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
                     {updateState?.status === "available" && updateState.latestVersion
                       ? `New update available: Browzzer v${updateState.latestVersion}`

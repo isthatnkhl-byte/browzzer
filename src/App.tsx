@@ -293,7 +293,7 @@ export const App: React.FC = () => {
   >(null);
   const [newWsName, setNewWsName] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({
-    currentVersion: "1.2.4",
+    currentVersion: "",
     status: "idle",
   });
 
@@ -1162,6 +1162,16 @@ export const App: React.FC = () => {
       {!windowState.isHtmlFullscreen && isTopTabs && (
         <header className="top-tabstrip-header">
           <div className="top-tabstrip-left">
+            {!focusMode && (
+              <button
+                className="top-util-chip"
+                title="Expand / Collapse Workspaces Sidebar"
+                aria-label="Toggle Workspaces Sidebar Width"
+                onClick={() => setSidebarCompact((v) => !v)}
+              >
+                <IconSidebar size={14} />
+              </button>
+            )}
             <button
               className={`top-tabsearch-btn ${activeDrawer === "workspaces" ? "active" : ""}`}
               title="Open Tabs, Workspaces & Quick Pages"
@@ -1174,51 +1184,6 @@ export const App: React.FC = () => {
               <BrowzzerEmblem size={16} />
               <IconChevronDown size={13} />
             </button>
-
-            {!focusMode && (() => {
-              const curWs =
-                workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
-              return (
-                <button
-                  className={`top-ws-badge-pill ${activeDrawer === "workspaces" ? "active" : ""}`}
-                  title={`Workspace: ${curWs?.name ?? "Workspace"} (Click to switch)`}
-                  onClick={() =>
-                    setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
-                  }
-                >
-                  {curWs && (
-                    <WorkspaceBadge name={curWs.name} color={curWs.accentHex} size={16} />
-                  )}
-                  <span>{curWs?.name ?? "Workspace"}</span>
-                </button>
-              );
-            })()}
-
-            {!focusMode && favorites.length > 0 && (
-              <>
-                <div className="top-fav-strip" title="Workspace Favorites">
-                  {favorites.slice(0, 5).map((fav) => {
-                    const isFavActive =
-                      Boolean(fav.pinnedTabId && fav.pinnedTabId === activeTabId) ||
-                      activeTab?.url === fav.url;
-                    return (
-                      <button
-                        key={fav.id}
-                        className={`top-fav-btn ${isFavActive ? "active" : ""}`}
-                        title={`${fav.title} (Favorite)`}
-                        aria-label={`Open favorite ${fav.title}`}
-                        onClick={() =>
-                          void api.invoke("favorites:open", { favoriteId: fav.id })
-                        }
-                      >
-                        <SiteLogo faviconUrl={fav.faviconUrl} pageUrl={fav.url} size={14} />
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="top-tabs-divider" />
-              </>
-            )}
           </div>
 
           <div
@@ -1546,7 +1511,9 @@ export const App: React.FC = () => {
             <BrowzzerEmblem size={18} />
             <span>Browzzer</span>
           </div>
-          <span className="version-pill">v{updateState.currentVersion}</span>
+          <span className="version-pill">
+            {updateState.currentVersion ? `v${updateState.currentVersion}` : "v..."}
+          </span>
         </div>
         <div className="titlebar-right">
           {(updateState.status === "available" ||
@@ -1658,11 +1625,37 @@ export const App: React.FC = () => {
       )}
 
       <div className="workspace-body">
-        {/* Left Vertical Workspaces & Tabs Rail (shown when tabLayout === "left") */}
-        {!windowState.isHtmlFullscreen && !isTopTabs && (
+        {/* Left Vertical Rail (always keeps Workspaces & Favorites on left; hides tabs when tabLayout === "top") */}
+        {!windowState.isHtmlFullscreen && (
         <nav className={`left-rail ${sidebarCompact ? "compact" : ""}`}>
           {sidebarCompact ? (
             <>
+              {isTopTabs && (
+                <div className="rail-ws-strip" title="Workspaces">
+                  {workspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      className={`rail-ws-btn ${ws.id === activeWorkspaceId ? "active" : ""}`}
+                      title={`Workspace: ${ws.name} (${tabCountsByWorkspace[ws.id] ?? 0} tabs)`}
+                      onClick={() =>
+                        void api.invoke("workspaces:select", { workspaceId: ws.id })
+                      }
+                    >
+                      <WorkspaceBadge name={ws.name} color={ws.accentHex} size={20} />
+                    </button>
+                  ))}
+                  <button
+                    className="rail-util-btn"
+                    title="New Workspace"
+                    onClick={() =>
+                      setActiveDrawer((d) => (d === "new-workspace" ? null : "new-workspace"))
+                    }
+                  >
+                    <IconPlus size={14} />
+                  </button>
+                  <div className="rail-divider" />
+                </div>
+              )}
               {favorites.length > 0 && (
                 <div className="rail-favorites-strip" title="Workspace Favorites">
                   {favorites.slice(0, 6).map((fav) => {
@@ -1683,6 +1676,8 @@ export const App: React.FC = () => {
                   <div className="rail-divider" />
                 </div>
               )}
+              {!isTopTabs && (
+              <>
               <div className="rail-tabs">
                 {sidebarItems.map((item) => {
                   if (item.kind === "group") {
@@ -1818,6 +1813,8 @@ export const App: React.FC = () => {
               >
                 <IconPlus size={15} />
               </button>
+              </>
+              )}
 
               <div className="rail-drag-spacer" />
 
@@ -1979,6 +1976,8 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+              {!isTopTabs ? (
+                <>
               <div className="section-label" style={{ marginTop: 4 }}>
                 <span>Tabs ({workspaceTabs.length})</span>
               </div>
@@ -2122,6 +2121,10 @@ export const App: React.FC = () => {
                   <span>New Tab</span>
                 </button>
               </div>
+                </>
+              ) : (
+                <div style={{ flex: 1 }} />
+              )}
 
               <div className="rail-footer">
                 <button

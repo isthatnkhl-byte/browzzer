@@ -102,6 +102,21 @@ const ACCENT_HEX_MAP: Record<string, string> = {
   rose: "#ec4899",
 };
 
+function resolveRuntimeAppVersion(): string {
+  try {
+    const pkgPath = path.join(app.getAppPath(), "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    }
+  } catch {
+    // Fallback to app.getVersion()
+  }
+  return app.getVersion();
+}
+
 let mainWindow: BrowserWindow | null = null;
 let uiView: WebContentsView | null = null;
 let ytMusicView: WebContentsView | null = null;
@@ -155,7 +170,6 @@ function createAppWindow(): void {
 
   let lastUiWidth = 0;
   let lastUiHeight = 0;
-  let uiBoundsRaf: ReturnType<typeof setImmediate> | null = null;
   const syncUiBounds = () => {
     if (!mainWindow || !uiView) return;
     const { width, height } = mainWindow.getContentBounds();
@@ -164,15 +178,8 @@ function createAppWindow(): void {
     lastUiHeight = height;
     uiView.setBounds({ x: 0, y: 0, width, height });
   };
-  const scheduleUiBounds = () => {
-    if (uiBoundsRaf) return;
-    uiBoundsRaf = setImmediate(() => {
-      uiBoundsRaf = null;
-      syncUiBounds();
-    });
-  };
   syncUiBounds();
-  mainWindow.on("resize", scheduleUiBounds);
+  mainWindow.on("resize", syncUiBounds);
 
   const adblock = new AdblockEngine({
     enabled: store.getSettings().adblockEnabled,
@@ -229,7 +236,7 @@ function createAppWindow(): void {
   };
 
   const appUpdater = new AppUpdater({
-    currentVersion: app.getVersion(),
+    currentVersion: resolveRuntimeAppVersion(),
     isPackaged: app.isPackaged,
     execPath: process.execPath,
     onChange: (nextUpdateState) => {
