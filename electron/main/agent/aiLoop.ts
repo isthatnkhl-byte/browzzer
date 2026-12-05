@@ -16,13 +16,104 @@ import {
   wrapUntrusted,
 } from "./toolExecutor";
 
+export interface ModelToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  thoughtSignature?: string;
+}
+
+export interface GeminiCandidatePart {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  thought_signature?: string;
+  functionCall?: { name?: string; args?: Record<string, unknown> };
+  [key: string]: unknown;
+}
+
+export interface ConversationTurn {
+  role: "user" | "assistant";
+  text: string;
+  screenshotBase64?: string;
+  toolResults?: Array<{ id: string; name: string; output: string; isError?: boolean }>;
+  toolCalls?: ModelToolCall[];
+  rawGeminiParts?: GeminiCandidatePart[];
+}
+
 interface ModelTurnResponse {
   text: string;
-  toolCalls: Array<{
-    id: string;
-    name: string;
-    input: Record<string, unknown>;
-  }>;
+  toolCalls: ModelToolCall[];
+  rawGeminiParts?: GeminiCandidatePart[];
+}
+
+export function buildGeminiContents(turns: ConversationTurn[]): Array<{
+  role: "model" | "user";
+  parts: unknown[];
+}> {
+  return turns.map((t) => {
+    if (t.role === "assistant" && t.rawGeminiParts?.length) {
+      return {
+        role: "model",
+        parts: t.rawGeminiParts,
+      };
+    }
+
+    const parts: unknown[] = [];
+    if (t.toolResults?.length) {
+      for (const tr of t.toolResults) {
+        parts.push({
+          functionResponse: {
+            name: tr.name,
+            response: { result: tr.output, isError: Boolean(tr.isError) },
+          },
+        });
+      }
+    } else if (t.toolCalls?.length) {
+      if (t.text) parts.push({ text: t.text });
+      for (const tc of t.toolCalls) {
+        parts.push({
+          functionCall: { name: tc.name, args: tc.input },
+          ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
+        });
+      }
+    } else {
+      parts.push({ text: t.text });
+    }
+    if (t.screenshotBase64) {
+      parts.push({
+        inlineData: { mimeType: "image/jpeg", data: t.screenshotBase64 },
+      });
+    }
+    return {
+      role: t.role === "assistant" ? "model" : "user",
+      parts,
+    };
+  });
+}
+
+export function parseGeminiCandidateParts(parts: GeminiCandidatePart[]): ModelTurnResponse {
+  const texts: string[] = [];
+  const toolCalls: ModelToolCall[] = [];
+  for (const part of parts) {
+    if (part.text && !part.thought) {
+      texts.push(part.text);
+    }
+    if (part.functionCall?.name) {
+      const sig = part.thoughtSignature ?? part.thought_signature;
+      toolCalls.push({
+        id: crypto.randomUUID(),
+        name: part.functionCall.name,
+        input: part.functionCall.args || {},
+        ...(sig ? { thoughtSignature: sig } : {}),
+      });
+    }
+  }
+  return {
+    text: texts.join("\n"),
+    toolCalls,
+    ...(parts.length > 0 ? { rawGeminiParts: parts } : {}),
+  };
 }
 
 const MAX_AGENT_STEPS = 12;
@@ -194,13 +285,7 @@ export class AiAgentLoop {
     focusTabId: string | null,
     signal: AbortSignal,
   ): Promise<void> {
-    const scratchConversation: Array<{
-      role: "user" | "assistant";
-      text: string;
-      screenshotBase64?: string;
-      toolResults?: Array<{ id: string; name: string; output: string; isError?: boolean }>;
-      toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>;
-    }> = [];
+    const scratchConversation: ConversationTurn[] = [];
 
     for (const msg of this.messages) {
       if (msg.role === "user" || msg.role === "assistant") {
@@ -266,6 +351,7 @@ export class AiAgentLoop {
         role: "assistant",
         text: modelReply.text,
         toolCalls: modelReply.toolCalls,
+        rawGeminiParts: modelReply.rawGeminiParts,
       });
 
       const resultsForModel: Array<{
@@ -375,13 +461,7 @@ export class AiAgentLoop {
   private async callProvider(
     ai: AiProviderConfig,
     systemText: string,
-    turns: Array<{
-      role: "user" | "assistant";
-      text: string;
-      screenshotBase64?: string;
-      toolResults?: Array<{ id: string; name: string; output: string; isError?: boolean }>;
-      toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>;
-    }>,
+    turns: ConversationTurn[],
     signal: AbortSignal,
   ): Promise<ModelTurnResponse> {
     if (ai.provider === "anthropic") {
@@ -602,46 +682,12 @@ export class AiAgentLoop {
   private async callGemini(
     ai: AiProviderConfig,
     systemText: string,
-    turns: Array<{
-      role: "user" | "assistant";
-      text: string;
-      screenshotBase64?: string;
-      toolResults?: Array<{ id: string; name: string; output: string; isError?: boolean }>;
-      toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>;
-    }>,
+    turns: ConversationTurn[],
     signal: AbortSignal,
   ): Promise<ModelTurnResponse> {
     const model = ai.model || "gemini-2.5-flash";
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey)}`;
-    const contents = turns.map((t) => {
-      const parts: unknown[] = [];
-      if (t.toolResults?.length) {
-        for (const tr of t.toolResults) {
-          parts.push({
-            functionResponse: {
-              name: tr.name,
-              response: { result: tr.output, isError: Boolean(tr.isError) },
-            },
-          });
-        }
-      } else if (t.toolCalls?.length) {
-        if (t.text) parts.push({ text: t.text });
-        for (const tc of t.toolCalls) {
-          parts.push({ functionCall: { name: tc.name, args: tc.input } });
-        }
-      } else {
-        parts.push({ text: t.text });
-      }
-      if (t.screenshotBase64) {
-        parts.push({
-          inlineData: { mimeType: "image/jpeg", data: t.screenshotBase64 },
-        });
-      }
-      return {
-        role: t.role === "assistant" ? "model" : "user",
-        parts,
-      };
-    });
+    const contents = buildGeminiContents(turns);
 
     const res = await fetch(endpoint, {
       method: "POST",
@@ -667,26 +713,11 @@ export class AiAgentLoop {
     const json = (await res.json()) as {
       candidates?: Array<{
         content?: {
-          parts?: Array<{
-            text?: string;
-            functionCall?: { name?: string; args?: Record<string, unknown> };
-          }>;
+          parts?: GeminiCandidatePart[];
         };
       }>;
     };
-    const texts: string[] = [];
-    const toolCalls: ModelTurnResponse["toolCalls"] = [];
-    for (const part of json.candidates?.[0]?.content?.parts ?? []) {
-      if (part.text) texts.push(part.text);
-      if (part.functionCall?.name) {
-        toolCalls.push({
-          id: crypto.randomUUID(),
-          name: part.functionCall.name,
-          input: part.functionCall.args || {},
-        });
-      }
-    }
-    return { text: texts.join("\n"), toolCalls };
+    return parseGeminiCandidateParts(json.candidates?.[0]?.content?.parts ?? []);
   }
 
   private publish(): void {
