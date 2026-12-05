@@ -891,11 +891,19 @@ export class TabRuntime {
     if (!wc || this.isInternalPage()) {
       return "This tab does not contain a web document.";
     }
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const md = (await wc.executeJavaScript(EXTRACT_MARKDOWN_SCRIPT, true)) as string;
+      const md = (await Promise.race([
+        wc.executeJavaScript(EXTRACT_MARKDOWN_SCRIPT, true),
+        new Promise<string>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("extractMarkdown timed out")), 10_000);
+        }),
+      ])) as string;
       return md || "(Empty page content)";
     } catch {
       return "Could not extract markdown from this page.";
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

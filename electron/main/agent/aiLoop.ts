@@ -688,27 +688,38 @@ export class AiAgentLoop {
     const model = ai.model || "gemini-2.5-flash";
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey)}`;
     const contents = buildGeminiContents(turns);
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents,
-        tools: [
-          {
-            functionDeclarations: AGENT_TOOL_DEFINITIONS.map((d) => ({
-              name: d.name,
-              description: d.description,
-              parameters: d.parameters,
-            })),
-          },
-        ],
-      }),
-      signal,
+    const body = JSON.stringify({
+      systemInstruction: { parts: [{ text: systemText }] },
+      contents,
+      tools: [
+        {
+          functionDeclarations: AGENT_TOOL_DEFINITIONS.map((d) => ({
+            name: d.name,
+            description: d.description,
+            parameters: d.parameters,
+          })),
+        },
+      ],
     });
-    if (!res.ok) {
-      throw new Error(`Gemini API HTTP ${res.status}: ${await res.text()}`);
+
+    const maxAttempts = 3;
+    let res: Response | null = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        signal,
+      });
+      if (res.ok) break;
+      const canRetry = (res.status === 503 || res.status === 429) && attempt < maxAttempts && !signal.aborted;
+      if (!canRetry) {
+        throw new Error(`Gemini API HTTP ${res.status}: ${await res.text()}`);
+      }
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+    if (!res || !res.ok) {
+      throw new Error(`Gemini API HTTP ${res?.status ?? 503}: Service unavailable`);
     }
     const json = (await res.json()) as {
       candidates?: Array<{

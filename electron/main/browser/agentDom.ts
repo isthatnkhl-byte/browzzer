@@ -190,6 +190,20 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
  * click target occlusion checking (`guardElementClickTarget`), curved pointer motion,
  * smooth jittered mouseWheel scrolling, CDP 1.3 debugging, and upload interception.
  */
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export class AgentDomService {
   private readonly host: AgentDomHost;
   private lastCursorPos: { x: number; y: number } | null = null;
@@ -219,7 +233,7 @@ export class AgentDomService {
 
     // Try fast Electron capturePage first; if empty/0x0 (hidden view), use CDP prepareHiddenCapture pattern
     try {
-      const img = await wc.capturePage();
+      const img = await withTimeout(wc.capturePage(), 2500, "capturePage");
       const size = img.getSize();
       if (size.width > 0 && size.height > 0) {
         return {
@@ -238,25 +252,41 @@ export class AgentDomService {
         wc.debugger.attach("1.3");
         attachedHere = true;
       }
-      const metrics = (await wc.debugger.sendCommand("Page.getLayoutMetrics")) as {
+      const metrics = (await withTimeout(
+        wc.debugger.sendCommand("Page.getLayoutMetrics"),
+        2500,
+        "Page.getLayoutMetrics",
+      )) as {
         cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
       };
       const vp = metrics?.cssLayoutViewport;
       const needsOverride = !vp || !vp.clientWidth || !vp.clientHeight;
       if (needsOverride) {
         const bounds = this.host.getViewportBounds();
-        await wc.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
-          width: bounds.width || 1280,
-          height: bounds.height || 800,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
-        await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+        await withTimeout(
+          wc.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+            width: bounds.width || 1280,
+            height: bounds.height || 800,
+            deviceScaleFactor: 1,
+            mobile: false,
+          }),
+          2000,
+          "Emulation.setDeviceMetricsOverride",
+        );
+        await withTimeout(
+          wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }),
+          2000,
+          "Emulation.setFocusEmulationEnabled",
+        );
       }
-      const shot = (await wc.debugger.sendCommand("Page.captureScreenshot", {
-        format: "jpeg",
-        quality: 80,
-      })) as { data?: string };
+      const shot = (await withTimeout(
+        wc.debugger.sendCommand("Page.captureScreenshot", {
+          format: "jpeg",
+          quality: 80,
+        }),
+        4000,
+        "Page.captureScreenshot",
+      )) as { data?: string };
       if (!shot?.data) return null;
       const bounds = this.host.getViewportBounds();
       return {
@@ -282,7 +312,11 @@ export class AgentDomService {
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(signal);
       const wc = this.host.webContents;
-      const payload = (await wc.executeJavaScript(INDEXER_SCRIPT, true)) as {
+      const payload = (await withTimeout(
+        wc.executeJavaScript(INDEXER_SCRIPT, true),
+        10_000,
+        "readPage.mainFrame",
+      )) as {
         elements: IndexedElement[];
         focused: Record<string, unknown> | null;
         bodyText: string;
@@ -293,7 +327,11 @@ export class AgentDomService {
       for (const frame of wc.mainFrame.framesInSubtree) {
         if (frame === wc.mainFrame || frame.detached || frame.isDestroyed()) continue;
         try {
-          const frameData = (await frame.executeJavaScript(INDEXER_SCRIPT, true)) as {
+          const frameData = (await withTimeout(
+            frame.executeJavaScript(INDEXER_SCRIPT, true),
+            1500,
+            "readPage.childFrame",
+          )) as {
             elements: IndexedElement[];
           };
           if (Array.isArray(frameData?.elements)) {

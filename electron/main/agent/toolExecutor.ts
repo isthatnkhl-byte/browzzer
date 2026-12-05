@@ -239,6 +239,31 @@ export function wrapUntrusted(tag: string, content: string): string {
  * Enforces URL safety, takeover protection (`pageIsProtected`), rate-limiting,
  * and idempotent tool-call caching per toolCallId.
  */
+async function waitForTabReady(
+  tab: TabRuntime,
+  maxWaitMs = 4500,
+  signal?: AbortSignal,
+): Promise<void> {
+  const wc = tab.view?.webContents;
+  if (!wc || wc.isDestroyed() || !wc.isLoadingMainFrame()) return;
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      wc.off("did-stop-loading", finish);
+      wc.off("did-fail-load", finish);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, maxWaitMs);
+    wc.once("did-stop-loading", finish);
+    wc.once("did-fail-load", finish);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
 export class ToolExecutor {
   private readonly tabPool: TabPoolManager;
   private readonly userRequests: UserRequestsManager;
@@ -340,7 +365,7 @@ export class ToolExecutor {
           focus: input.focus !== false,
           controlledByAgent: { sessionId, agentId: sessionId },
         });
-        await new Promise((r) => setTimeout(r, 900));
+        await waitForTabReady(tab, 4500, signal);
         return {
           output: `Opened tab ${tab.id} at ${redactSensitiveUrlParams(tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}`,
         };
@@ -375,7 +400,7 @@ export class ToolExecutor {
           signal,
         );
         this.tabPool.navigateTab(resolved.tab.id, check.normalized);
-        await new Promise((r) => setTimeout(r, 1100));
+        await waitForTabReady(resolved.tab, 4500, signal);
         return {
           output: `Navigated ${resolved.tab.id} to ${redactSensitiveUrlParams(resolved.tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}`,
         };
