@@ -319,7 +319,13 @@ function createAppWindow(): void {
   const siteInfoPopover = new SiteInfoPopoverController(mainWindow, popoverPreloadPath);
   const autofillPopover = new AutofillPopoverController(mainWindow, popoverPreloadPath);
   const commandPalette = new CommandPaletteController(mainWindow, popoverPreloadPath);
-  const extensionPopup = new ExtensionPopupController(mainWindow);
+  const extensionPopup = new ExtensionPopupController(mainWindow, (url) => {
+    tabPool?.createTab({
+      url,
+      workspaceId: store.getWorkspaces().activeWorkspaceId,
+      focus: true,
+    });
+  });
   const displayMediaPicker = new DisplayMediaPickerController(mainWindow, popoverPreloadPath);
   const activeDisplayPickers = new Set<DisplayMediaPickerController>([displayMediaPicker]);
 
@@ -878,10 +884,22 @@ function createAppWindow(): void {
   const syncExtensionsToSession = (targetSes: electron.Session) => {
     if (loadedSessions.has(targetSes)) return;
     loadedSessions.add(targetSes);
+    const loadJobs: Array<Promise<boolean>> = [];
     for (const extPath of store.getSavedExtensionPaths()) {
       if (fs.existsSync(extPath)) {
-        void ensureExtensionOnSession(targetSes, extPath).catch(() => {});
+        loadJobs.push(
+          ensureExtensionOnSession(targetSes, extPath)
+            .then(() => true)
+            .catch(() => false),
+        );
       }
+    }
+    if (loadJobs.length > 0 && targetSes === ses) {
+      void Promise.all(loadJobs).then((results) => {
+        if (results.some(Boolean)) {
+          publishExtensions();
+        }
+      });
     }
   };
 
@@ -899,6 +917,7 @@ function createAppWindow(): void {
       firstExt = await ensureExtensionOnSession(ses, dirPath);
     }
     store.addExtensionPath(dirPath);
+    store.flushSync();
     publishExtensions();
     return firstExt;
   };
@@ -917,7 +936,18 @@ function createAppWindow(): void {
     }
     if (removedPath) {
       store.removeExtensionPath(removedPath);
+      const managedRoot = path.resolve(dataDir, "extensions");
+      const resolvedRemoved = path.resolve(removedPath);
+      if (resolvedRemoved.startsWith(managedRoot + path.sep)) {
+        fs.rmSync(resolvedRemoved, { recursive: true, force: true });
+      }
     }
+    const managedByIdDir = path.join(dataDir, "extensions", extensionId);
+    if (/^[a-p]{32}$/i.test(extensionId) && fs.existsSync(managedByIdDir)) {
+      store.removeExtensionPath(managedByIdDir);
+      fs.rmSync(managedByIdDir, { recursive: true, force: true });
+    }
+    store.flushSync();
     publishExtensions();
   };
 
@@ -1567,8 +1597,6 @@ function createAppWindow(): void {
     publishTabsAndAdblock();
   };
 
-  loadedSessions.add(ses);
-  loadedSessions.add(session.defaultSession);
   syncExtensionsToSession(ses);
   if (session.defaultSession !== ses) {
     syncExtensionsToSession(session.defaultSession);

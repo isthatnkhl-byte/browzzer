@@ -96,6 +96,28 @@ export function resolveUnreachableDomainSearchUrl(
   return query ? buildSearchUrl(query, engine) : null;
 }
 
+const CHROME_INTERNAL_ROUTE_MAP: Record<string, string> = {
+  extensions: "browzzer://extensions",
+  settings: "browzzer://settings",
+  history: "browzzer://history",
+  bookmarks: "browzzer://bookmarks",
+  downloads: "browzzer://downloads",
+  passwords: "browzzer://passwords",
+  apps: "browzzer://apps",
+  newtab: "browzzer://newtab",
+};
+
+/**
+ * Maps common `chrome://` internal URLs (e.g. `chrome://extensions`) to their
+ * corresponding `browzzer://` internal page.
+ */
+export function mapChromeInternalUrl(rawUrl: string): string | null {
+  const lower = rawUrl.trim().toLowerCase();
+  if (!lower.startsWith("chrome://")) return null;
+  const route = lower.slice("chrome://".length).split(/[/?#]/)[0];
+  return CHROME_INTERNAL_ROUTE_MAP[route] ?? null;
+}
+
 /**
  * URL & search normalizer.
  */
@@ -110,6 +132,10 @@ export function normalizeNavigationInput(
   }
   if (trimmed.toLowerCase().startsWith("browzzer://")) {
     return trimmed.toLowerCase();
+  }
+  const mappedChrome = mapChromeInternalUrl(trimmed);
+  if (mappedChrome) {
+    return mappedChrome;
   }
   if (
     trimmed.startsWith("http://") ||

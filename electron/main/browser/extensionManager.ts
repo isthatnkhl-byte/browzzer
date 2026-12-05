@@ -300,11 +300,13 @@ export function readExtensionManifestMetadata(extPath: string): ExtensionManifes
  */
 export class ExtensionPopupController {
   private readonly mainWindow: BrowserWindow;
+  private readonly onOpenTab?: (url: string) => void;
   private view: WebContentsView | null = null;
   private currentKey: string | null = null;
 
-  constructor(mainWindow: BrowserWindow) {
+  constructor(mainWindow: BrowserWindow, onOpenTab?: (url: string) => void) {
     this.mainWindow = mainWindow;
+    this.onOpenTab = onOpenTab;
   }
 
   get activeExtensionId(): string | null {
@@ -334,7 +336,18 @@ export class ExtensionPopupController {
       },
     });
     if (typeof view.webContents?.setWindowOpenHandler === "function") {
-      view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      view.webContents.setWindowOpenHandler(({ url }) => {
+        if (
+          this.onOpenTab &&
+          (url.startsWith(`chrome-extension://${extensionId}/`) ||
+            url.startsWith("https://") ||
+            url.startsWith("http://"))
+        ) {
+          this.onOpenTab(url);
+          this.hide();
+        }
+        return { action: "deny" };
+      });
     }
     if (typeof view.webContents?.on === "function") {
       view.webContents.on("will-navigate", (ev, navUrl) => {

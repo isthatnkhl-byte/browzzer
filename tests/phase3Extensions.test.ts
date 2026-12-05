@@ -26,6 +26,10 @@ vi.mock("electron", () => {
     }
     loadURL = vi.fn(async () => {});
     focus = vi.fn();
+    windowOpenHandler?: (details: { url: string }) => { action: string };
+    setWindowOpenHandler(fn: (details: { url: string }) => { action: string }) {
+      this.windowOpenHandler = fn;
+    }
   }
   class MockWebContentsView {
     webContents = new MockWebContents();
@@ -59,6 +63,11 @@ import {
   parseCrxBufferToZip,
   readExtensionManifestMetadata,
 } from "../electron/main/browser/extensionManager";
+import {
+  isDedicatedInternalRoute,
+  mapChromeInternalUrl,
+  normalizeNavigationInput,
+} from "../electron/main/browser/urlUtils";
 import { AppStore } from "../electron/main/storage/appStore";
 
 const tempDirs: string[] = [];
@@ -236,6 +245,50 @@ describe("Feature A: Toolbar-Pinned Chrome Extensions & Native Popups", () => {
       { x: 900, y: 40, width: 28, height: 28 },
     );
     expect(closedOnSecondClick).toBe(false);
+    expect(popupCtrl.activeExtensionId).toBeNull();
+  });
+
+  it("maps chrome://extensions and other chrome:// routes to browzzer:// internal pages", () => {
+    expect(mapChromeInternalUrl("chrome://extensions")).toBe("browzzer://extensions");
+    expect(mapChromeInternalUrl("CHROME://Extensions/?id=abc")).toBe("browzzer://extensions");
+    expect(mapChromeInternalUrl("chrome://settings")).toBe("browzzer://settings");
+    expect(mapChromeInternalUrl("chrome://downloads")).toBe("browzzer://downloads");
+    expect(mapChromeInternalUrl("chrome://unknown-page")).toBeNull();
+
+    const normalizedExt = normalizeNavigationInput("chrome://extensions");
+    expect(normalizedExt).toBe("browzzer://extensions");
+    expect(isDedicatedInternalRoute(normalizedExt)).toBe(true);
+  });
+
+  it("opens extension popup child links in a new tab via onOpenTab", async () => {
+    const openedUrls: string[] = [];
+    type MockPopupView = {
+      webContents: { windowOpenHandler?: (d: { url: string }) => { action: string } };
+    };
+    let capturedView: MockPopupView | undefined;
+    const mockMainWin = {
+      isDestroyed: () => false,
+      getContentSize: () => [1280, 800],
+      contentView: {
+        addChildView: vi.fn((v: MockPopupView) => {
+          capturedView = v;
+        }),
+        removeChildView: vi.fn(),
+      },
+    } as never;
+    const popupCtrl = new ExtensionPopupController(mockMainWin, (url) => openedUrls.push(url));
+    await popupCtrl.toggle(
+      "dhdgffkkebhmkfjojejmpbldmpobfkfo",
+      "action.html",
+      {} as never,
+      { x: 900, y: 40, width: 28, height: 28 },
+    );
+
+    const handler = capturedView?.webContents.windowOpenHandler;
+    expect(handler).toBeDefined();
+    const res = handler?.({ url: "chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/options.html" });
+    expect(res).toEqual({ action: "deny" });
+    expect(openedUrls).toEqual(["chrome-extension://dhdgffkkebhmkfjojejmpbldmpobfkfo/options.html"]);
     expect(popupCtrl.activeExtensionId).toBeNull();
   });
 });

@@ -2032,6 +2032,12 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           <div style={{ display: "flex", gap: 8 }}>
             <button
               className="pill-btn"
+              onClick={() => onNavigate("https://chromewebstore.google.com")}
+            >
+              Chrome Web Store ↗
+            </button>
+            <button
+              className="pill-btn"
               onClick={async () => {
                 if (!api) return;
                 const res = (await api.invoke("extensions:install-crx", {})) as {
