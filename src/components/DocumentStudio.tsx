@@ -4,6 +4,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
   eraseMarksWithBrush,
   eraseMarksWithRect,
+  knockoutNearWhiteBackground,
   pointsToSmoothSvgPath,
   type NormPoint,
   type StudioMarkItem,
@@ -694,7 +695,19 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom,
         canvas,
         background: "rgba(0,0,0,0)",
       });
-      await renderTask.promise.catch(() => {});
+      try {
+        await renderTask.promise;
+      } catch {
+        return;
+      }
+      if (cancelled) return;
+      try {
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        knockoutNearWhiteBackground(img.data);
+        ctx.putImageData(img, 0, 0);
+      } catch {
+        // Fallback safely if ImageData cannot be read
+      }
     })();
     return () => {
       cancelled = true;
@@ -710,7 +723,6 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom,
         width: dims.w,
         height: dims.h,
         filter: PAPER_TINT_FILTER[paperTint],
-        mixBlendMode: paperTint === "dark" ? "normal" : "multiply",
         transition: "filter 0.2s ease",
       }}
     />

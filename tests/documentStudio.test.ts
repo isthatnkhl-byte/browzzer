@@ -20,6 +20,7 @@ import {
 import {
   eraseMarksWithBrush,
   eraseMarksWithRect,
+  knockoutNearWhiteBackground,
   type StudioMarkItem,
 } from "../src/components/studioGeometry";
 
@@ -217,5 +218,19 @@ describe("Browzzer Document Studio (browzzer://tools)", () => {
     const remainingP1 = afterRect.filter((m) => m.page === 1);
     expect(remainingP1).toHaveLength(1);
     expect(remainingP1[0].points![0].x).toBeGreaterThan(0.59);
+  });
+
+  it("knocks out near-white embedded image backgrounds while keeping dark & colored lines opaque", () => {
+    const rgba = new Uint8ClampedArray([
+      255, 255, 255, 255, // pure white background inside diagram -> alpha 0
+      245, 244, 245, 255, // near-white JPEG artifact -> faded transparent
+      20, 20, 20, 255,    // black chemical ring bond -> stays 255
+      30, 120, 245, 255,  // saturated blue diagram line -> stays 255
+    ]);
+    knockoutNearWhiteBackground(rgba);
+    expect(rgba[3]).toBe(0);
+    expect(rgba[7]).toBeLessThan(80);
+    expect(rgba[11]).toBe(255);
+    expect(rgba[15]).toBe(255);
   });
 });

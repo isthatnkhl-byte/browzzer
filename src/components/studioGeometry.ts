@@ -271,3 +271,34 @@ export function eraseMarksWithRect(
 ): StudioMarkItem[] {
   return applyPartialErase(marks, page, (pt) => isPointInsideRect(pt, rect), 0.008);
 }
+
+/**
+ * Makes near-white paper pixels (including baked-in white boxes around embedded
+ * PDF diagrams/equations) smoothly transparent while keeping text, dark lines,
+ * and colored content opaque above the highlight layer.
+ */
+export function knockoutNearWhiteBackground(rgba: Uint8ClampedArray): void {
+  const WHITE_START = 230;
+  const WHITE_END = 248;
+  const RANGE = WHITE_END - WHITE_START;
+
+  for (let i = 0; i < rgba.length; i += 4) {
+    const a = rgba[i + 3];
+    if (a === 0) continue;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    const minCh = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    if (minCh < WHITE_START) continue;
+    const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    // Preserve light pastel colors with saturation; only fade neutral/near-white paper
+    if (maxCh - minCh > 20) continue;
+
+    if (minCh >= WHITE_END) {
+      rgba[i + 3] = 0;
+    } else {
+      const keepRatio = (WHITE_END - minCh) / RANGE;
+      rgba[i + 3] = Math.round(a * keepRatio);
+    }
+  }
+}
