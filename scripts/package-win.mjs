@@ -39,10 +39,6 @@ async function main() {
   const cachedZipDir = electronVersion
     ? findCachedZipDir(electronVersion, "win32", "x64")
     : undefined;
-  const isCastLabs =
-    typeof electronVersion === "string" &&
-    (electronVersion.includes("wvcus") || electronVersion.includes("castlabs"));
-
   const appPaths = await packager({
     dir: rootDir,
     name: "Browzzer",
@@ -51,15 +47,6 @@ async function main() {
     out: outDir,
     electronVersion,
     electronZipDir: cachedZipDir,
-    ...(isCastLabs
-      ? {
-          download: {
-            mirrorOptions: {
-              mirror: "https://github.com/castlabs/electron-releases/releases/download/",
-            },
-          },
-        }
-      : {}),
     overwrite: true,
     asar: true,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
@@ -76,17 +63,6 @@ async function main() {
       /^\/tsconfig.*\.json$/,
     ],
   });
-  if (isCastLabs && process.env.KEEP_CASTLABS_SIG === "1") {
-    const outAppDir = appPaths[0];
-    const castExe = path.join(rootDir, "node_modules", "electron", "dist", "electron.exe");
-    const castSig = path.join(rootDir, "node_modules", "electron", "dist", "electron.exe.sig");
-    if (outAppDir && fs.existsSync(castExe) && fs.existsSync(castSig)) {
-      fs.copyFileSync(castExe, path.join(outAppDir, "Browzzer.exe"));
-      fs.copyFileSync(castSig, path.join(outAppDir, "Browzzer.exe.sig"));
-      const staleSig = path.join(outAppDir, "electron.exe.sig");
-      if (fs.existsSync(staleSig)) fs.unlinkSync(staleSig);
-    }
-  }
   console.log("Packaged output:", appPaths);
 }
 

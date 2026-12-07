@@ -3,7 +3,6 @@
     "target": "ES2023",
     "lib": ["ES2023", "DOM"],
     "module": "CommonJS",
-    "moduleResolution": "Node",
     "outDir": "dist-electron",
     "rootDir": ".",
     "strict": true,

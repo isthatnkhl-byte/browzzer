@@ -872,15 +872,32 @@ function createAppWindow(): void {
   });
 
   const loadedSessions = new Set<electron.Session>();
-  const ensureExtensionOnSession = async (targetSes: electron.Session, dirPath: string) => {
-    const extApi = (targetSes as unknown as {
+  const getSessionExtApi = (targetSes: electron.Session) =>
+    (targetSes as unknown as {
       extensions?: {
         loadExtension: (p: string, opts?: { allowFileAccess?: boolean }) => Promise<electron.Extension>;
         getAllExtensions: () => electron.Extension[];
         removeExtension: (id: string) => void;
       };
     }).extensions;
-    const existing = extApi ? extApi.getAllExtensions() : targetSes.getAllExtensions();
+
+  const getSessionExtensions = (targetSes: electron.Session): electron.Extension[] => {
+    const extApi = getSessionExtApi(targetSes);
+    return extApi ? extApi.getAllExtensions() : targetSes.getAllExtensions();
+  };
+
+  const removeSessionExtension = (targetSes: electron.Session, extensionId: string): void => {
+    const extApi = getSessionExtApi(targetSes);
+    if (extApi) {
+      extApi.removeExtension(extensionId);
+    } else {
+      targetSes.removeExtension(extensionId);
+    }
+  };
+
+  const ensureExtensionOnSession = async (targetSes: electron.Session, dirPath: string) => {
+    const extApi = getSessionExtApi(targetSes);
+    const existing = getSessionExtensions(targetSes);
     const cleanDir = path.resolve(dirPath).toLowerCase();
     const already = existing.find((e) => path.resolve(e.path).toLowerCase() === cleanDir);
     if (already) return already;
@@ -935,10 +952,10 @@ function createAppWindow(): void {
     let removedPath: string | undefined;
     for (const targetSes of loadedSessions) {
       try {
-        const all = targetSes.getAllExtensions();
+        const all = getSessionExtensions(targetSes);
         const match = all.find((e) => e.id === extensionId);
         if (match?.path) removedPath = match.path;
-        targetSes.removeExtension(extensionId);
+        removeSessionExtension(targetSes, extensionId);
       } catch {
         // Ignore session cleanup errors
       }
@@ -1588,7 +1605,7 @@ function createAppWindow(): void {
 
   const publishExtensions = () => {
     const pinnedSet = new Set(store.getPinnedExtensionIds());
-    const loaded = ses.getAllExtensions().map<ExtensionInfo>((ext) => {
+    const loaded = getSessionExtensions(ses).map<ExtensionInfo>((ext) => {
       const meta = readExtensionManifestMetadata(ext.path);
       return {
         id: ext.id,
@@ -2213,9 +2230,9 @@ function createAppWindow(): void {
     const creds = vault.getCredentials(p.entryId);
     if (!creds) return { ok: false };
     clipboard.writeText(creds.password);
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
-        if (clipboard.readText() === creds.password) {
+        if ((await clipboard.readText()) === creds.password) {
           clipboard.clear();
         }
       } catch {
@@ -2247,9 +2264,9 @@ function createAppWindow(): void {
     const totp = vault.getTotpCode(p.entryId);
     if (!totp) return { ok: false };
     clipboard.writeText(totp.code);
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
-        if (clipboard.readText() === totp.code) {
+        if ((await clipboard.readText()) === totp.code) {
           clipboard.clear();
         }
       } catch {
@@ -3424,7 +3441,7 @@ function createAppWindow(): void {
     return { pinned };
   });
   ipc.handle("extensions:open-popup", async (p) => {
-    const all = ses.getAllExtensions();
+    const all = getSessionExtensions(ses);
     const ext = all.find((e) => e.id === p.extensionId);
     if (!ext) return { open: false };
     const meta = readExtensionManifestMetadata(ext.path);
