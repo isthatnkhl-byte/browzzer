@@ -250,6 +250,7 @@ interface AnnotationOverlayProps {
   onAddMark: (mark: StudioMark) => void;
   onEraseMark: (id: string) => void;
   onUpdateNoteText: (id: string, text: string) => void;
+  children?: React.ReactNode;
 }
 
 const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
@@ -257,11 +258,11 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   tool,
   color,
   strokeWidth,
-  highlightBlendMode = "multiply",
   marks,
   onAddMark,
   onEraseMark,
   onUpdateNoteText,
+  children,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Array<{ x: number; y: number }>>([]);
@@ -363,8 +364,64 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
   const activeNote = pageMarks.find((m) => m.tool === "note" && m.id === openNoteId);
 
+  const highlightMarks = pageMarks.filter((m) => m.tool === "highlight");
+
   return (
     <>
+      {/* Layer 2: Highlight ink sits directly above paper background and BELOW text/diagrams/images */}
+      <svg
+        className="doc-studio-highlight-svg"
+        viewBox="0 0 1000 1000"
+        preserveAspectRatio="none"
+      >
+        {highlightMarks.map((m) => {
+          if (m.points && m.points.length > 0) {
+            return (
+              <path
+                key={m.id}
+                d={pointsToSmoothSvgPath(m.points)}
+                fill="none"
+                stroke={m.color}
+                strokeWidth={Math.max(16, m.strokeWidth * 6)}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={0.48}
+              />
+            );
+          }
+          if (m.rect) {
+            return (
+              <rect
+                key={m.id}
+                x={m.rect.x * 1000}
+                y={m.rect.y * 1000}
+                width={m.rect.w * 1000}
+                height={Math.max(14, m.rect.h * 1000)}
+                fill={m.color}
+                fillOpacity={0.45}
+                rx={4}
+              />
+            );
+          }
+          return null;
+        })}
+        {tool === "highlight" && draftPoints.length > 0 && (
+          <path
+            d={pointsToSmoothSvgPath(draftPoints)}
+            fill="none"
+            stroke={color}
+            strokeWidth={Math.max(16, strokeWidth * 6)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeOpacity={0.48}
+          />
+        )}
+      </svg>
+
+      {/* Layer 3: Document content (PDF canvas, text, diagrams, slides) renders ABOVE highlight ink */}
+      {children && <div className="doc-studio-content-layer">{children}</div>}
+
+      {/* Layer 4: Foreground pen/line/box marks, pointer capture, and eraser targets */}
       <svg
         ref={svgRef}
         className="doc-studio-annot-svg"
@@ -389,24 +446,35 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                   },
                 }
               : {};
-          if (m.tool === "highlight" && m.points && m.points.length > 0) {
-            return (
-              <path
-                key={m.id}
-                d={pointsToSmoothSvgPath(m.points)}
-                fill="none"
-                stroke={m.color}
-                strokeWidth={Math.max(16, m.strokeWidth * 6)}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeOpacity={highlightBlendMode === "multiply" ? 0.85 : 0.42}
-                style={{
-                  mixBlendMode: highlightBlendMode,
-                  ...(tool === "eraser" ? { cursor: "pointer", pointerEvents: "all" as const } : {}),
-                }}
-                onClick={eraseProps.onClick}
-              />
-            );
+          if (m.tool === "highlight") {
+            if (tool !== "eraser") return null;
+            if (m.points && m.points.length > 0) {
+              return (
+                <path
+                  key={`erase-${m.id}`}
+                  d={pointsToSmoothSvgPath(m.points)}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={Math.max(18, m.strokeWidth * 6)}
+                  strokeLinecap="round"
+                  {...eraseProps}
+                />
+              );
+            }
+            if (m.rect) {
+              return (
+                <rect
+                  key={`erase-${m.id}`}
+                  x={m.rect.x * 1000}
+                  y={m.rect.y * 1000}
+                  width={m.rect.w * 1000}
+                  height={Math.max(14, m.rect.h * 1000)}
+                  fill="transparent"
+                  {...eraseProps}
+                />
+              );
+            }
+            return null;
           }
           if (m.tool === "pen" && m.points && m.points.length > 0) {
             return (
@@ -419,25 +487,6 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 {...eraseProps}
-              />
-            );
-          }
-          if (m.rect && m.tool === "highlight") {
-            return (
-              <rect
-                key={m.id}
-                x={m.rect.x * 1000}
-                y={m.rect.y * 1000}
-                width={m.rect.w * 1000}
-                height={Math.max(14, m.rect.h * 1000)}
-                fill={m.color}
-                fillOpacity={highlightBlendMode === "multiply" ? 0.82 : 0.35}
-                rx={4}
-                style={{
-                  mixBlendMode: highlightBlendMode,
-                  ...(tool === "eraser" ? { cursor: "pointer", pointerEvents: "all" as const } : {}),
-                }}
-                onClick={eraseProps.onClick}
               />
             );
           }
@@ -476,16 +525,14 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
           }
           return null;
         })}
-        {draftPoints.length > 0 && (
+        {tool !== "highlight" && draftPoints.length > 0 && (
           <path
             d={pointsToSmoothSvgPath(draftPoints)}
             fill="none"
             stroke={color}
-            strokeWidth={tool === "highlight" ? Math.max(16, strokeWidth * 6) : strokeWidth * 1.4}
+            strokeWidth={strokeWidth * 1.4}
             strokeLinecap="round"
             strokeLinejoin="round"
-            strokeOpacity={tool === "highlight" ? (highlightBlendMode === "multiply" ? 0.85 : 0.42) : 1}
-            style={tool === "highlight" ? { mixBlendMode: highlightBlendMode } : undefined}
           />
         )}
         {draftRect && (
@@ -611,7 +658,13 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom,
       canvas.height = Math.round(viewport.height);
       canvas.style.width = `${Math.round(baseViewport.width)}px`;
       canvas.style.height = `${Math.round(baseViewport.height)}px`;
-      renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      renderTask = page.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+        background: "rgba(0,0,0,0)",
+      });
       await renderTask.promise.catch(() => {});
     })();
     return () => {
@@ -628,6 +681,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom,
         width: dims.w,
         height: dims.h,
         filter: PAPER_TINT_FILTER[paperTint],
+        mixBlendMode: paperTint === "dark" ? "normal" : "multiply",
         transition: "filter 0.2s ease",
       }}
     />
@@ -1546,15 +1600,21 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   if (el) pageRefs.current.set(pageNum, el);
                 }}
                 className="doc-studio-page-frame"
+                style={{
+                  background:
+                    paperTint === "sepia"
+                      ? "#f7f0df"
+                      : paperTint === "dark"
+                        ? "#16181f"
+                        : "#ffffff",
+                }}
                 onMouseEnter={() => setActivePage(pageNum)}
               >
-                <PdfPageCanvas pdfDoc={pdfDoc} pageNumber={pageNum} zoom={zoom} paperTint={paperTint} />
                 <AnnotationOverlay
                   page={pageNum}
                   tool={tool}
                   color={color}
                   strokeWidth={strokeWidth}
-                  highlightBlendMode={paperTint === "dark" ? "screen" : "multiply"}
                   marks={marks}
                   onAddMark={(m) => {
                     setMarks((prev) => [...prev, m]);
@@ -1564,7 +1624,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   onUpdateNoteText={(id, text) =>
                     setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                   }
-                />
+                >
+                  <PdfPageCanvas pdfDoc={pdfDoc} pageNumber={pageNum} zoom={zoom} paperTint={paperTint} />
+                </AnnotationOverlay>
               </div>
             ))}
 
@@ -1600,20 +1662,11 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 return (
                   <>
                     <div className="doc-studio-slide-stage">
-                      <div className="doc-studio-slide-title">{slide.title}</div>
-                      {slide.bullets.length > 0 && (
-                        <ul className="doc-studio-slide-bullets">
-                          {slide.bullets.map((b, idx) => (
-                            <li key={idx}>{b}</li>
-                          ))}
-                        </ul>
-                      )}
                       <AnnotationOverlay
                         page={slide.index}
                         tool={tool}
                         color={color}
                         strokeWidth={strokeWidth}
-                        highlightBlendMode="screen"
                         marks={marks}
                         onAddMark={(m) => {
                           setMarks((prev) => [...prev, m]);
@@ -1623,7 +1676,16 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                         onUpdateNoteText={(id, text) =>
                           setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                         }
-                      />
+                      >
+                        <div className="doc-studio-slide-title">{slide.title}</div>
+                        {slide.bullets.length > 0 && (
+                          <ul className="doc-studio-slide-bullets">
+                            {slide.bullets.map((b, idx) => (
+                              <li key={idx}>{b}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </AnnotationOverlay>
                     </div>
                     {slide.notes && (
                       <div className="card" style={{ fontSize: 12.5 }}>
@@ -1665,7 +1727,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 />
               )}
               <div style={{ position: "relative" }}>
-                <MarkdownBlocks source={mdDraft} />
                 <AnnotationOverlay
                   page={1}
                   tool={tool}
@@ -1680,7 +1741,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   onUpdateNoteText={(id, text) =>
                     setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                   }
-                />
+                >
+                  <MarkdownBlocks source={mdDraft} />
+                </AnnotationOverlay>
               </div>
             </div>
           )}
@@ -1688,15 +1751,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           {/* DOCX Structured Reader */}
           {!loading && !errorMsg && doc?.kind === "docx" && doc.docxBlocks && (
             <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(860 * zoom) }}>
-              <div className="doc-studio-md-body">
-                {doc.docxBlocks.map((b, idx) => {
-                  if (b.kind === "h1") return <h1 key={idx}>{b.text}</h1>;
-                  if (b.kind === "h2") return <h2 key={idx}>{b.text}</h2>;
-                  if (b.kind === "h3") return <h3 key={idx}>{b.text}</h3>;
-                  if (b.kind === "li") return <li key={idx} style={{ marginLeft: 18 }}>{b.text}</li>;
-                  return <p key={idx}>{b.text}</p>;
-                })}
-              </div>
               <AnnotationOverlay
                 page={1}
                 tool={tool}
@@ -1711,7 +1765,17 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 onUpdateNoteText={(id, text) =>
                   setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                 }
-              />
+              >
+                <div className="doc-studio-md-body">
+                  {doc.docxBlocks.map((b, idx) => {
+                    if (b.kind === "h1") return <h1 key={idx}>{b.text}</h1>;
+                    if (b.kind === "h2") return <h2 key={idx}>{b.text}</h2>;
+                    if (b.kind === "h3") return <h3 key={idx}>{b.text}</h3>;
+                    if (b.kind === "li") return <li key={idx} style={{ marginLeft: 18 }}>{b.text}</li>;
+                    return <p key={idx}>{b.text}</p>;
+                  })}
+                </div>
+              </AnnotationOverlay>
             </div>
           )}
 
