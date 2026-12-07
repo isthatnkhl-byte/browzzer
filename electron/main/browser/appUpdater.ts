@@ -223,6 +223,81 @@ function fetchJsonWithRedirects<T>(
   });
 }
 
+export function extractTagFromReleaseRedirectUrl(rawLocation: string): string | null {
+  try {
+    const parsed = new URL(rawLocation, LATEST_RELEASE_PAGE_URL);
+    const match = parsed.pathname.match(/\/releases\/tag\/([^/?#]+)/i);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildFallbackReleasePayloadFromTag(tagName: string): GitHubReleasePayload {
+  const cleanTag = tagName.trim();
+  const baseDownload = `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/download/${encodeURIComponent(cleanTag)}`;
+  return {
+    tag_name: cleanTag,
+    name: `Browzzer ${cleanTag}`,
+    html_url: `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/tag/${encodeURIComponent(cleanTag)}`,
+    assets: [
+      {
+        name: "Browzzer-win32-x64.zip",
+        browser_download_url: `${baseDownload}/Browzzer-win32-x64.zip`,
+      },
+      {
+        name: "BrowzzerSetup.exe",
+        browser_download_url: `${baseDownload}/BrowzzerSetup.exe`,
+      },
+    ],
+  };
+}
+
+function fetchLatestReleaseFromWebRedirect(userAgent: string): Promise<GitHubReleasePayload> {
+  assertTrustedUpdaterUrl(LATEST_RELEASE_PAGE_URL);
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      LATEST_RELEASE_PAGE_URL,
+      {
+        headers: {
+          "User-Agent": userAgent,
+          "Cache-Control": "no-cache, no-store",
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const location = res.headers.location;
+        res.resume();
+        if (location) {
+          const tag = extractTagFromReleaseRedirectUrl(location);
+          if (tag) {
+            resolve(buildFallbackReleasePayloadFromTag(tag));
+            return;
+          }
+        }
+        reject(new Error(`GitHub web release redirect returned HTTP ${status}`));
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Web release redirect check timed out"));
+    });
+    req.on("error", reject);
+  });
+}
+
+async function fetchLatestReleaseWithFallback(userAgent: string): Promise<GitHubReleasePayload> {
+  try {
+    return await fetchJsonWithRedirects<GitHubReleasePayload>(LATEST_RELEASE_API_URL, userAgent);
+  } catch (apiErr) {
+    try {
+      return await fetchLatestReleaseFromWebRedirect(userAgent);
+    } catch {
+      throw apiErr;
+    }
+  }
+}
+
 export function downloadBinaryWithProgress(
   url: string,
   destPath: string,
@@ -476,8 +551,7 @@ export class AppUpdater {
     this.activePromise = (async () => {
       this.setState({ status: "checking", error: undefined });
       try {
-        const release = await fetchJsonWithRedirects<GitHubReleasePayload>(
-          LATEST_RELEASE_API_URL,
+        const release = await fetchLatestReleaseWithFallback(
           `Browzzer/${this.state.currentVersion}`,
         );
         if (!release || release.draft || !release.tag_name) {
@@ -599,8 +673,7 @@ export class AppUpdater {
           if (attempt < 3) {
             await new Promise((r) => setTimeout(r, 800 * attempt));
             // Refresh release asset URL in case tag asset was replaced mid-download
-            const refreshed = await fetchJsonWithRedirects<GitHubReleasePayload>(
-              LATEST_RELEASE_API_URL,
+            const refreshed = await fetchLatestReleaseWithFallback(
               `Browzzer/${this.state.currentVersion}`,
             ).catch(() => null);
             const nextAsset = selectReleaseAsset(refreshed?.assets);

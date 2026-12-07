@@ -6,7 +6,9 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
+  buildFallbackReleasePayloadFromTag,
   downloadBinaryWithProgress,
+  extractTagFromReleaseRedirectUrl,
   isNewerSemver,
   normalizeVersionLabel,
   parseSemverTuple,
@@ -146,5 +148,22 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("extracts release tag from GitHub web redirect fallback when REST API returns HTTP 403", () => {
+    expect(
+      extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/browzzer/releases/tag/v1.4.2"),
+    ).toBe("v1.4.2");
+    expect(extractTagFromReleaseRedirectUrl("/isthatnkhl-byte/browzzer/releases/tag/v1.4.2")).toBe("v1.4.2");
+    expect(extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/browzzer/releases")).toBeNull();
+
+    const payload = buildFallbackReleasePayloadFromTag("v1.4.2");
+    expect(payload.tag_name).toBe("v1.4.2");
+    expect(selectReleaseAsset(payload.assets)?.url).toBe(
+      "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.2/Browzzer-win32-x64.zip",
+    );
+    expect(selectReleaseSetupAsset(payload.assets)?.url).toBe(
+      "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.2/BrowzzerSetup.exe",
+    );
   });
 });
