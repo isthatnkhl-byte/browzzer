@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
 
 const SUPPORTED_LOCAL_EXTS = new Set([
   ".html",
@@ -8,6 +9,14 @@ const SUPPORTED_LOCAL_EXTS = new Set([
   ".svg",
   ".txt",
   ".md",
+  ".markdown",
+  ".mdx",
+  ".pptx",
+  ".docx",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".rtf",
   ".png",
   ".jpg",
   ".jpeg",
@@ -34,7 +43,11 @@ export function extractDeepLinkTargetFromArgv(argv: string[]): string | null {
     const ext = path.extname(raw).toLowerCase();
     if (SUPPORTED_LOCAL_EXTS.has(ext)) {
       try {
-        return pathToFileURL(path.resolve(raw)).href;
+        const resolved = path.resolve(raw);
+        if (isStudioSupportedDocument(resolved)) {
+          return buildStudioUrl(resolved);
+        }
+        return pathToFileURL(resolved).href;
       } catch {
         // Ignore unresolvable path
       }

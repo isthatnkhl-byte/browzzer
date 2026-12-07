@@ -34,6 +34,7 @@ import {
   SiteLogo,
 } from "./Icons";
 import browzzerWordmark from "../assets/browzzer-wordmark.png";
+import { DocumentStudio } from "./DocumentStudio";
 import { ParticleWordmark } from "./ParticleWordmark";
 import { SuggestionList } from "./SuggestionList";
 import { playMechanicalKeySound } from "../audio/mechanicalSound";
@@ -287,7 +288,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [freeWorkspaceIds, setFreeWorkspaceIds] = useState<string[]>([]);
   const [freeOldHistoryChecked, setFreeOldHistoryChecked] = useState<boolean>(false);
   const [freeStorageMsg, setFreeStorageMsg] = useState<string>("");
-  const route = url.replace("browzzer://", "").toLowerCase();
+  const route = url.replace(/^browzzer:\/\//i, "").split(/[?#]/)[0].toLowerCase();
   const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
 
   const refreshDiskReport = () => {
@@ -1913,6 +1914,10 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         </div>
       </div>
     );
+  }
+
+  if (route === "tools") {
+    return <DocumentStudio url={url} onNavigate={onNavigate} />;
   }
 
   if (route === "apps") {

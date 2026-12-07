@@ -80,6 +80,15 @@ import {
   extractDeepLinkTargetFromArgv,
   normalizeNeverSleepHost,
 } from "./browser/osIntegration";
+import {
+  buildStudioUrl,
+  DocumentStudioStore,
+  isStudioSupportedDocument,
+  loadStudioDocument,
+  summarizeDocumentWithAi,
+  type StudioAnnotationMark,
+  type StudioDocKind,
+} from "./browser/documentStudio";
 import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { SmtcService } from "./smtc/smtcService";
@@ -1357,6 +1366,7 @@ function createAppWindow(): void {
       { id: "act:nav-settings", title: "Open Settings", subtitle: "browzzer://settings", keywords: "preferences import", action: { kind: "open-url", url: "browzzer://settings" } },
       { id: "act:nav-bookmarks", title: "Open Bookmarks", subtitle: "browzzer://bookmarks", keywords: "favorites folders", action: { kind: "open-url", url: "browzzer://bookmarks" } },
       { id: "act:nav-downloads", title: "Open Downloads", subtitle: "Ctrl+J", keywords: "files", action: { kind: "open-url", url: "browzzer://downloads" } },
+      { id: "act:nav-tools", title: "Open Document Studio (Tools)", subtitle: "browzzer://tools", keywords: "pdf pptx docx markdown annotate summary studio tools", action: { kind: "open-url", url: "browzzer://tools" } },
       { id: "act:nav-extensions", title: "Open Extensions & Web Store", subtitle: "browzzer://extensions", keywords: "extensions crx plugins", action: { kind: "open-url", url: "browzzer://extensions" } },
       { id: "act:nav-apps", title: "Open Standalone Web Apps", subtitle: "browzzer://apps", keywords: "pwa standalone desktop app", action: { kind: "open-url", url: "browzzer://apps" } },
       { id: "act:nav-history", title: "Open History & Data Usage", subtitle: "Ctrl+H", keywords: "visited cache storage disk data", action: { kind: "open-url", url: "browzzer://history" } },
@@ -3115,17 +3125,90 @@ function createAppWindow(): void {
     const downloadsRoot = path.resolve(app.getPath("downloads"));
     return resolved.startsWith(downloadsRoot + path.sep);
   };
+  const docStudioStore = new DocumentStudioStore(dataDir);
   ipc.handle("downloads:open-file", async (p) => {
     if (!p.savePath || !isAllowedDownloadFilePath(p.savePath)) {
       return { error: "Blocked untrusted download path" };
     }
-    const error = await shell.openPath(path.resolve(p.savePath));
+    const resolved = path.resolve(p.savePath);
+    if (isStudioSupportedDocument(resolved)) {
+      tabPool.createTab({
+        url: buildStudioUrl(resolved),
+        workspaceId: store.getWorkspaces().activeWorkspaceId,
+        focus: true,
+      });
+      return { openedInStudio: true };
+    }
+    const error = await shell.openPath(resolved);
     return { error };
   });
   ipc.handle("downloads:open-folder", (p) => {
     if (p.savePath && isAllowedDownloadFilePath(p.savePath)) {
       shell.showItemInFolder(path.resolve(p.savePath));
     }
+  });
+  ipc.handle("doc-studio:pick-file", async () => {
+    if (!mainWindow) return { canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Open Document in Browzzer Studio",
+      properties: ["openFile"],
+      filters: [
+        {
+          name: "Supported Documents",
+          extensions: ["pdf", "pptx", "docx", "md", "markdown", "mdx", "csv", "tsv", "txt", "json", "yaml", "yml", "xml", "rtf", "log"],
+        },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return { canceled: false, filePath: picked.filePaths[0] };
+  });
+  ipc.handle("doc-studio:load", async (p) => {
+    const doc = await loadStudioDocument(p.source);
+    const savedState = docStudioStore.getState(p.source);
+    docStudioStore.saveState({
+      source: doc.source,
+      fileName: doc.fileName,
+      kind: doc.kind,
+      lastOpenedAt: Date.now(),
+      bookmarkedPages: savedState?.bookmarkedPages ?? [],
+      notes: savedState?.notes ?? "",
+      marks: savedState?.marks ?? [],
+    });
+    return { doc, savedState };
+  });
+  ipc.handle("doc-studio:save-state", (p) => {
+    return docStudioStore.saveState({
+      source: p.source,
+      fileName: p.fileName,
+      kind: p.kind as StudioDocKind,
+      lastOpenedAt: Date.now(),
+      bookmarkedPages: p.bookmarkedPages,
+      notes: p.notes,
+      marks: p.marks as StudioAnnotationMark[],
+    });
+  });
+  ipc.handle("doc-studio:list-recent", () => {
+    return docStudioStore.listRecent(16);
+  });
+  ipc.handle("doc-studio:export-notes", async (p) => {
+    if (!mainWindow) return { saved: false };
+    const base = path.basename(p.fileName || "document", path.extname(p.fileName || ""));
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: "Export Document Notes & Summary",
+      defaultPath: `${base}-studio-notes.md`,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    fs.writeFileSync(res.filePath, p.markdown, "utf8");
+    return { saved: true, filePath: res.filePath };
+  });
+  ipc.handle("doc-studio:summarize-ai", async (p) => {
+    const ai = store.getSettings().ai;
+    const summary = await summarizeDocumentWithAi(ai, p.fileName, p.content, p.question);
+    return { summary };
   });
   ipc.handle("adblock:toggle", (p) => {
     const next = typeof p.enabled === "boolean" ? p.enabled : !adblock.isEnabled();

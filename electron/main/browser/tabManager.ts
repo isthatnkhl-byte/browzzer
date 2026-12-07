@@ -62,6 +62,7 @@ import {
   buildPopupBrowserWindowOptions,
   classifyWindowOpenRequest,
 } from "./popupHelper";
+import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
 import { enforceWebRtcPrivacyPolicy, shouldUseStrictWebRtc } from "../network/leakGuard";
 import {
   buildUpgradedHttpsUrl,
@@ -812,7 +813,14 @@ export class TabRuntime {
     }
     const wc = this.getAliveWebContents();
     if (!wc) return;
-    const targetUrl = fromHistory ? url : this.resolveNavigationTargetWithHttpsOnly(url);
+    let targetUrl = fromHistory ? url : this.resolveNavigationTargetWithHttpsOnly(url);
+    if (
+      !targetUrl.startsWith("browzzer://") &&
+      !targetUrl.includes("#raw") &&
+      isStudioSupportedDocument(targetUrl, { remoteOnlyRich: true })
+    ) {
+      targetUrl = buildStudioUrl(targetUrl);
+    }
     this.url = targetUrl;
     this.pwaCandidate = undefined;
     this.onionLocationUrl = undefined;
@@ -823,11 +831,13 @@ export class TabRuntime {
       if (!fromHistory) {
         this.recordNavEntry(targetUrl);
       }
-      const page = targetUrl.replace("browzzer://", "");
+      const page = targetUrl.replace("browzzer://", "").split(/[?#]/)[0];
       this.title =
         page === "newtab"
           ? "New Tab"
-          : `${page.charAt(0).toUpperCase()}${page.slice(1)}`;
+          : page === "tools"
+            ? "Document Studio"
+            : `${page.charAt(0).toUpperCase()}${page.slice(1)}`;
       this.isLoading = false;
       this.faviconUrl = undefined;
       this.faviconSourceUrl = undefined;
@@ -1346,6 +1356,11 @@ export class TabRuntime {
         if (decision === "external") {
           void shell.openExternal(navUrl).catch(() => {});
         }
+        return;
+      }
+      if (!navUrl.includes("#raw") && isStudioSupportedDocument(navUrl, { remoteOnlyRich: true })) {
+        event.preventDefault();
+        this.navigate(buildStudioUrl(navUrl), navUrl);
         return;
       }
       if (

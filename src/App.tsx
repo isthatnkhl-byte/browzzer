@@ -87,6 +87,7 @@ import {
   IconSettings,
   IconShield,
   IconSidebar,
+  IconSliders,
   IconStar,
   IconSwap,
   IconTerminal,
@@ -2465,6 +2466,13 @@ export const App: React.FC = () => {
                   onClick={() => navigateActive("browzzer://downloads")}
                 >
                   <IconDownload size={15} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Document Studio (PDF, PPTX, MD, DOCX)"
+                  onClick={() => navigateActive("browzzer://tools")}
+                >
+                  <IconSliders size={14} />
                 </button>
                 <button
                   className="icon-btn"

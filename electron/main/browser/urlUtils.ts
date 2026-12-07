@@ -1,4 +1,6 @@
+import { pathToFileURL } from "node:url";
 import type { BrowserSettings } from "../../../shared/types";
+import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
 
 const PROTOCOL_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const DANGEROUS_SCHEME_REGEX = /^(javascript|vbscript|jscript|livescript|ms-msdt|search-ms):/i;
@@ -131,18 +133,32 @@ export function normalizeNavigationInput(
     return "about:blank";
   }
   if (trimmed.toLowerCase().startsWith("browzzer://")) {
-    return trimmed.toLowerCase();
+    const qIdx = trimmed.search(/[?#]/);
+    if (qIdx === -1) return trimmed.toLowerCase();
+    return `${trimmed.slice(0, qIdx).toLowerCase()}${trimmed.slice(qIdx)}`;
   }
   const mappedChrome = mapChromeInternalUrl(trimmed);
   if (mappedChrome) {
     return mappedChrome;
   }
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    if (isStudioSupportedDocument(trimmed)) {
+      return buildStudioUrl(trimmed);
+    }
+    try {
+      return pathToFileURL(trimmed).href;
+    } catch {
+      return trimmed;
+    }
+  }
+  if (/^file:/i.test(trimmed)) {
+    return isStudioSupportedDocument(trimmed) ? buildStudioUrl(trimmed) : trimmed;
+  }
   if (
     trimmed.startsWith("http://") ||
     trimmed.startsWith("https://") ||
     trimmed.startsWith("about:") ||
-    trimmed.startsWith("chrome-extension://") ||
-    /^file:/i.test(trimmed)
+    trimmed.startsWith("chrome-extension://")
   ) {
     return trimmed;
   }
@@ -169,6 +185,7 @@ const DEDICATED_INTERNAL_ROUTES = new Set([
   "browzzer://apps",
   "browzzer://browsetime",
   "browzzer://passwords",
+  "browzzer://tools",
 ]);
 
 /**

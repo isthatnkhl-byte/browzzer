@@ -91,7 +91,9 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
       "https://discord.com/channels/@me",
     );
     const localPdf = extractDeepLinkTargetFromArgv(["Browzzer.exe", "C:\\Docs\\manual.pdf"]);
-    expect(localPdf).toMatch(/^file:\/\/\/.*manual\.pdf$/i);
+    expect(localPdf).toMatch(/^browzzer:\/\/tools\?file=.*manual\.pdf$/i);
+    const localHtml = extractDeepLinkTargetFromArgv(["Browzzer.exe", "C:\\Docs\\index.html"]);
+    expect(localHtml).toMatch(/^file:\/\/\/.*index\.html$/i);
     expect(extractDeepLinkTargetFromArgv(["Browzzer.exe", "--allow-file-access-from-files"])).toBeNull();
 
     expect(normalizeNeverSleepHost("https://Discord.com/app")).toBe("discord.com");

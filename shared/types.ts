@@ -940,6 +940,29 @@ export interface DendriteInvokeMap {
   "ytmusic:toggle": Record<string, never>;
   "ytmusic:open": Record<string, never>;
   "ytmusic:close": Record<string, never>;
+  "doc-studio:pick-file": Record<string, never>;
+  "doc-studio:load": { source: string };
+  "doc-studio:save-state": {
+    source: string;
+    fileName: string;
+    kind: string;
+    bookmarkedPages: number[];
+    notes: string;
+    marks: Array<{
+      id: string;
+      page: number;
+      tool: "highlight" | "pen" | "underline" | "rect" | "note";
+      color: string;
+      strokeWidth: number;
+      points?: Array<{ x: number; y: number }>;
+      rect?: { x: number; y: number; w: number; h: number };
+      text?: string;
+      createdAt: number;
+    }>;
+  };
+  "doc-studio:list-recent": Record<string, never>;
+  "doc-studio:export-notes": { fileName: string; markdown: string };
+  "doc-studio:summarize-ai": { fileName: string; content: string; question?: string };
 }
 
 export type DendriteInvokeChannel = keyof DendriteInvokeMap;

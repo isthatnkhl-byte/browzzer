@@ -1,0 +1,1622 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import "./DocumentStudio.css";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+export type AnnotationTool = "select" | "highlight" | "pen" | "underline" | "rect" | "note" | "eraser";
+
+export interface StudioMark {
+  id: string;
+  page: number;
+  tool: "highlight" | "pen" | "underline" | "rect" | "note";
+  color: string;
+  strokeWidth: number;
+  points?: Array<{ x: number; y: number }>;
+  rect?: { x: number; y: number; w: number; h: number };
+  text?: string;
+  createdAt: number;
+}
+
+interface StudioSlide {
+  index: number;
+  title: string;
+  bullets: string[];
+  notes?: string;
+}
+
+interface StudioDocxBlock {
+  kind: "h1" | "h2" | "h3" | "p" | "li" | "table";
+  text?: string;
+  rows?: string[][];
+}
+
+interface StudioDocPayload {
+  source: string;
+  fileName: string;
+  ext: string;
+  kind: "pdf" | "pptx" | "docx" | "markdown" | "csv" | "json" | "text";
+  sizeBytes: number;
+  pdfBase64?: string;
+  textContent?: string;
+  slides?: StudioSlide[];
+  docxBlocks?: StudioDocxBlock[];
+  csvData?: { headers: string[]; rows: string[][] };
+}
+
+interface StudioSavedState {
+  source: string;
+  fileName: string;
+  kind: string;
+  lastOpenedAt: number;
+  bookmarkedPages: number[];
+  notes: string;
+  marks: StudioMark[];
+}
+
+interface DocumentStudioProps {
+  url: string;
+  onNavigate: (targetUrl: string) => void;
+}
+
+const COLORS = [
+  { id: "amber", hex: "#f59e0b", label: "Amber" },
+  { id: "cyan", hex: "#06b6d4", label: "Cyan" },
+  { id: "emerald", hex: "#10b981", label: "Emerald" },
+  { id: "rose", hex: "#f43f5e", label: "Rose" },
+  { id: "violet", hex: "#8b5cf6", label: "Violet" },
+  { id: "ink", hex: "#111827", label: "Ink" },
+];
+
+function extractFileParam(url: string): string {
+  const qIdx = url.indexOf("?");
+  if (qIdx === -1) return "";
+  const params = new URLSearchParams(url.slice(qIdx + 1));
+  return params.get("file")?.trim() ?? "";
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function computeOfflineSummary(text: string): {
+  wordCount: number;
+  readingMinutes: number;
+  headings: string[];
+  keySentences: string[];
+} {
+  const cleaned = (text || "").trim();
+  if (!cleaned) {
+    return { wordCount: 0, readingMinutes: 0, headings: [], keySentences: [] };
+  }
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+  const readingMinutes = Math.max(1, Math.round(wordCount / 220));
+  const headings = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^#{1,3}\s+/.test(l))
+    .map((l) => l.replace(/^#{1,3}\s+/, ""))
+    .slice(0, 12);
+
+  const sentences = cleaned
+    .replace(/\n+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 40 && s.length <= 280);
+
+  const freq = new Map<string, number>();
+  for (const w of words) {
+    const low = w.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (low.length >= 4) freq.set(low, (freq.get(low) ?? 0) + 1);
+  }
+
+  const scored = sentences.map((s, idx) => {
+    const tokens = s.toLowerCase().split(/\s+/);
+    let score = 0;
+    for (const t of tokens) {
+      score += freq.get(t.replace(/[^a-z0-9]/g, "")) ?? 0;
+    }
+    return { s, idx, score: score / Math.max(6, tokens.length) };
+  });
+
+  const top = scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .sort((a, b) => a.idx - b.idx)
+    .map((x) => x.s);
+
+  return { wordCount, readingMinutes, headings, keySentences: top };
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return <code key={i}>{part.slice(1, -1)}</code>;
+    }
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("*") && part.endsWith("*")) {
+      return <em key={i}>{part.slice(1, -1)}</em>;
+    }
+    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a key={i} href={linkMatch[2]} target="_blank" rel="noreferrer" style={{ color: "var(--accent)" }}>
+          {linkMatch[1]}
+        </a>
+      );
+    }
+    return part;
+  });
+}
+
+function MarkdownBlocks({ source }: { source: string }) {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      elements.push(
+        <pre key={`code-${i}`}>
+          <code>{codeLines.join("\n")}</code>
+        </pre>,
+      );
+      i += 1;
+      continue;
+    }
+    if (/^###\s+/.test(line)) {
+      elements.push(<h3 key={i}>{renderInlineMarkdown(line.replace(/^###\s+/, ""))}</h3>);
+    } else if (/^##\s+/.test(line)) {
+      elements.push(<h2 key={i}>{renderInlineMarkdown(line.replace(/^##\s+/, ""))}</h2>);
+    } else if (/^#\s+/.test(line)) {
+      elements.push(<h1 key={i}>{renderInlineMarkdown(line.replace(/^#\s+/, ""))}</h1>);
+    } else if (/^>\s?/.test(line)) {
+      elements.push(<blockquote key={i}>{renderInlineMarkdown(line.replace(/^>\s?/, ""))}</blockquote>);
+    } else if (/^[-*]\s+/.test(line)) {
+      const listItems: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
+        listItems.push(lines[i].replace(/^[-*]\s+/, ""));
+        i += 1;
+      }
+      elements.push(
+        <ul key={`ul-${i}`}>
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    } else if (line.trim() === "---" || line.trim() === "***") {
+      elements.push(<hr key={i} style={{ borderColor: "var(--border)", margin: "16px 0" }} />);
+    } else if (line.trim()) {
+      elements.push(<p key={i}>{renderInlineMarkdown(line)}</p>);
+    }
+    i += 1;
+  }
+  return <div className="doc-studio-md-body">{elements}</div>;
+}
+
+interface AnnotationOverlayProps {
+  page: number;
+  tool: AnnotationTool;
+  color: string;
+  strokeWidth: number;
+  marks: StudioMark[];
+  onAddMark: (mark: StudioMark) => void;
+  onEraseMark: (id: string) => void;
+  onUpdateNoteText: (id: string, text: string) => void;
+}
+
+const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
+  page,
+  tool,
+  color,
+  strokeWidth,
+  marks,
+  onAddMark,
+  onEraseMark,
+  onUpdateNoteText,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [draftPoints, setDraftPoints] = useState<Array<{ x: number; y: number }>>([]);
+  const [draftRect, setDraftRect] = useState<{ startX: number; startY: number; x: number; y: number; w: number; h: number } | null>(null);
+  const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+
+  const pageMarks = useMemo(() => marks.filter((m) => m.page === page), [marks, page]);
+
+  const toNorm = (clientX: number, clientY: number) => {
+    const el = svgRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width))),
+      y: Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height))),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (tool === "select" || tool === "eraser") return;
+    const pt = toNorm(e.clientX, e.clientY);
+    if (tool === "note") {
+      const id = `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      onAddMark({
+        id,
+        page,
+        tool: "note",
+        color,
+        strokeWidth,
+        rect: { x: pt.x, y: pt.y, w: 0, h: 0 },
+        text: "",
+        createdAt: Date.now(),
+      });
+      setOpenNoteId(id);
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (tool === "pen") {
+      setDraftPoints([pt]);
+    } else {
+      setDraftRect({ startX: pt.x, startY: pt.y, x: pt.x, y: pt.y, w: 0, h: 0 });
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (tool === "pen" && draftPoints.length > 0) {
+      const pt = toNorm(e.clientX, e.clientY);
+      setDraftPoints((prev) => [...prev, pt]);
+    } else if (draftRect) {
+      const pt = toNorm(e.clientX, e.clientY);
+      setDraftRect({
+        startX: draftRect.startX,
+        startY: draftRect.startY,
+        x: Math.min(draftRect.startX, pt.x),
+        y: Math.min(draftRect.startY, pt.y),
+        w: Math.abs(pt.x - draftRect.startX),
+        h: Math.abs(pt.y - draftRect.startY),
+      });
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (tool === "pen" && draftPoints.length > 1) {
+      onAddMark({
+        id: `pen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        page,
+        tool: "pen",
+        color,
+        strokeWidth,
+        points: draftPoints,
+        createdAt: Date.now(),
+      });
+    } else if (draftRect && (draftRect.w > 0.006 || draftRect.h > 0.006)) {
+      const activeTool = tool === "highlight" || tool === "underline" || tool === "rect" ? tool : "rect";
+      onAddMark({
+        id: `${activeTool}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        page,
+        tool: activeTool,
+        color,
+        strokeWidth,
+        rect: { x: draftRect.x, y: draftRect.y, w: draftRect.w, h: draftRect.h },
+        createdAt: Date.now(),
+      });
+    }
+    setDraftPoints([]);
+    setDraftRect(null);
+  };
+
+  const activeNote = pageMarks.find((m) => m.tool === "note" && m.id === openNoteId);
+
+  return (
+    <>
+      <svg
+        ref={svgRef}
+        className="doc-studio-annot-svg"
+        viewBox="0 0 1000 1000"
+        preserveAspectRatio="none"
+        style={{
+          pointerEvents: tool === "select" ? "none" : "auto",
+          cursor: tool === "eraser" ? "cell" : tool === "select" ? "default" : "crosshair",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+      >
+        {pageMarks.map((m) => {
+          const eraseProps =
+            tool === "eraser"
+              ? {
+                  style: { cursor: "pointer", pointerEvents: "all" as const },
+                  onClick: (ev: React.MouseEvent) => {
+                    ev.stopPropagation();
+                    onEraseMark(m.id);
+                  },
+                }
+              : {};
+          if (m.tool === "pen" && m.points && m.points.length > 1) {
+            const d = m.points
+              .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x * 1000} ${p.y * 1000}`)
+              .join(" ");
+            return (
+              <path
+                key={m.id}
+                d={d}
+                fill="none"
+                stroke={m.color}
+                strokeWidth={m.strokeWidth * 1.4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                {...eraseProps}
+              />
+            );
+          }
+          if (m.rect && m.tool === "highlight") {
+            return (
+              <rect
+                key={m.id}
+                x={m.rect.x * 1000}
+                y={m.rect.y * 1000}
+                width={m.rect.w * 1000}
+                height={Math.max(14, m.rect.h * 1000)}
+                fill={m.color}
+                fillOpacity={0.32}
+                rx={4}
+                {...eraseProps}
+              />
+            );
+          }
+          if (m.rect && m.tool === "underline") {
+            const y = (m.rect.y + m.rect.h) * 1000;
+            return (
+              <line
+                key={m.id}
+                x1={m.rect.x * 1000}
+                y1={y}
+                x2={(m.rect.x + m.rect.w) * 1000}
+                y2={y}
+                stroke={m.color}
+                strokeWidth={Math.max(3, m.strokeWidth * 1.5)}
+                strokeLinecap="round"
+                {...eraseProps}
+              />
+            );
+          }
+          if (m.rect && m.tool === "rect") {
+            return (
+              <rect
+                key={m.id}
+                x={m.rect.x * 1000}
+                y={m.rect.y * 1000}
+                width={m.rect.w * 1000}
+                height={m.rect.h * 1000}
+                fill={m.color}
+                fillOpacity={0.08}
+                stroke={m.color}
+                strokeWidth={Math.max(2, m.strokeWidth)}
+                rx={4}
+                {...eraseProps}
+              />
+            );
+          }
+          return null;
+        })}
+        {draftPoints.length > 1 && (
+          <path
+            d={draftPoints
+              .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x * 1000} ${p.y * 1000}`)
+              .join(" ")}
+            fill="none"
+            stroke={color}
+            strokeWidth={strokeWidth * 1.4}
+            strokeLinecap="round"
+          />
+        )}
+        {draftRect && (
+          <rect
+            x={draftRect.x * 1000}
+            y={draftRect.y * 1000}
+            width={draftRect.w * 1000}
+            height={draftRect.h * 1000}
+            fill={color}
+            fillOpacity={tool === "highlight" ? 0.28 : 0.08}
+            stroke={tool === "highlight" ? "none" : color}
+            strokeWidth={2}
+          />
+        )}
+      </svg>
+
+      {pageMarks
+        .filter((m) => m.tool === "note" && m.rect)
+        .map((note, idx) => (
+          <button
+            key={note.id}
+            type="button"
+            className="doc-studio-note-pin"
+            style={{
+              left: `${(note.rect?.x ?? 0.1) * 100}%`,
+              top: `${(note.rect?.y ?? 0.1) * 100}%`,
+              background: note.color,
+            }}
+            title={note.text || "Open annotation note"}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (tool === "eraser") {
+                onEraseMark(note.id);
+                if (openNoteId === note.id) setOpenNoteId(null);
+              } else {
+                setOpenNoteId((prev) => (prev === note.id ? null : note.id));
+              }
+            }}
+          >
+            {idx + 1}
+          </button>
+        ))}
+
+      {activeNote && activeNote.rect && (
+        <div
+          className="doc-studio-note-popover"
+          style={{
+            left: `min(calc(100% - 240px), ${activeNote.rect.x * 100}%)`,
+            top: `min(calc(100% - 140px), ${activeNote.rect.y * 100 + 3}%)`,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="row-between" style={{ fontSize: 11.5, fontWeight: 600 }}>
+            <span>Sticky Note (Page {page})</span>
+            <button
+              type="button"
+              className="doc-studio-tool-btn"
+              style={{ height: 22, padding: "0 6px" }}
+              onClick={() => setOpenNoteId(null)}
+            >
+              Done
+            </button>
+          </div>
+          <textarea
+            className="field-input"
+            rows={3}
+            placeholder="Write annotation note..."
+            value={activeNote.text ?? ""}
+            onChange={(e) => onUpdateNoteText(activeNote.id, e.target.value)}
+            style={{ resize: "vertical", fontSize: 12 }}
+          />
+          <button
+            type="button"
+            className="pill-btn danger"
+            style={{ alignSelf: "flex-end", fontSize: 11 }}
+            onClick={() => {
+              onEraseMark(activeNote.id);
+              setOpenNoteId(null);
+            }}
+          >
+            Delete Pin
+          </button>
+        </div>
+      )}
+    </>
+  );
+};
+
+interface PdfPageCanvasProps {
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  zoom: number;
+}
+
+const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [dims, setDims] = useState<{ w: number; h: number }>({ w: 720, h: 960 });
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+    void (async () => {
+      const page = await pdfDoc.getPage(pageNumber);
+      if (cancelled) return;
+      const baseViewport = page.getViewport({ scale: 1.25 * zoom });
+      setDims({ w: Math.round(baseViewport.width), h: Math.round(baseViewport.height) });
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const viewport = page.getViewport({ scale: 1.25 * zoom * dpr });
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      canvas.style.width = `${Math.round(baseViewport.width)}px`;
+      canvas.style.height = `${Math.round(baseViewport.height)}px`;
+      renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+      await renderTask.promise.catch(() => {});
+    })();
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [pdfDoc, pageNumber, zoom]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{ display: "block", width: dims.w, height: dims.h }}
+    />
+  );
+};
+
+export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate }) => {
+  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+  const sourceParam = useMemo(() => extractFileParam(url), [url]);
+
+  const [doc, setDoc] = useState<StudioDocPayload | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string>("");
+  const [recentDocs, setRecentDocs] = useState<StudioSavedState[]>([]);
+
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [pdfPageTexts, setPdfPageTexts] = useState<string[]>([]);
+  const [pdfNumPages, setPdfNumPages] = useState<number>(0);
+
+  const [activePage, setActivePage] = useState<number>(1);
+  const [zoom, setZoom] = useState<number>(1);
+  const [tool, setTool] = useState<AnnotationTool>("select");
+  const [color, setColor] = useState<string>("#f59e0b");
+  const [strokeWidth, setStrokeWidth] = useState<number>(3);
+
+  const [marks, setMarks] = useState<StudioMark[]>([]);
+  const [redoStack, setRedoStack] = useState<StudioMark[]>([]);
+  const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
+  const [notes, setNotes] = useState<string>("");
+
+  const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorTab, setInspectorTab] = useState<"summary" | "notes">("summary");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [urlPromptOpen, setUrlPromptOpen] = useState<boolean>(false);
+  const [urlInput, setUrlInput] = useState<string>("");
+
+  const [mdSplitEdit, setMdSplitEdit] = useState<boolean>(false);
+  const [mdDraft, setMdDraft] = useState<string>("");
+  const [csvSortCol, setCsvSortCol] = useState<number | null>(null);
+  const [csvSortAsc, setCsvSortAsc] = useState<boolean>(true);
+
+  const [aiQuestion, setAiQuestion] = useState<string>("");
+  const [aiSummary, setAiSummary] = useState<string>("");
+  const [aiLoading, setAiLoading] = useState<boolean>(false);
+  const [statusToast, setStatusToast] = useState<string>("");
+
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+
+  const refreshRecent = useCallback(() => {
+    if (!api) return;
+    void api.invoke("doc-studio:list-recent", {}).then((list) => {
+      if (Array.isArray(list)) setRecentDocs(list as StudioSavedState[]);
+    });
+  }, [api]);
+
+  useEffect(() => {
+    refreshRecent();
+  }, [refreshRecent]);
+
+  // Load document whenever ?file= changes
+  useEffect(() => {
+    if (!api || !sourceParam) {
+      setDoc(null);
+      setPdfDoc(null);
+      setPdfNumPages(0);
+      setPdfPageTexts([]);
+      setErrorMsg("");
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg("");
+    setAiSummary("");
+    setPdfDoc(null);
+    setPdfNumPages(0);
+    setPdfPageTexts([]);
+
+    void api
+      .invoke("doc-studio:load", { source: sourceParam })
+      .then(async (res) => {
+        if (cancelled) return;
+        const payload = res as { doc: StudioDocPayload; savedState: StudioSavedState | null };
+        setDoc(payload.doc);
+        setMarks(payload.savedState?.marks ?? []);
+        setBookmarkedPages(payload.savedState?.bookmarkedPages ?? []);
+        setNotes(payload.savedState?.notes ?? "");
+        setRedoStack([]);
+        setActivePage(1);
+        setMdDraft(payload.doc.textContent ?? "");
+        refreshRecent();
+
+        if (payload.doc.kind === "pdf" && payload.doc.pdfBase64) {
+          const bytes = base64ToUint8Array(payload.doc.pdfBase64);
+          const task = pdfjsLib.getDocument({ data: bytes });
+          const loadedPdf = await task.promise;
+          if (cancelled) {
+            await (loadedPdf as { destroy?: () => Promise<void> }).destroy?.();
+            return;
+          }
+          setPdfDoc(loadedPdf);
+          setPdfNumPages(loadedPdf.numPages);
+
+          const extracted: string[] = [];
+          const cap = Math.min(loadedPdf.numPages, 80);
+          for (let p = 1; p <= cap; p += 1) {
+            const page = await loadedPdf.getPage(p);
+            const tc = await page.getTextContent();
+            const line = tc.items
+              .map((it) => ("str" in it ? it.str : ""))
+              .join(" ")
+              .replace(/\s+/g, " ")
+              .trim();
+            extracted.push(line);
+          }
+          if (!cancelled) setPdfPageTexts(extracted);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, sourceParam, refreshRecent]);
+
+  // Persist marks / bookmarks / notes cleanly when changed
+  useEffect(() => {
+    if (!api || !doc) return;
+    const timer = setTimeout(() => {
+      void api.invoke("doc-studio:save-state", {
+        source: doc.source,
+        fileName: doc.fileName,
+        kind: doc.kind,
+        bookmarkedPages,
+        notes,
+        marks,
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [api, doc, bookmarkedPages, notes, marks]);
+
+  const totalPages = useMemo(() => {
+    if (!doc) return 0;
+    if (doc.kind === "pdf") return pdfNumPages;
+    if (doc.kind === "pptx") return doc.slides?.length ?? 0;
+    return 1;
+  }, [doc, pdfNumPages]);
+
+  const fullExtractedText = useMemo(() => {
+    if (!doc) return "";
+    if (doc.kind === "pdf") return pdfPageTexts.join("\n\n");
+    if (doc.kind === "markdown") return mdDraft;
+    return doc.textContent ?? "";
+  }, [doc, pdfPageTexts, mdDraft]);
+
+  const offlineSummary = useMemo(() => computeOfflineSummary(fullExtractedText), [fullExtractedText]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !doc) return [] as Array<{ page: number; snippet: string }>;
+    if (doc.kind === "pdf") {
+      return pdfPageTexts
+        .map((txt, idx) => ({ page: idx + 1, txt }))
+        .filter((item) => item.txt.toLowerCase().includes(q))
+        .map((item) => ({ page: item.page, snippet: item.txt.slice(0, 120) }));
+    }
+    if (doc.kind === "pptx" && doc.slides) {
+      return doc.slides
+        .filter((s) => `${s.title} ${s.bullets.join(" ")}`.toLowerCase().includes(q))
+        .map((s) => ({ page: s.index, snippet: s.title }));
+    }
+    return [];
+  }, [searchQuery, doc, pdfPageTexts]);
+
+  const jumpToPage = (pageNum: number) => {
+    const clamped = Math.max(1, Math.min(totalPages || 1, pageNum));
+    setActivePage(clamped);
+    const el = pageRefs.current.get(clamped);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const handleOpenPicker = async () => {
+    if (!api) return;
+    const res = (await api.invoke("doc-studio:pick-file", {})) as {
+      canceled?: boolean;
+      filePath?: string;
+    };
+    if (!res?.canceled && res?.filePath) {
+      onNavigate(`browzzer://tools?file=${encodeURIComponent(res.filePath)}`);
+    }
+  };
+
+  const handleExportNotes = async () => {
+    if (!api || !doc) return;
+    const lines: string[] = [
+      `# ${doc.fileName} — Browzzer Document Studio Notes`,
+      `- Source: ${doc.source}`,
+      `- Type: ${doc.kind.toUpperCase()} (${formatBytes(doc.sizeBytes)})`,
+      `- Words: ${offlineSummary.wordCount} (~${offlineSummary.readingMinutes} min read)`,
+      "",
+    ];
+    if (aiSummary.trim()) {
+      lines.push("## AI Summary", aiSummary.trim(), "");
+    } else if (offlineSummary.keySentences.length > 0) {
+      lines.push("## Key Takeaways", ...offlineSummary.keySentences.map((s) => `- ${s}`), "");
+    }
+    if (bookmarkedPages.length > 0) {
+      lines.push(`## Bookmarked Pages: ${bookmarkedPages.join(", ")}`, "");
+    }
+    if (notes.trim()) {
+      lines.push("## Study Notes", notes.trim(), "");
+    }
+    const noteMarks = marks.filter((m) => m.tool === "note" || m.tool === "highlight");
+    if (noteMarks.length > 0) {
+      lines.push("## Marks & Pins");
+      for (const m of noteMarks) {
+        lines.push(`- Page ${m.page} [${m.tool}]: ${m.text || "(visual mark)"}`);
+      }
+      lines.push("");
+    }
+    const res = (await api.invoke("doc-studio:export-notes", {
+      fileName: doc.fileName,
+      markdown: lines.join("\n"),
+    })) as { saved?: boolean; filePath?: string };
+    if (res?.saved) {
+      setStatusToast(`Exported notes to ${res.filePath}`);
+      setTimeout(() => setStatusToast(""), 3500);
+    }
+  };
+
+  const handleRunAiSummary = async (customQuestion?: string) => {
+    if (!api || !doc || !fullExtractedText.trim()) return;
+    setAiLoading(true);
+    try {
+      const res = (await api.invoke("doc-studio:summarize-ai", {
+        fileName: doc.fileName,
+        content: fullExtractedText,
+        question: customQuestion,
+      })) as { summary?: string };
+      setAiSummary(res?.summary || "No response returned.");
+    } catch (err) {
+      setAiSummary(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const toggleBookmarkPage = (p: number) => {
+    setBookmarkedPages((prev) =>
+      prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p].sort((a, b) => a - b),
+    );
+  };
+
+  const handleDropFile = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
+    if (file?.path) {
+      onNavigate(`browzzer://tools?file=${encodeURIComponent(file.path)}`);
+    }
+  };
+
+  const sortedCsvRows = useMemo(() => {
+    if (!doc?.csvData) return [];
+    const rows = [...doc.csvData.rows];
+    if (csvSortCol === null) return rows;
+    return rows.sort((a, b) => {
+      const av = a[csvSortCol] ?? "";
+      const bv = b[csvSortCol] ?? "";
+      const an = Number(av);
+      const bn = Number(bv);
+      if (!Number.isNaN(an) && !Number.isNaN(bn) && av !== "" && bv !== "") {
+        return csvSortAsc ? an - bn : bn - an;
+      }
+      return csvSortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+  }, [doc, csvSortCol, csvSortAsc]);
+
+  return (
+    <div
+      className="doc-studio-shell"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDropFile}
+    >
+      {/* Top Studio Toolbar */}
+      <div className="doc-studio-toolbar">
+        <div className="doc-studio-group">
+          <button
+            type="button"
+            className={`doc-studio-tool-btn ${leftRailOpen ? "active" : ""}`}
+            onClick={() => setLeftRailOpen((v) => !v)}
+            title="Toggle Outline & Marks Rail"
+          >
+            Outline
+          </button>
+          <button type="button" className="doc-studio-tool-btn" onClick={() => void handleOpenPicker()}>
+            Open File
+          </button>
+          <button
+            type="button"
+            className={`doc-studio-tool-btn ${urlPromptOpen ? "active" : ""}`}
+            onClick={() => setUrlPromptOpen((v) => !v)}
+          >
+            Open URL
+          </button>
+          {doc && (
+            <span style={{ fontSize: 12, fontWeight: 600, maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {doc.fileName}
+            </span>
+          )}
+        </div>
+
+        {/* Annotation Tool Palette */}
+        <div className="doc-studio-group">
+          {(
+            [
+              { id: "select", label: "Select" },
+              { id: "highlight", label: "Highlight" },
+              { id: "pen", label: "Pen" },
+              { id: "underline", label: "Underline" },
+              { id: "rect", label: "Box" },
+              { id: "note", label: "Pin Note" },
+              { id: "eraser", label: "Eraser" },
+            ] as Array<{ id: AnnotationTool; label: string }>
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`doc-studio-tool-btn ${tool === t.id ? "active" : ""}`}
+              onClick={() => setTool(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+
+          <div className="doc-studio-divider" />
+
+          {COLORS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`doc-studio-swatch ${color === c.hex ? "active" : ""}`}
+              style={{ background: c.hex }}
+              title={c.label}
+              onClick={() => setColor(c.hex)}
+            />
+          ))}
+
+          <select
+            className="field-input"
+            value={strokeWidth}
+            onChange={(e) => setStrokeWidth(Number(e.target.value))}
+            style={{ width: 64, height: 26, fontSize: 11, padding: "0 4px" }}
+            title="Stroke width"
+          >
+            <option value={2}>Thin</option>
+            <option value={3}>Med</option>
+            <option value={6}>Bold</option>
+          </select>
+
+          <div className="doc-studio-divider" />
+
+          <button
+            type="button"
+            className="doc-studio-tool-btn"
+            disabled={marks.length === 0}
+            onClick={() => {
+              const last = marks[marks.length - 1];
+              if (!last) return;
+              setMarks((prev) => prev.slice(0, -1));
+              setRedoStack((prev) => [...prev, last]);
+            }}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="doc-studio-tool-btn"
+            disabled={redoStack.length === 0}
+            onClick={() => {
+              const next = redoStack[redoStack.length - 1];
+              if (!next) return;
+              setRedoStack((prev) => prev.slice(0, -1));
+              setMarks((prev) => [...prev, next]);
+            }}
+          >
+            Redo
+          </button>
+          {doc && (
+            <button
+              type="button"
+              className="doc-studio-tool-btn"
+              disabled={marks.filter((m) => m.page === activePage).length === 0}
+              onClick={() => setMarks((prev) => prev.filter((m) => m.page !== activePage))}
+            >
+              Clear Page
+            </button>
+          )}
+        </div>
+
+        {/* Zoom / Mode / Export */}
+        <div className="doc-studio-group">
+          {doc?.kind === "markdown" && (
+            <button
+              type="button"
+              className={`doc-studio-tool-btn ${mdSplitEdit ? "active" : ""}`}
+              onClick={() => setMdSplitEdit((v) => !v)}
+            >
+              Split Editor
+            </button>
+          )}
+          <button
+            type="button"
+            className="doc-studio-tool-btn"
+            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+          >
+            −
+          </button>
+          <span style={{ fontSize: 11.5, minWidth: 42, textAlign: "center" }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            className="doc-studio-tool-btn"
+            onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
+          >
+            +
+          </button>
+          {doc && (
+            <button
+              type="button"
+              className={`doc-studio-tool-btn ${bookmarkedPages.includes(activePage) ? "active" : ""}`}
+              onClick={() => toggleBookmarkPage(activePage)}
+            >
+              {bookmarkedPages.includes(activePage) ? "★ Marked" : "☆ Mark"}
+            </button>
+          )}
+          {doc && (
+            <button type="button" className="doc-studio-tool-btn" onClick={() => void handleExportNotes()}>
+              Export .md
+            </button>
+          )}
+          <button
+            type="button"
+            className={`doc-studio-tool-btn ${inspectorOpen ? "active" : ""}`}
+            onClick={() => setInspectorOpen((v) => !v)}
+          >
+            Studio AI
+          </button>
+        </div>
+      </div>
+
+      {urlPromptOpen && (
+        <form
+          style={{
+            display: "flex",
+            gap: 8,
+            padding: "8px 14px",
+            borderBottom: "1px solid var(--border)",
+            background: "var(--surface)",
+          }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!urlInput.trim()) return;
+            onNavigate(`browzzer://tools?file=${encodeURIComponent(urlInput.trim())}`);
+            setUrlPromptOpen(false);
+          }}
+        >
+          <input
+            className="field-input"
+            placeholder="Paste local file path or https:// document URL (.pdf, .pptx, .docx, .md, .csv)..."
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+          />
+          <button type="submit" className="pill-btn primary">
+            Open
+          </button>
+        </form>
+      )}
+
+      {statusToast && (
+        <div
+          style={{
+            padding: "6px 14px",
+            fontSize: 12,
+            background: "color-mix(in srgb, var(--accent) 18%, var(--surface))",
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          {statusToast}
+        </div>
+      )}
+
+      {/* Main 3-Pane Studio Workspace */}
+      <div className="doc-studio-body">
+        {/* Left Outline & Annotations Rail */}
+        {leftRailOpen && doc && (
+          <aside className="doc-studio-rail">
+            <div className="doc-studio-panel-scroll">
+              <input
+                className="field-input"
+                placeholder="Search document..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{ fontSize: 12 }}
+              />
+              {searchQuery.trim() && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                    Matches ({searchMatches.length})
+                  </div>
+                  {searchMatches.map((m) => (
+                    <button
+                      key={m.page}
+                      type="button"
+                      className="doc-studio-rail-item"
+                      onClick={() => jumpToPage(m.page)}
+                    >
+                      <span>Page {m.page}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {doc.kind === "pdf" && (
+                <>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                    Pages ({pdfNumPages})
+                  </div>
+                  {Array.from({ length: pdfNumPages }, (_, idx) => idx + 1).map((p) => {
+                    const count = marks.filter((m) => m.page === p).length;
+                    const marked = bookmarkedPages.includes(p);
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`doc-studio-rail-item ${activePage === p ? "active" : ""}`}
+                        onClick={() => jumpToPage(p)}
+                      >
+                        <span>
+                          {marked ? "★ " : ""}Page {p}
+                        </span>
+                        {count > 0 && <span style={{ fontSize: 10.5, opacity: 0.75 }}>{count}</span>}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              {doc.kind === "pptx" && doc.slides && (
+                <>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                    Slides ({doc.slides.length})
+                  </div>
+                  {doc.slides.map((s) => (
+                    <button
+                      key={s.index}
+                      type="button"
+                      className={`doc-studio-rail-item ${activePage === s.index ? "active" : ""}`}
+                      onClick={() => jumpToPage(s.index)}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {s.index}. {s.title}
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {(doc.kind === "markdown" || doc.kind === "docx") && (
+                <>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                    Document Outline
+                  </div>
+                  {offlineSummary.headings.length === 0 ? (
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>No headings detected</div>
+                  ) : (
+                    offlineSummary.headings.map((h, i) => (
+                      <div key={i} className="doc-studio-rail-item" style={{ cursor: "default" }}>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h}</span>
+                      </div>
+                    ))
+                  )}
+                </>
+              )}
+
+              {marks.length > 0 && (
+                <>
+                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600, marginTop: 6 }}>
+                    Annotations ({marks.length})
+                  </div>
+                  {marks.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className="doc-studio-rail-item"
+                      onClick={() => jumpToPage(m.page)}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: m.color, flexShrink: 0 }} />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          P{m.page} · {m.text || m.tool}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Center Document Stage */}
+        <main className="doc-studio-stage">
+          {loading && <div className="card">Loading document into Browzzer Studio...</div>}
+          {errorMsg && (
+            <div className="card" style={{ maxWidth: 640, color: "var(--danger, #f43f5e)" }}>
+              <strong>Could not open document</strong>
+              <div>{errorMsg}</div>
+            </div>
+          )}
+
+          {!loading && !errorMsg && !doc && (
+            <div className="doc-studio-empty">
+              <div>
+                <h2 style={{ marginBottom: 6 }}>Browzzer Document Studio</h2>
+                <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+                  Open any <strong>.pdf</strong>, <strong>.pptx</strong>, <strong>.docx</strong>, <strong>.md</strong>,{" "}
+                  <strong>.csv</strong>, <strong>.json</strong>, or <strong>.txt</strong> file to annotate, highlight,
+                  pin notes, and generate AI or offline summaries. Drop any file here or pick one below.
+                </div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
+                <button type="button" className="pill-btn primary" onClick={() => void handleOpenPicker()}>
+                  Open Local Document
+                </button>
+                <button type="button" className="pill-btn" onClick={() => setUrlPromptOpen(true)}>
+                  Open From URL / Path
+                </button>
+              </div>
+              {recentDocs.length > 0 && (
+                <div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600, marginBottom: 8, textAlign: "left" }}>
+                    Recent Documents
+                  </div>
+                  <div className="doc-studio-recent-grid">
+                    {recentDocs.map((item) => (
+                      <button
+                        key={item.source}
+                        type="button"
+                        className="doc-studio-recent-card"
+                        onClick={() => onNavigate(`browzzer://tools?file=${encodeURIComponent(item.source)}`)}
+                      >
+                        <strong style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {item.fileName}
+                        </strong>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          {item.kind.toUpperCase()} · {item.marks.length} marks
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PDF Multi-Page Canvas + Annotation Overlay */}
+          {!loading && !errorMsg && doc?.kind === "pdf" && pdfDoc &&
+            Array.from({ length: pdfNumPages }, (_, i) => i + 1).map((pageNum) => (
+              <div
+                key={pageNum}
+                ref={(el) => {
+                  if (el) pageRefs.current.set(pageNum, el);
+                }}
+                className="doc-studio-page-frame"
+                onMouseEnter={() => setActivePage(pageNum)}
+              >
+                <PdfPageCanvas pdfDoc={pdfDoc} pageNumber={pageNum} zoom={zoom} />
+                <AnnotationOverlay
+                  page={pageNum}
+                  tool={tool}
+                  color={color}
+                  strokeWidth={strokeWidth}
+                  marks={marks}
+                  onAddMark={(m) => {
+                    setMarks((prev) => [...prev, m]);
+                    setRedoStack([]);
+                  }}
+                  onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onUpdateNoteText={(id, text) =>
+                    setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
+                  }
+                />
+              </div>
+            ))}
+
+          {/* PPTX Slide Deck Workspace */}
+          {!loading && !errorMsg && doc?.kind === "pptx" && doc.slides && (
+            <div style={{ width: "100%", maxWidth: Math.round(920 * zoom), display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="row-between">
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    disabled={activePage <= 1}
+                    onClick={() => jumpToPage(activePage - 1)}
+                  >
+                    ← Prev Slide
+                  </button>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    Slide {activePage} / {doc.slides.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    disabled={activePage >= doc.slides.length}
+                    onClick={() => jumpToPage(activePage + 1)}
+                  >
+                    Next Slide →
+                  </button>
+                </div>
+              </div>
+              {(() => {
+                const slide = doc.slides[activePage - 1] ?? doc.slides[0];
+                if (!slide) return null;
+                return (
+                  <>
+                    <div className="doc-studio-slide-stage">
+                      <div className="doc-studio-slide-title">{slide.title}</div>
+                      {slide.bullets.length > 0 && (
+                        <ul className="doc-studio-slide-bullets">
+                          {slide.bullets.map((b, idx) => (
+                            <li key={idx}>{b}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <AnnotationOverlay
+                        page={slide.index}
+                        tool={tool}
+                        color={color}
+                        strokeWidth={strokeWidth}
+                        marks={marks}
+                        onAddMark={(m) => {
+                          setMarks((prev) => [...prev, m]);
+                          setRedoStack([]);
+                        }}
+                        onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                        onUpdateNoteText={(id, text) =>
+                          setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
+                        }
+                      />
+                    </div>
+                    {slide.notes && (
+                      <div className="card" style={{ fontSize: 12.5 }}>
+                        <strong>Speaker Notes</strong>
+                        <div style={{ color: "var(--text-secondary)", marginTop: 4 }}>{slide.notes}</div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Markdown Reader + Split Live Editor */}
+          {!loading && !errorMsg && doc?.kind === "markdown" && (
+            <div
+              className="doc-studio-paper-sheet"
+              style={{
+                maxWidth: mdSplitEdit ? 1200 : Math.round(860 * zoom),
+                display: "grid",
+                gridTemplateColumns: mdSplitEdit ? "1fr 1fr" : "1fr",
+              }}
+            >
+              {mdSplitEdit && (
+                <textarea
+                  className="field-input"
+                  value={mdDraft}
+                  onChange={(e) => setMdDraft(e.target.value)}
+                  style={{
+                    minHeight: 620,
+                    border: "none",
+                    borderRight: "1px solid var(--border)",
+                    borderRadius: 0,
+                    padding: 20,
+                    fontFamily: "ui-monospace, Consolas, monospace",
+                    fontSize: 13,
+                    resize: "vertical",
+                  }}
+                />
+              )}
+              <div style={{ position: "relative" }}>
+                <MarkdownBlocks source={mdDraft} />
+                <AnnotationOverlay
+                  page={1}
+                  tool={tool}
+                  color={color}
+                  strokeWidth={strokeWidth}
+                  marks={marks}
+                  onAddMark={(m) => {
+                    setMarks((prev) => [...prev, m]);
+                    setRedoStack([]);
+                  }}
+                  onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onUpdateNoteText={(id, text) =>
+                    setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {/* DOCX Structured Reader */}
+          {!loading && !errorMsg && doc?.kind === "docx" && doc.docxBlocks && (
+            <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(860 * zoom) }}>
+              <div className="doc-studio-md-body">
+                {doc.docxBlocks.map((b, idx) => {
+                  if (b.kind === "h1") return <h1 key={idx}>{b.text}</h1>;
+                  if (b.kind === "h2") return <h2 key={idx}>{b.text}</h2>;
+                  if (b.kind === "h3") return <h3 key={idx}>{b.text}</h3>;
+                  if (b.kind === "li") return <li key={idx} style={{ marginLeft: 18 }}>{b.text}</li>;
+                  return <p key={idx}>{b.text}</p>;
+                })}
+              </div>
+              <AnnotationOverlay
+                page={1}
+                tool={tool}
+                color={color}
+                strokeWidth={strokeWidth}
+                marks={marks}
+                onAddMark={(m) => {
+                  setMarks((prev) => [...prev, m]);
+                  setRedoStack([]);
+                }}
+                onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                onUpdateNoteText={(id, text) =>
+                  setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
+                }
+              />
+            </div>
+          )}
+
+          {/* CSV / TSV Data Grid */}
+          {!loading && !errorMsg && doc?.kind === "csv" && doc.csvData && (
+            <div className="doc-studio-paper-sheet" style={{ maxWidth: 1100, overflowX: "auto" }}>
+              <table className="doc-studio-csv-table">
+                <thead>
+                  <tr>
+                    {doc.csvData.headers.map((h, colIdx) => (
+                      <th
+                        key={colIdx}
+                        onClick={() => {
+                          if (csvSortCol === colIdx) setCsvSortAsc((v) => !v);
+                          else {
+                            setCsvSortCol(colIdx);
+                            setCsvSortAsc(true);
+                          }
+                        }}
+                      >
+                        {h} {csvSortCol === colIdx ? (csvSortAsc ? "↑" : "↓") : ""}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedCsvRows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {doc.csvData?.headers.map((_, cIdx) => (
+                        <td key={cIdx}>{row[cIdx] ?? ""}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* JSON / Plain Text / Code Reader */}
+          {!loading && !errorMsg && doc && (doc.kind === "json" || doc.kind === "text") && (
+            <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(900 * zoom) }}>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: 28,
+                  fontFamily: "ui-monospace, Consolas, monospace",
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                  whiteSpace: "pre-wrap",
+                  userSelect: "text",
+                }}
+              >
+                {(() => {
+                  if (doc.kind === "json" && doc.textContent) {
+                    try {
+                      return JSON.stringify(JSON.parse(doc.textContent), null, 2);
+                    } catch {
+                      return doc.textContent;
+                    }
+                  }
+                  return doc.textContent ?? "";
+                })()}
+              </pre>
+              <AnnotationOverlay
+                page={1}
+                tool={tool}
+                color={color}
+                strokeWidth={strokeWidth}
+                marks={marks}
+                onAddMark={(m) => {
+                  setMarks((prev) => [...prev, m]);
+                  setRedoStack([]);
+                }}
+                onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                onUpdateNoteText={(id, text) =>
+                  setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
+                }
+              />
+            </div>
+          )}
+        </main>
+
+        {/* Right Studio Inspector (Summary, AI Q&A, Notes) */}
+        {inspectorOpen && doc && (
+          <aside className="doc-studio-inspector">
+            <div className="doc-studio-panel-tabs">
+              <button
+                type="button"
+                className={`doc-studio-panel-tab ${inspectorTab === "summary" ? "active" : ""}`}
+                onClick={() => setInspectorTab("summary")}
+              >
+                Summary &amp; AI
+              </button>
+              <button
+                type="button"
+                className={`doc-studio-panel-tab ${inspectorTab === "notes" ? "active" : ""}`}
+                onClick={() => setInspectorTab("notes")}
+              >
+                Marks &amp; Notes
+              </button>
+            </div>
+
+            {inspectorTab === "summary" ? (
+              <div className="doc-studio-panel-scroll">
+                <div className="card" style={{ padding: 10 }}>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600 }}>
+                    Document Insights
+                  </div>
+                  <div style={{ fontSize: 12.5, marginTop: 4 }}>
+                    <strong>{offlineSummary.wordCount}</strong> words · ~<strong>{offlineSummary.readingMinutes} min</strong> read ·{" "}
+                    {formatBytes(doc.sizeBytes)}
+                  </div>
+                </div>
+
+                {offlineSummary.keySentences.length > 0 && (
+                  <div className="card" style={{ padding: 10 }}>
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600, marginBottom: 6 }}>
+                      Instant Key Takeaways
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, lineHeight: 1.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                      {offlineSummary.keySentences.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div className="row-between">
+                    <strong style={{ fontSize: 12 }}>AI Studio Assistant</strong>
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      disabled={aiLoading || !fullExtractedText.trim()}
+                      onClick={() => void handleRunAiSummary()}
+                    >
+                      {aiLoading ? "Analyzing..." : "Summarize with AI"}
+                    </button>
+                  </div>
+                  <form
+                    style={{ display: "flex", gap: 6 }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!aiQuestion.trim()) return;
+                      void handleRunAiSummary(aiQuestion);
+                    }}
+                  >
+                    <input
+                      className="field-input"
+                      placeholder="Ask anything about this doc..."
+                      value={aiQuestion}
+                      onChange={(e) => setAiQuestion(e.target.value)}
+                      style={{ fontSize: 12 }}
+                    />
+                    <button type="submit" className="pill-btn" disabled={aiLoading}>
+                      Ask
+                    </button>
+                  </form>
+                  {aiSummary && (
+                    <div style={{ fontSize: 12.5, lineHeight: 1.55, whiteSpace: "pre-wrap", userSelect: "text" }}>
+                      {aiSummary}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="doc-studio-panel-scroll">
+                <div className="card" style={{ padding: 10 }}>
+                  <div className="row-between">
+                    <strong style={{ fontSize: 12 }}>Bookmarked Pages ({bookmarkedPages.length})</strong>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => toggleBookmarkPage(activePage)}
+                    >
+                      {bookmarkedPages.includes(activePage) ? "Unmark" : `Mark P${activePage}`}
+                    </button>
+                  </div>
+                  {bookmarkedPages.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                      {bookmarkedPages.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          className="pill-btn"
+                          onClick={() => jumpToPage(p)}
+                        >
+                          Page {p}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <strong style={{ fontSize: 12 }}>Study Scratchpad</strong>
+                  <textarea
+                    className="field-input"
+                    rows={10}
+                    placeholder="Write study notes, action items, or quotes..."
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    style={{ resize: "vertical", fontSize: 12.5, lineHeight: 1.5 }}
+                  />
+                  <button type="button" className="pill-btn primary" onClick={() => void handleExportNotes()}>
+                    Export Notes &amp; Marks (.md)
+                  </button>
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+};
