@@ -962,7 +962,12 @@ export interface DendriteInvokeMap {
   };
   "doc-studio:list-recent": Record<string, never>;
   "doc-studio:export-notes": { fileName: string; markdown: string };
-  "doc-studio:summarize-ai": { fileName: string; content: string; question?: string };
+  "doc-studio:summarize-ai": {
+    fileName: string;
+    content: string;
+    question?: string;
+    pageImages?: Array<{ page: number; mimeType: "image/jpeg" | "image/png"; base64: string }>;
+  };
 }
 
 export type DendriteInvokeChannel = keyof DendriteInvokeMap;

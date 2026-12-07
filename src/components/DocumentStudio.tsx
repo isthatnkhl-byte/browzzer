@@ -929,14 +929,43 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     }
   };
 
+  const capturePdfPageImages = async (targetPages: number[]) => {
+    if (!pdfDoc) return [];
+    const out: Array<{ page: number; mimeType: "image/jpeg"; base64: string }> = [];
+    const uniquePages = [...new Set(targetPages)].filter((p) => p >= 1 && p <= pdfDoc.numPages).slice(0, 3);
+    for (const p of uniquePages) {
+      try {
+        const page = await pdfDoc.getPage(p);
+        const viewport = page.getViewport({ scale: 1.5 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        const base64 = dataUrl.split(",")[1];
+        if (base64) out.push({ page: p, mimeType: "image/jpeg", base64 });
+      } catch {
+        // Skip failed page snapshot
+      }
+    }
+    return out;
+  };
+
   const handleRunAiSummary = async (customQuestion?: string) => {
-    if (!api || !doc || !fullExtractedText.trim()) return;
+    if (!api || !doc || (!fullExtractedText.trim() && !pdfDoc)) return;
     setAiLoading(true);
     try {
+      const pageImages =
+        doc.kind === "pdf" && pdfDoc
+          ? await capturePdfPageImages([activePage, activePage + 1, 1])
+          : undefined;
       const res = (await api.invoke("doc-studio:summarize-ai", {
         fileName: doc.fileName,
         content: fullExtractedText,
         question: customQuestion,
+        pageImages,
       })) as { summary?: string };
       setAiSummary(res?.summary || "No response returned.");
     } catch (err) {
@@ -1816,7 +1845,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     <button
                       type="button"
                       className="pill-btn primary"
-                      disabled={aiLoading || !fullExtractedText.trim()}
+                      disabled={aiLoading || (!fullExtractedText.trim() && !pdfDoc)}
                       onClick={() => void handleRunAiSummary()}
                     >
                       {aiLoading ? "Analyzing..." : "Summarize with AI"}
@@ -1842,8 +1871,17 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     </button>
                   </form>
                   {aiSummary && (
-                    <div style={{ fontSize: 12.5, lineHeight: 1.55, whiteSpace: "pre-wrap", userSelect: "text" }}>
-                      {aiSummary}
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        lineHeight: 1.55,
+                        userSelect: "text",
+                        paddingTop: 4,
+                      }}
+                    >
+                      <div className="doc-studio-md-body" style={{ padding: 0, fontSize: 12.5 }}>
+                        <MarkdownBlocks source={aiSummary} />
+                      </div>
                     </div>
                   )}
                 </div>

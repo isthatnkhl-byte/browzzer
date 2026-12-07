@@ -3224,7 +3224,7 @@ function createAppWindow(): void {
   });
   ipc.handle("doc-studio:summarize-ai", async (p) => {
     const ai = store.getSettings().ai;
-    const summary = await summarizeDocumentWithAi(ai, p.fileName, p.content, p.question);
+    const summary = await summarizeDocumentWithAi(ai, p.fileName, p.content, p.question, p.pageImages);
     return { summary };
   });
   ipc.handle("adblock:toggle", (p) => {

@@ -520,16 +520,28 @@ export class DocumentStudioStore {
   }
 }
 
+export interface StudioPageImage {
+  page: number;
+  mimeType: "image/jpeg" | "image/png";
+  base64: string;
+}
+
 export async function summarizeDocumentWithAi(
   ai: BrowserSettings["ai"],
   fileName: string,
   content: string,
   question?: string,
+  pageImages?: StudioPageImage[],
 ): Promise<string> {
   const clipped = content.slice(0, 32000);
+  const imgs = Array.isArray(pageImages) ? pageImages.slice(0, 4) : [];
+  const visualNote =
+    imgs.length > 0
+      ? `\n[Attached visual snapshots of PDF pages: ${imgs.map((i) => `Page ${i.page}`).join(", ")}. Read any diagrams, chemical structures, equations, figures, tables, or scanned text directly from these images.]`
+      : "";
   const userPrompt = question?.trim()
-    ? `Document: "${fileName}"\n\nQuestion: ${question.trim()}\n\nContent:\n${clipped}`
-    : `Summarize "${fileName}" cleanly in structured Markdown:\n1. **TL;DR** (2-3 sentences)\n2. **Key Takeaways** (bullet points)\n3. **Action Items / Notable Details** (if any)\n\nContent:\n${clipped}`;
+    ? `Document: "${fileName}"${visualNote}\n\nQuestion: ${question.trim()}\n\nExtracted Text:\n${clipped}`
+    : `Summarize "${fileName}" cleanly in structured Markdown:${visualNote}\n1. **TL;DR** (2-3 sentences)\n2. **Key Takeaways** (bullet points)\n3. **Action Items / Notable Details** (if any)\n\nExtracted Text:\n${clipped}`;
 
   if (ai.provider !== "ollama" && !ai.apiKey?.trim()) {
     throw new Error(
@@ -540,11 +552,15 @@ export async function summarizeDocumentWithAi(
   if (ai.provider === "gemini") {
     const model = ai.model?.trim() || "gemini-2.5-flash";
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey.trim())}`;
+    const parts: Array<Record<string, unknown>> = [{ text: userPrompt }];
+    for (const img of imgs) {
+      parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+    }
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        contents: [{ role: "user", parts }],
       }),
     });
     if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${await res.text()}`);
@@ -556,6 +572,11 @@ export async function summarizeDocumentWithAi(
 
   if (ai.provider === "anthropic") {
     const endpoint = `${(ai.baseUrl || "https://api.anthropic.com").replace(/\/$/, "")}/v1/messages`;
+    const contentBlocks: Array<Record<string, unknown>> = imgs.map((img) => ({
+      type: "image",
+      source: { type: "base64", media_type: img.mimeType, data: img.base64 },
+    }));
+    contentBlocks.push({ type: "text", text: userPrompt });
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -566,7 +587,7 @@ export async function summarizeDocumentWithAi(
       body: JSON.stringify({
         model: ai.model?.trim() || "claude-sonnet-4-20250514",
         max_tokens: 1200,
-        messages: [{ role: "user", content: userPrompt }],
+        messages: [{ role: "user", content: contentBlocks }],
       }),
     });
     if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}: ${await res.text()}`);
@@ -579,12 +600,22 @@ export async function summarizeDocumentWithAi(
   const endpoint = `${(ai.baseUrl || defaultBase).replace(/\/$/, "")}/chat/completions`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (ai.apiKey?.trim()) headers.Authorization = `Bearer ${ai.apiKey.trim()}`;
+  const messageContent: unknown =
+    imgs.length > 0
+      ? [
+          { type: "text", text: userPrompt },
+          ...imgs.map((img) => ({
+            type: "image_url",
+            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+          })),
+        ]
+      : userPrompt;
   const res = await fetch(endpoint, {
     method: "POST",
     headers,
     body: JSON.stringify({
       model: ai.model?.trim() || (ai.provider === "ollama" ? "qwen2.5:7b" : "gpt-4o-mini"),
-      messages: [{ role: "user", content: userPrompt }],
+      messages: [{ role: "user", content: messageContent }],
     }),
   });
   if (!res.ok) throw new Error(`AI API HTTP ${res.status}: ${await res.text()}`);
