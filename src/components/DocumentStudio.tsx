@@ -1,23 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import {
+  eraseMarksWithBrush,
+  eraseMarksWithRect,
+  pointsToSmoothSvgPath,
+  type NormPoint,
+  type StudioMarkItem,
+} from "./studioGeometry";
 import "./DocumentStudio.css";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export type AnnotationTool = "select" | "highlight" | "pen" | "underline" | "rect" | "note" | "eraser";
 
-export interface StudioMark {
-  id: string;
-  page: number;
-  tool: "highlight" | "pen" | "underline" | "rect" | "note";
-  color: string;
-  strokeWidth: number;
-  points?: Array<{ x: number; y: number }>;
-  rect?: { x: number; y: number; w: number; h: number };
-  text?: string;
-  createdAt: number;
-}
+export type StudioMark = StudioMarkItem;
 
 interface StudioSlide {
   index: number;
@@ -74,27 +71,6 @@ function extractFileParam(url: string): string {
   if (qIdx === -1) return "";
   const params = new URLSearchParams(url.slice(qIdx + 1));
   return params.get("file")?.trim() ?? "";
-}
-
-function pointsToSmoothSvgPath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    return `M ${points[0].x * 1000} ${points[0].y * 1000} L ${points[0].x * 1000 + 0.1} ${points[0].y * 1000}`;
-  }
-  if (points.length === 2) {
-    return `M ${points[0].x * 1000} ${points[0].y * 1000} L ${points[1].x * 1000} ${points[1].y * 1000}`;
-  }
-  let d = `M ${points[0].x * 1000} ${points[0].y * 1000}`;
-  for (let i = 1; i < points.length - 1; i += 1) {
-    const cx = points[i].x * 1000;
-    const cy = points[i].y * 1000;
-    const nx = ((points[i].x + points[i + 1].x) / 2) * 1000;
-    const ny = ((points[i].y + points[i + 1].y) / 2) * 1000;
-    d += ` Q ${cx} ${cy} ${nx} ${ny}`;
-  }
-  const last = points[points.length - 1];
-  d += ` L ${last.x * 1000} ${last.y * 1000}`;
-  return d;
 }
 
 function formatBytes(bytes: number): string {
@@ -249,6 +225,8 @@ interface AnnotationOverlayProps {
   marks: StudioMark[];
   onAddMark: (mark: StudioMark) => void;
   onEraseMark: (id: string) => void;
+  onEraseBrush: (page: number, brushPoints: NormPoint[], radiusNorm: number) => void;
+  onEraseRect: (page: number, rect: { x: number; y: number; w: number; h: number }) => void;
   onUpdateNoteText: (id: string, text: string) => void;
   children?: React.ReactNode;
 }
@@ -261,16 +239,21 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   marks,
   onAddMark,
   onEraseMark,
+  onEraseBrush,
+  onEraseRect,
   onUpdateNoteText,
   children,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [draftPoints, setDraftPoints] = useState<Array<{ x: number; y: number }>>([]);
+  const [draftPoints, setDraftPoints] = useState<NormPoint[]>([]);
   const [draftRect, setDraftRect] = useState<{ startX: number; startY: number; x: number; y: number; w: number; h: number } | null>(null);
+  const [eraserCursor, setEraserCursor] = useState<NormPoint | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
 
   const pageMarks = useMemo(() => marks.filter((m) => m.page === page), [marks, page]);
   const isFreehandTool = tool === "pen" || tool === "highlight";
+  const eraserStrokeSvg = Math.max(22, strokeWidth * 7);
+  const eraserRadiusNorm = eraserStrokeSvg / 2000;
 
   const toNorm = (clientX: number, clientY: number) => {
     const el = svgRef.current;
@@ -283,7 +266,7 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (tool === "select" || tool === "eraser") return;
+    if (tool === "select") return;
     const pt = toNorm(e.clientX, e.clientY);
     if (tool === "note") {
       const id = `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -301,6 +284,15 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (tool === "eraser") {
+      setEraserCursor(pt);
+      if (e.shiftKey) {
+        setDraftRect({ startX: pt.x, startY: pt.y, x: pt.x, y: pt.y, w: 0, h: 0 });
+      } else {
+        setDraftPoints([pt]);
+      }
+      return;
+    }
     if (isFreehandTool) {
       setDraftPoints([pt]);
     } else {
@@ -309,10 +301,25 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const pt = toNorm(e.clientX, e.clientY);
+    if (tool === "eraser") {
+      setEraserCursor(pt);
+      if (draftRect) {
+        setDraftRect({
+          startX: draftRect.startX,
+          startY: draftRect.startY,
+          x: Math.min(draftRect.startX, pt.x),
+          y: Math.min(draftRect.startY, pt.y),
+          w: Math.abs(pt.x - draftRect.startX),
+          h: Math.abs(pt.y - draftRect.startY),
+        });
+      } else if (draftPoints.length > 0) {
+        setDraftPoints((prev) => [...prev, pt]);
+      }
+      return;
+    }
     if (isFreehandTool && draftPoints.length > 0) {
-      const pt = toNorm(e.clientX, e.clientY);
       if (e.shiftKey) {
-        // Hold Shift for straight-line brush highlighting or ruled pen lines
         const start = draftPoints[0];
         const dx = Math.abs(pt.x - start.x);
         const dy = Math.abs(pt.y - start.y);
@@ -322,7 +329,6 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         setDraftPoints((prev) => [...prev, pt]);
       }
     } else if (draftRect) {
-      const pt = toNorm(e.clientX, e.clientY);
       setDraftRect({
         startX: draftRect.startX,
         startY: draftRect.startY,
@@ -335,6 +341,16 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (tool === "eraser") {
+      if (draftRect && (draftRect.w > 0.004 || draftRect.h > 0.004)) {
+        onEraseRect(page, { x: draftRect.x, y: draftRect.y, w: draftRect.w, h: draftRect.h });
+      } else if (draftPoints.length > 0) {
+        onEraseBrush(page, draftPoints, eraserRadiusNorm);
+      }
+      setDraftPoints([]);
+      setDraftRect(null);
+      return;
+    }
     if (isFreehandTool && draftPoints.length > 0) {
       const activeTool = tool === "highlight" ? "highlight" : "pen";
       onAddMark({
@@ -421,7 +437,7 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       {/* Layer 3: Document content (PDF canvas, text, diagrams, slides) renders ABOVE highlight ink */}
       {children && <div className="doc-studio-content-layer">{children}</div>}
 
-      {/* Layer 4: Foreground pen/line/box marks, pointer capture, and eraser targets */}
+      {/* Layer 4: Foreground pen/line/box marks, pointer capture, and live red eraser zone */}
       <svg
         ref={svgRef}
         className="doc-studio-annot-svg"
@@ -429,53 +445,17 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         preserveAspectRatio="none"
         style={{
           pointerEvents: tool === "select" ? "none" : "auto",
-          cursor: tool === "eraser" ? "cell" : tool === "select" ? "default" : "crosshair",
+          cursor: tool === "eraser" ? "none" : tool === "select" ? "default" : "crosshair",
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerLeave={() => {
+          if (tool === "eraser") setEraserCursor(null);
+        }}
       >
         {pageMarks.map((m) => {
-          const eraseProps =
-            tool === "eraser"
-              ? {
-                  style: { cursor: "pointer", pointerEvents: "all" as const },
-                  onClick: (ev: React.MouseEvent) => {
-                    ev.stopPropagation();
-                    onEraseMark(m.id);
-                  },
-                }
-              : {};
-          if (m.tool === "highlight") {
-            if (tool !== "eraser") return null;
-            if (m.points && m.points.length > 0) {
-              return (
-                <path
-                  key={`erase-${m.id}`}
-                  d={pointsToSmoothSvgPath(m.points)}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={Math.max(18, m.strokeWidth * 6)}
-                  strokeLinecap="round"
-                  {...eraseProps}
-                />
-              );
-            }
-            if (m.rect) {
-              return (
-                <rect
-                  key={`erase-${m.id}`}
-                  x={m.rect.x * 1000}
-                  y={m.rect.y * 1000}
-                  width={m.rect.w * 1000}
-                  height={Math.max(14, m.rect.h * 1000)}
-                  fill="transparent"
-                  {...eraseProps}
-                />
-              );
-            }
-            return null;
-          }
+          if (m.tool === "highlight" || m.tool === "note") return null;
           if (m.tool === "pen" && m.points && m.points.length > 0) {
             return (
               <path
@@ -486,7 +466,6 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                 strokeWidth={m.strokeWidth * 1.4}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                {...eraseProps}
               />
             );
           }
@@ -502,7 +481,6 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                 stroke={m.color}
                 strokeWidth={Math.max(3, m.strokeWidth * 1.5)}
                 strokeLinecap="round"
-                {...eraseProps}
               />
             );
           }
@@ -519,13 +497,12 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                 stroke={m.color}
                 strokeWidth={Math.max(2, m.strokeWidth)}
                 rx={4}
-                {...eraseProps}
               />
             );
           }
           return null;
         })}
-        {tool !== "highlight" && draftPoints.length > 0 && (
+        {tool === "pen" && draftPoints.length > 0 && (
           <path
             d={pointsToSmoothSvgPath(draftPoints)}
             fill="none"
@@ -535,7 +512,7 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             strokeLinejoin="round"
           />
         )}
-        {draftRect && (
+        {tool !== "eraser" && draftRect && (
           <rect
             x={draftRect.x * 1000}
             y={draftRect.y * 1000}
@@ -544,6 +521,55 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             fill={color}
             fillOpacity={0.08}
             stroke={color}
+            strokeWidth={2}
+          />
+        )}
+
+        {/* Live RED Eraser Brush Selection Area (visible while held; deletes parts on release) */}
+        {tool === "eraser" && draftPoints.length > 0 && (
+          <g>
+            <path
+              d={pointsToSmoothSvgPath(draftPoints)}
+              fill="none"
+              stroke="#ef4444"
+              strokeWidth={eraserStrokeSvg}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeOpacity={0.34}
+            />
+            <path
+              d={pointsToSmoothSvgPath(draftPoints)}
+              fill="none"
+              stroke="#ef4444"
+              strokeWidth={2}
+              strokeDasharray="6 4"
+              strokeLinecap="round"
+              strokeOpacity={0.85}
+            />
+          </g>
+        )}
+        {tool === "eraser" && draftRect && (
+          <rect
+            x={draftRect.x * 1000}
+            y={draftRect.y * 1000}
+            width={draftRect.w * 1000}
+            height={draftRect.h * 1000}
+            fill="#ef4444"
+            fillOpacity={0.22}
+            stroke="#ef4444"
+            strokeWidth={2.5}
+            strokeDasharray="6 4"
+            rx={4}
+          />
+        )}
+        {tool === "eraser" && eraserCursor && !draftRect && (
+          <circle
+            cx={eraserCursor.x * 1000}
+            cy={eraserCursor.y * 1000}
+            r={eraserStrokeSvg / 2}
+            fill="#ef4444"
+            fillOpacity={draftPoints.length > 0 ? 0.28 : 0.12}
+            stroke="#ef4444"
             strokeWidth={2}
           />
         )}
@@ -564,10 +590,7 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             title={note.text || "Open annotation note"}
             onClick={(e) => {
               e.stopPropagation();
-              if (tool === "eraser") {
-                onEraseMark(note.id);
-                if (openNoteId === note.id) setOpenNoteId(null);
-              } else {
+              if (tool !== "eraser") {
                 setOpenNoteId((prev) => (prev === note.id ? null : note.id));
               }
             }}
@@ -580,34 +603,40 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         <div
           className="doc-studio-note-popover"
           style={{
-            left: `min(calc(100% - 240px), ${activeNote.rect.x * 100}%)`,
-            top: `min(calc(100% - 140px), ${activeNote.rect.y * 100 + 3}%)`,
+            left: `min(calc(100% - 264px), ${activeNote.rect.x * 100}%)`,
+            top: `min(calc(100% - 170px), ${activeNote.rect.y * 100 + 3}%)`,
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="row-between" style={{ fontSize: 11.5, fontWeight: 600 }}>
-            <span>Sticky Note (Page {page})</span>
+          <div className="row-between" style={{ fontSize: 12, fontWeight: 600 }}>
+            <span>Sticky Note · P{page}</span>
             <button
               type="button"
-              className="doc-studio-tool-btn"
-              style={{ height: 22, padding: "0 6px" }}
+              className="doc-studio-tool-btn active"
+              style={{ height: 22, padding: "0 8px", fontSize: 11 }}
               onClick={() => setOpenNoteId(null)}
             >
               Done
             </button>
           </div>
           <textarea
-            className="field-input"
+            className="doc-studio-note-textarea"
             rows={3}
             placeholder="Write annotation note..."
             value={activeNote.text ?? ""}
             onChange={(e) => onUpdateNoteText(activeNote.id, e.target.value)}
-            style={{ resize: "vertical", fontSize: 12 }}
           />
           <button
             type="button"
-            className="pill-btn danger"
-            style={{ alignSelf: "flex-end", fontSize: 11 }}
+            className="doc-studio-tool-btn"
+            style={{
+              alignSelf: "flex-end",
+              height: 24,
+              padding: "0 10px",
+              fontSize: 11,
+              color: "#ef4444",
+              borderColor: "rgba(239, 68, 68, 0.35)",
+            }}
             onClick={() => {
               onEraseMark(activeNote.id);
               setOpenNoteId(null);
@@ -712,9 +741,58 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const stageRef = useRef<HTMLElement | null>(null);
 
   const [marks, setMarks] = useState<StudioMark[]>([]);
-  const [redoStack, setRedoStack] = useState<StudioMark[]>([]);
+  const [historyPast, setHistoryPast] = useState<StudioMark[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<StudioMark[][]>([]);
   const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [notes, setNotes] = useState<string>("");
+
+  const commitMarks = useCallback((updater: (prev: StudioMark[]) => StudioMark[]) => {
+    setMarks((prev) => {
+      const next = updater(prev);
+      if (next === prev) return prev;
+      setHistoryPast((past) => [...past.slice(-39), prev]);
+      setHistoryFuture([]);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const previous = past[past.length - 1];
+      setMarks((cur) => {
+        setHistoryFuture((fut) => [...fut, cur]);
+        return previous;
+      });
+      return past.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((fut) => {
+      if (fut.length === 0) return fut;
+      const nextState = fut[fut.length - 1];
+      setMarks((cur) => {
+        setHistoryPast((past) => [...past.slice(-39), cur]);
+        return nextState;
+      });
+      return fut.slice(0, -1);
+    });
+  }, []);
+
+  const handleEraseBrush = useCallback(
+    (page: number, brushPoints: NormPoint[], radiusNorm: number) => {
+      commitMarks((prev) => eraseMarksWithBrush(prev, page, brushPoints, radiusNorm));
+    },
+    [commitMarks],
+  );
+
+  const handleEraseRect = useCallback(
+    (page: number, rect: { x: number; y: number; w: number; h: number }) => {
+      commitMarks((prev) => eraseMarksWithRect(prev, page, rect));
+    },
+    [commitMarks],
+  );
 
   const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
@@ -773,7 +851,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
         setMarks(payload.savedState?.marks ?? []);
         setBookmarkedPages(payload.savedState?.bookmarkedPages ?? []);
         setNotes(payload.savedState?.notes ?? "");
-        setRedoStack([]);
+        setHistoryPast([]);
+        setHistoryFuture([]);
         setActivePage(1);
         setMdDraft(payload.doc.textContent ?? "");
         refreshRecent();
@@ -851,31 +930,13 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === "z") {
         e.preventDefault();
-        if (e.shiftKey) {
-          setRedoStack((prev) => {
-            const next = prev[prev.length - 1];
-            if (!next) return prev;
-            setMarks((m) => [...m, next]);
-            return prev.slice(0, -1);
-          });
-        } else {
-          setMarks((prev) => {
-            const last = prev[prev.length - 1];
-            if (!last) return prev;
-            setRedoStack((r) => [...r, last]);
-            return prev.slice(0, -1);
-          });
-        }
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && key === "y") {
         e.preventDefault();
-        setRedoStack((prev) => {
-          const next = prev[prev.length - 1];
-          if (!next) return prev;
-          setMarks((m) => [...m, next]);
-          return prev.slice(0, -1);
-        });
+        handleRedo();
         return;
       }
       const shortcutTools: Record<string, AnnotationTool> = {
@@ -899,7 +960,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [totalPages]);
+  }, [totalPages, handleUndo, handleRedo]);
 
   const fullExtractedText = useMemo(() => {
     if (!doc) return "";
@@ -1076,20 +1137,23 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           >
             Outline
           </button>
-          <button type="button" className="doc-studio-tool-btn" onClick={() => void handleOpenPicker()}>
-            Open File
-          </button>
-          <button
-            type="button"
-            className={`doc-studio-tool-btn ${urlPromptOpen ? "active" : ""}`}
-            onClick={() => setUrlPromptOpen((v) => !v)}
-          >
-            Open URL
-          </button>
+          <div className="doc-studio-pill-track">
+            <button type="button" className="doc-studio-tool-btn" onClick={() => void handleOpenPicker()}>
+              Open
+            </button>
+            <button
+              type="button"
+              className={`doc-studio-tool-btn ${urlPromptOpen ? "active" : ""}`}
+              onClick={() => setUrlPromptOpen((v) => !v)}
+            >
+              URL
+            </button>
+          </div>
           {doc && (
-            <span style={{ fontSize: 12, fontWeight: 600, maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {doc.fileName}
-            </span>
+            <div className="doc-studio-file-chip" title={doc.fileName}>
+              <span className="doc-studio-kind-badge">{doc.kind}</span>
+              <span className="doc-studio-filename">{doc.fileName}</span>
+            </div>
           )}
         </div>
 
@@ -1104,7 +1168,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 { id: "underline", label: "Line", shortcut: "U" },
                 { id: "rect", label: "Box", shortcut: "R" },
                 { id: "note", label: "Note", shortcut: "N" },
-                { id: "eraser", label: "Erase", shortcut: "E" },
+                { id: "eraser", label: "Eraser", shortcut: "E · Drag brush or Shift+Drag red box" },
               ] as Array<{ id: AnnotationTool; label: string; shortcut: string }>
             ).map((t) => (
               <button
@@ -1119,52 +1183,164 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             ))}
           </div>
 
-          <button
-            type="button"
-            className={`doc-studio-tool-btn ${styleMenuOpen ? "active" : ""}`}
-            onClick={() => setStyleMenuOpen((v) => !v)}
-            title="Ink Color, Brush Width, Paper Mode & Layout"
-          >
-            <span
-              style={{
-                width: 11,
-                height: 11,
-                borderRadius: "50%",
-                background: color,
-                border: "1.5px solid var(--text)",
-              }}
-            />
-            <span>Style</span>
-          </button>
+          <div className="doc-studio-style-anchor">
+            <button
+              type="button"
+              className={`doc-studio-tool-btn ${styleMenuOpen ? "active" : ""}`}
+              onClick={() => setStyleMenuOpen((v) => !v)}
+              title="Ink Color, Brush Width, Paper Mode & Layout"
+            >
+              <span
+                style={{
+                  width: 11,
+                  height: 11,
+                  borderRadius: "50%",
+                  background: color,
+                  border: "1.5px solid var(--text-primary)",
+                }}
+              />
+              <span>Style</span>
+            </button>
 
-          <button
-            type="button"
-            className="doc-studio-tool-btn"
-            disabled={marks.length === 0}
-            title="Undo (Ctrl+Z)"
-            onClick={() => {
-              const last = marks[marks.length - 1];
-              if (!last) return;
-              setMarks((prev) => prev.slice(0, -1));
-              setRedoStack((prev) => [...prev, last]);
-            }}
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            className="doc-studio-tool-btn"
-            disabled={redoStack.length === 0}
-            title="Redo (Ctrl+Y)"
-            onClick={() => {
-              const next = redoStack[redoStack.length - 1];
-              if (!next) return;
-              setRedoStack((prev) => prev.slice(0, -1));
-              setMarks((prev) => [...prev, next]);
-            }}
-          >
-            Redo
-          </button>
+            {styleMenuOpen && (
+              <div className="doc-studio-popover" onClick={(e) => e.stopPropagation()}>
+                <div className="doc-studio-popover-label">Ink Color</div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  {COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`doc-studio-swatch ${color === c.hex ? "active" : ""}`}
+                      style={{ background: c.hex }}
+                      title={c.label}
+                      onClick={() => setColor(c.hex)}
+                    />
+                  ))}
+                </div>
+                <div className="doc-studio-popover-label" style={{ marginTop: 2 }}>
+                  Brush &amp; Eraser Size
+                </div>
+                <div className="doc-studio-pill-track" style={{ width: "100%" }}>
+                  {[
+                    { val: 2, label: "Fine" },
+                    { val: 3, label: "Med" },
+                    { val: 5, label: "Broad" },
+                    { val: 7, label: "XL" },
+                  ].map((s) => (
+                    <button
+                      key={s.val}
+                      type="button"
+                      style={{ flex: 1 }}
+                      className={`doc-studio-tool-btn ${strokeWidth === s.val ? "active" : ""}`}
+                      onClick={() => setStrokeWidth(s.val)}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                {doc?.kind === "pdf" && (
+                  <>
+                    <div className="doc-studio-popover-label" style={{ marginTop: 2 }}>
+                      Paper Reading Tint
+                    </div>
+                    <div className="doc-studio-pill-track" style={{ width: "100%" }}>
+                      {(
+                        [
+                          { id: "crisp", label: "Crisp" },
+                          { id: "sepia", label: "Sepia" },
+                          { id: "dark", label: "Night" },
+                        ] as Array<{ id: PaperTint; label: string }>
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          style={{ flex: 1 }}
+                          className={`doc-studio-tool-btn ${paperTint === t.id ? "active" : ""}`}
+                          onClick={() => setPaperTint(t.id)}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="doc-studio-pill-track" style={{ width: "100%" }}>
+                      <button
+                        type="button"
+                        style={{ flex: 1 }}
+                        className={`doc-studio-tool-btn ${!singlePageMode ? "active" : ""}`}
+                        onClick={() => setSinglePageMode(false)}
+                      >
+                        Continuous
+                      </button>
+                      <button
+                        type="button"
+                        style={{ flex: 1 }}
+                        className={`doc-studio-tool-btn ${singlePageMode ? "active" : ""}`}
+                        onClick={() => setSinglePageMode(true)}
+                      >
+                        Single Page
+                      </button>
+                    </div>
+                  </>
+                )}
+                {doc && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      style={{ flex: 1, fontSize: 11 }}
+                      onClick={() => {
+                        const txt =
+                          doc.kind === "pdf"
+                            ? pdfPageTexts[activePage - 1] ?? ""
+                            : fullExtractedText;
+                        if (txt) {
+                          void navigator.clipboard?.writeText(txt);
+                          setStatusToast(`Copied Page ${activePage} text to clipboard`);
+                          setTimeout(() => setStatusToast(""), 2400);
+                        }
+                        setStyleMenuOpen(false);
+                      }}
+                    >
+                      Copy Page Text
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn danger"
+                      style={{ fontSize: 11 }}
+                      disabled={marks.filter((m) => m.page === activePage).length === 0}
+                      onClick={() => {
+                        commitMarks((prev) => prev.filter((m) => m.page !== activePage));
+                        setStyleMenuOpen(false);
+                      }}
+                    >
+                      Clear Page
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="doc-studio-pill-track">
+            <button
+              type="button"
+              className="doc-studio-tool-btn"
+              disabled={historyPast.length === 0}
+              title="Undo (Ctrl+Z)"
+              onClick={handleUndo}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="doc-studio-tool-btn"
+              disabled={historyFuture.length === 0}
+              title="Redo (Ctrl+Y)"
+              onClick={handleRedo}
+            >
+              Redo
+            </button>
+          </div>
         </div>
 
         {/* Zoom / Page Jump / Mode / Export */}
@@ -1248,126 +1424,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             Studio AI
           </button>
         </div>
-
-        {styleMenuOpen && (
-          <div className="doc-studio-popover" onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)" }}>
-              Ink Color
-            </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              {COLORS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`doc-studio-swatch ${color === c.hex ? "active" : ""}`}
-                  style={{ background: c.hex }}
-                  title={c.label}
-                  onClick={() => setColor(c.hex)}
-                />
-              ))}
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", marginTop: 2 }}>
-              Brush / Stroke Size
-            </div>
-            <div className="doc-studio-pill-track" style={{ width: "100%" }}>
-              {[
-                { val: 2, label: "Fine" },
-                { val: 3, label: "Med" },
-                { val: 5, label: "Broad" },
-                { val: 7, label: "XL" },
-              ].map((s) => (
-                <button
-                  key={s.val}
-                  type="button"
-                  style={{ flex: 1 }}
-                  className={`doc-studio-tool-btn ${strokeWidth === s.val ? "active" : ""}`}
-                  onClick={() => setStrokeWidth(s.val)}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-            {doc?.kind === "pdf" && (
-              <>
-                <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", marginTop: 2 }}>
-                  Paper Reading Tint
-                </div>
-                <div className="doc-studio-pill-track" style={{ width: "100%" }}>
-                  {(
-                    [
-                      { id: "crisp", label: "Crisp" },
-                      { id: "sepia", label: "Sepia" },
-                      { id: "dark", label: "Night" },
-                    ] as Array<{ id: PaperTint; label: string }>
-                  ).map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      style={{ flex: 1 }}
-                      className={`doc-studio-tool-btn ${paperTint === t.id ? "active" : ""}`}
-                      onClick={() => setPaperTint(t.id)}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="doc-studio-pill-track" style={{ width: "100%" }}>
-                  <button
-                    type="button"
-                    style={{ flex: 1 }}
-                    className={`doc-studio-tool-btn ${!singlePageMode ? "active" : ""}`}
-                    onClick={() => setSinglePageMode(false)}
-                  >
-                    Continuous
-                  </button>
-                  <button
-                    type="button"
-                    style={{ flex: 1 }}
-                    className={`doc-studio-tool-btn ${singlePageMode ? "active" : ""}`}
-                    onClick={() => setSinglePageMode(true)}
-                  >
-                    Single Page
-                  </button>
-                </div>
-              </>
-            )}
-            {doc && (
-              <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  style={{ flex: 1, fontSize: 11 }}
-                  onClick={() => {
-                    const txt =
-                      doc.kind === "pdf"
-                        ? pdfPageTexts[activePage - 1] ?? ""
-                        : fullExtractedText;
-                    if (txt) {
-                      void navigator.clipboard?.writeText(txt);
-                      setStatusToast(`Copied Page ${activePage} text to clipboard`);
-                      setTimeout(() => setStatusToast(""), 2400);
-                    }
-                    setStyleMenuOpen(false);
-                  }}
-                >
-                  Copy Page Text
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn danger"
-                  style={{ fontSize: 11 }}
-                  disabled={marks.filter((m) => m.page === activePage).length === 0}
-                  onClick={() => {
-                    setMarks((prev) => prev.filter((m) => m.page !== activePage));
-                    setStyleMenuOpen(false);
-                  }}
-                >
-                  Clear Page
-                </button>
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {urlPromptOpen && (
@@ -1376,8 +1432,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             display: "flex",
             gap: 8,
             padding: "8px 14px",
-            borderBottom: "1px solid var(--border)",
-            background: "var(--surface)",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "var(--bg-surface)",
           }}
           onSubmit={(e) => {
             e.preventDefault();
@@ -1403,8 +1459,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           style={{
             padding: "6px 14px",
             fontSize: 12,
-            background: "color-mix(in srgb, var(--accent) 18%, var(--surface))",
-            borderBottom: "1px solid var(--border)",
+            background: "var(--accent-soft)",
+            borderBottom: "1px solid var(--border-subtle)",
           }}
         >
           {statusToast}
@@ -1414,8 +1470,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
       {/* Main 3-Pane Studio Workspace */}
       <div className="doc-studio-body">
         {/* Left Outline & Annotations Rail */}
-        {leftRailOpen && doc && (
-          <aside className="doc-studio-rail">
+        {doc && (
+          <aside className={`doc-studio-rail ${leftRailOpen ? "" : "collapsed"}`}>
             <div className="doc-studio-panel-scroll">
               <input
                 className="field-input"
@@ -1616,11 +1672,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   color={color}
                   strokeWidth={strokeWidth}
                   marks={marks}
-                  onAddMark={(m) => {
-                    setMarks((prev) => [...prev, m]);
-                    setRedoStack([]);
-                  }}
-                  onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onAddMark={(m) => commitMarks((prev) => [...prev, m])}
+                  onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onEraseBrush={handleEraseBrush}
+                  onEraseRect={handleEraseRect}
                   onUpdateNoteText={(id, text) =>
                     setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                   }
@@ -1668,11 +1723,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                         color={color}
                         strokeWidth={strokeWidth}
                         marks={marks}
-                        onAddMark={(m) => {
-                          setMarks((prev) => [...prev, m]);
-                          setRedoStack([]);
-                        }}
-                        onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                        onAddMark={(m) => commitMarks((prev) => [...prev, m])}
+                        onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
+                        onEraseBrush={handleEraseBrush}
+                        onEraseRect={handleEraseRect}
                         onUpdateNoteText={(id, text) =>
                           setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                         }
@@ -1733,11 +1787,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   color={color}
                   strokeWidth={strokeWidth}
                   marks={marks}
-                  onAddMark={(m) => {
-                    setMarks((prev) => [...prev, m]);
-                    setRedoStack([]);
-                  }}
-                  onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onAddMark={(m) => commitMarks((prev) => [...prev, m])}
+                  onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
+                  onEraseBrush={handleEraseBrush}
+                  onEraseRect={handleEraseRect}
                   onUpdateNoteText={(id, text) =>
                     setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                   }
@@ -1757,11 +1810,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 color={color}
                 strokeWidth={strokeWidth}
                 marks={marks}
-                onAddMark={(m) => {
-                  setMarks((prev) => [...prev, m]);
-                  setRedoStack([]);
-                }}
-                onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                onAddMark={(m) => commitMarks((prev) => [...prev, m])}
+                onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
+                onEraseBrush={handleEraseBrush}
+                onEraseRect={handleEraseRect}
                 onUpdateNoteText={(id, text) =>
                   setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                 }
@@ -1817,50 +1869,50 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           {/* JSON / Plain Text / Code Reader */}
           {!loading && !errorMsg && doc && (doc.kind === "json" || doc.kind === "text") && (
             <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(900 * zoom) }}>
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 28,
-                  fontFamily: "ui-monospace, Consolas, monospace",
-                  fontSize: 13,
-                  lineHeight: 1.6,
-                  whiteSpace: "pre-wrap",
-                  userSelect: "text",
-                }}
-              >
-                {(() => {
-                  if (doc.kind === "json" && doc.textContent) {
-                    try {
-                      return JSON.stringify(JSON.parse(doc.textContent), null, 2);
-                    } catch {
-                      return doc.textContent;
-                    }
-                  }
-                  return doc.textContent ?? "";
-                })()}
-              </pre>
               <AnnotationOverlay
                 page={1}
                 tool={tool}
                 color={color}
                 strokeWidth={strokeWidth}
                 marks={marks}
-                onAddMark={(m) => {
-                  setMarks((prev) => [...prev, m]);
-                  setRedoStack([]);
-                }}
-                onEraseMark={(id) => setMarks((prev) => prev.filter((x) => x.id !== id))}
+                onAddMark={(m) => commitMarks((prev) => [...prev, m])}
+                onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
+                onEraseBrush={handleEraseBrush}
+                onEraseRect={handleEraseRect}
                 onUpdateNoteText={(id, text) =>
                   setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                 }
-              />
+              >
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 28,
+                    fontFamily: "ui-monospace, Consolas, monospace",
+                    fontSize: 13,
+                    lineHeight: 1.6,
+                    whiteSpace: "pre-wrap",
+                    userSelect: "text",
+                  }}
+                >
+                  {(() => {
+                    if (doc.kind === "json" && doc.textContent) {
+                      try {
+                        return JSON.stringify(JSON.parse(doc.textContent), null, 2);
+                      } catch {
+                        return doc.textContent;
+                      }
+                    }
+                    return doc.textContent ?? "";
+                  })()}
+                </pre>
+              </AnnotationOverlay>
             </div>
           )}
         </main>
 
         {/* Right Studio Inspector (Summary, AI Q&A, Notes) */}
-        {inspectorOpen && doc && (
-          <aside className="doc-studio-inspector">
+        {doc && (
+          <aside className={`doc-studio-inspector ${inspectorOpen ? "" : "collapsed"}`}>
             <div className="doc-studio-panel-tabs">
               <button
                 type="button"
@@ -1880,22 +1932,18 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
 
             {inspectorTab === "summary" ? (
               <div className="doc-studio-panel-scroll">
-                <div className="card" style={{ padding: 10 }}>
-                  <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600 }}>
-                    Document Insights
-                  </div>
-                  <div style={{ fontSize: 12.5, marginTop: 4 }}>
+                <div className="doc-studio-card">
+                  <div className="doc-studio-popover-label">Document Insights</div>
+                  <div style={{ fontSize: 12.5 }}>
                     <strong>{offlineSummary.wordCount}</strong> words · ~<strong>{offlineSummary.readingMinutes} min</strong> read ·{" "}
                     {formatBytes(doc.sizeBytes)}
                   </div>
                 </div>
 
                 {offlineSummary.keySentences.length > 0 && (
-                  <div className="card" style={{ padding: 10 }}>
-                    <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600, marginBottom: 6 }}>
-                      Instant Key Takeaways
-                    </div>
-                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, lineHeight: 1.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div className="doc-studio-card">
+                    <div className="doc-studio-popover-label">Instant Key Takeaways</div>
+                    <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 6, color: "var(--text-secondary)" }}>
                       {offlineSummary.keySentences.map((s, i) => (
                         <li key={i}>{s}</li>
                       ))}
@@ -1903,7 +1951,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   </div>
                 )}
 
-                <div className="card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="doc-studio-card">
                   <div className="row-between">
                     <strong style={{ fontSize: 12 }}>AI Studio Assistant</strong>
                     <button
@@ -1912,7 +1960,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                       disabled={aiLoading || (!fullExtractedText.trim() && !pdfDoc)}
                       onClick={() => void handleRunAiSummary()}
                     >
-                      {aiLoading ? "Analyzing..." : "Summarize with AI"}
+                      {aiLoading ? "Analyzing..." : "Summarize"}
                     </button>
                   </div>
                   <form
@@ -1941,6 +1989,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                         lineHeight: 1.55,
                         userSelect: "text",
                         paddingTop: 4,
+                        borderTop: "1px solid var(--border-subtle)",
                       }}
                     >
                       <div className="doc-studio-md-body" style={{ padding: 0, fontSize: 12.5 }}>
@@ -1952,7 +2001,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
               </div>
             ) : (
               <div className="doc-studio-panel-scroll">
-                <div className="card" style={{ padding: 10 }}>
+                <div className="doc-studio-card">
                   <div className="row-between">
                     <strong style={{ fontSize: 12 }}>Bookmarked Pages ({bookmarkedPages.length})</strong>
                     <button
@@ -1964,7 +2013,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     </button>
                   </div>
                   {bookmarkedPages.length > 0 && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       {bookmarkedPages.map((p) => (
                         <button
                           key={p}
@@ -1979,15 +2028,14 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   )}
                 </div>
 
-                <div className="card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div className="doc-studio-card">
                   <strong style={{ fontSize: 12 }}>Study Scratchpad</strong>
                   <textarea
-                    className="field-input"
+                    className="doc-studio-note-textarea"
                     rows={10}
                     placeholder="Write study notes, action items, or quotes..."
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    style={{ resize: "vertical", fontSize: 12.5, lineHeight: 1.5 }}
                   />
                   <button type="button" className="pill-btn primary" onClick={() => void handleExportNotes()}>
                     Export Notes &amp; Marks (.md)

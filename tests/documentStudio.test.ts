@@ -17,6 +17,11 @@ import {
   isDedicatedInternalRoute,
   normalizeNavigationInput,
 } from "../electron/main/browser/urlUtils";
+import {
+  eraseMarksWithBrush,
+  eraseMarksWithRect,
+  type StudioMarkItem,
+} from "../src/components/studioGeometry";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -160,5 +165,57 @@ describe("Browzzer Document Studio (browzzer://tools)", () => {
     expect(saved?.bookmarkedPages).toEqual([1, 3]);
     expect(saved?.marks).toHaveLength(1);
     expect(reloaded.listRecent()).toHaveLength(1);
+  });
+
+  it("partially erases brush & area selections instead of deleting whole elements", () => {
+    const marks: StudioMarkItem[] = [
+      {
+        id: "hl-1",
+        page: 1,
+        tool: "highlight",
+        color: "#f59e0b",
+        strokeWidth: 3,
+        points: [
+          { x: 0.1, y: 0.5 },
+          { x: 0.9, y: 0.5 },
+        ],
+        createdAt: 1000,
+      },
+      {
+        id: "pen-p2",
+        page: 2,
+        tool: "pen",
+        color: "#06b6d4",
+        strokeWidth: 2,
+        points: [
+          { x: 0.1, y: 0.2 },
+          { x: 0.8, y: 0.2 },
+        ],
+        createdAt: 1001,
+      },
+    ];
+
+    // Brush across middle of hl-1 on page 1 -> splits hl-1 into left and right surviving segments
+    const afterBrush = eraseMarksWithBrush(
+      marks,
+      1,
+      [
+        { x: 0.5, y: 0.45 },
+        { x: 0.5, y: 0.55 },
+      ],
+      0.03,
+    );
+    const p1Parts = afterBrush.filter((m) => m.page === 1);
+    expect(p1Parts).toHaveLength(2);
+    expect(p1Parts[0].points![p1Parts[0].points!.length - 1].x).toBeLessThan(0.5);
+    expect(p1Parts[1].points![0].x).toBeGreaterThan(0.5);
+    // Page 2 mark remains completely untouched
+    expect(afterBrush.find((m) => m.id === "pen-p2")).toBeDefined();
+
+    // Red rectangle area erase on left portion of p1Parts -> leaves right half intact
+    const afterRect = eraseMarksWithRect(afterBrush, 1, { x: 0.0, y: 0.4, w: 0.6, h: 0.2 });
+    const remainingP1 = afterRect.filter((m) => m.page === 1);
+    expect(remainingP1).toHaveLength(1);
+    expect(remainingP1[0].points![0].x).toBeGreaterThan(0.59);
   });
 });
