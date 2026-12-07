@@ -1,3 +1,14 @@
+@keyframes studioFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .doc-studio-shell {
   display: flex;
   flex-direction: column;
@@ -13,25 +24,37 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
+  gap: 8px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(12px);
   flex-shrink: 0;
-  flex-wrap: wrap;
+  position: relative;
+  z-index: 20;
 }
 
 .doc-studio-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+
+.doc-studio-pill-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  border: 1px solid var(--border);
 }
 
 .doc-studio-divider {
   width: 1px;
-  height: 20px;
+  height: 18px;
   background: var(--border);
-  margin: 0 2px;
+  margin: 0 4px;
 }
 
 .doc-studio-tool-btn {
@@ -39,31 +62,36 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 28px;
+  height: 27px;
   padding: 0 9px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  white-space: nowrap;
 }
 
 .doc-studio-tool-btn:hover:not(:disabled) {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text);
 }
 
+.doc-studio-tool-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
 .doc-studio-tool-btn.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--text);
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .doc-studio-tool-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: default;
 }
 
@@ -73,12 +101,34 @@
   border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
-  transition: transform 0.12s;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+  flex-shrink: 0;
+}
+
+.doc-studio-swatch:hover {
+  transform: scale(1.14);
 }
 
 .doc-studio-swatch.active {
   border-color: var(--text);
-  transform: scale(1.15);
+  transform: scale(1.18);
+}
+
+.doc-studio-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 14px;
+  z-index: 40;
+  width: 260px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: studioFadeSlide 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .doc-studio-body {
@@ -89,23 +139,39 @@
 }
 
 .doc-studio-rail {
-  width: 248px;
+  width: 244px;
   flex-shrink: 0;
   border-right: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.doc-studio-rail.collapsed {
+  width: 0;
+  opacity: 0;
+  border-right-width: 0;
 }
 
 .doc-studio-inspector {
-  width: 310px;
+  width: 304px;
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.doc-studio-inspector.collapsed {
+  width: 0;
+  opacity: 0;
+  border-left-width: 0;
 }
 
 .doc-studio-panel-tabs {
@@ -125,6 +191,7 @@
   border: none;
   border-bottom: 2px solid transparent;
   cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
 }
 
 .doc-studio-panel-tab.active {
@@ -139,6 +206,24 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  scroll-behavior: smooth;
+}
+
+.doc-studio-panel-scroll::-webkit-scrollbar,
+.doc-studio-stage::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.doc-studio-panel-scroll::-webkit-scrollbar-thumb,
+.doc-studio-stage::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.doc-studio-panel-scroll::-webkit-scrollbar-thumb:hover,
+.doc-studio-stage::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
 }
 
 .doc-studio-stage {
@@ -148,19 +233,22 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: 20px;
   background: color-mix(in srgb, var(--bg) 92%, #000 8%);
   position: relative;
+  scroll-behavior: smooth;
 }
 
 .doc-studio-page-frame {
   position: relative;
   background: #ffffff;
   color: #18181b;
-  border-radius: 6px;
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.22);
+  border-radius: 7px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.24);
   overflow: hidden;
   flex-shrink: 0;
+  isolation: isolate;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
 }
 
 .doc-studio-paper-sheet {
@@ -172,6 +260,8 @@
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
   overflow: hidden;
+  isolation: isolate;
+  transition: max-width 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .doc-studio-annot-svg {
@@ -198,21 +288,27 @@
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
   border: 2px solid #ffffff;
   cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.doc-studio-note-pin:hover {
+  transform: translate(-50%, -50%) scale(1.12);
 }
 
 .doc-studio-note-popover {
   position: absolute;
   z-index: 12;
-  width: 230px;
+  width: 236px;
   background: var(--surface-elevated, var(--surface));
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 9px;
   padding: 10px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  animation: studioFadeSlide 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .doc-studio-slide-stage {
@@ -229,7 +325,9 @@
   justify-content: center;
   gap: 18px;
   overflow: hidden;
+  isolation: isolate;
   user-select: text;
+  animation: studioFadeSlide 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .doc-studio-slide-title {
@@ -323,6 +421,7 @@
   flex-direction: column;
   gap: 18px;
   text-align: center;
+  animation: studioFadeSlide 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .doc-studio-recent-grid {
@@ -343,10 +442,12 @@
   color: var(--text);
   cursor: pointer;
   text-align: left;
+  transition: border-color 0.16s ease, transform 0.14s ease;
 }
 
 .doc-studio-recent-card:hover {
   border-color: var(--accent);
+  transform: translateY(-1px);
 }
 
 .doc-studio-rail-item {
@@ -354,7 +455,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -363,6 +464,7 @@
   cursor: pointer;
   text-align: left;
   width: 100%;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .doc-studio-rail-item:hover {
