@@ -18,6 +18,7 @@ import {
   normalizeNavigationInput,
 } from "../electron/main/browser/urlUtils";
 import {
+  detectAndKnockoutPaperBackground,
   eraseMarksWithBrush,
   eraseMarksWithRect,
   knockoutNearWhiteBackground,
@@ -232,5 +233,35 @@ describe("Browzzer Document Studio (browzzer://tools)", () => {
     expect(rgba[7]).toBeLessThan(80);
     expect(rgba[11]).toBe(255);
     expect(rgba[15]).toBe(255);
+  });
+
+  it("detects any dominant perimeter background color (e.g. dark navy slide) and knocks it out cleanly", () => {
+    const w = 10;
+    const h = 10;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = (y * w + x) * 4;
+        // Center 2x2 is crisp white text/diagram over a #1e293b dark navy slide
+        if (x >= 4 && x <= 5 && y >= 4 && y <= 5) {
+          rgba[i] = 255;
+          rgba[i + 1] = 255;
+          rgba[i + 2] = 255;
+          rgba[i + 3] = 255;
+        } else {
+          rgba[i] = 30;
+          rgba[i + 1] = 41;
+          rgba[i + 2] = 59;
+          rgba[i + 3] = 255;
+        }
+      }
+    }
+    const bgCss = detectAndKnockoutPaperBackground(rgba, w, h);
+    expect(bgCss).toBe("rgb(30, 41, 59)");
+    // Outer background becomes transparent so Layer 1 renders rgb(30,41,59) and Layer 2 renders highlight
+    expect(rgba[3]).toBe(0);
+    // Center white text stays 100% opaque above the highlight!
+    const centerIdx = (4 * w + 4) * 4;
+    expect(rgba[centerIdx + 3]).toBe(255);
   });
 });

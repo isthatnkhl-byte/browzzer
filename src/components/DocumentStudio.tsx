@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  detectAndKnockoutPaperBackground,
   eraseMarksWithBrush,
   eraseMarksWithRect,
-  knockoutNearWhiteBackground,
   pointsToSmoothSvgPath,
   type NormPoint,
   type StudioMarkItem,
@@ -658,6 +658,7 @@ interface PdfPageCanvasProps {
   pageNumber: number;
   zoom: number;
   paperTint: PaperTint;
+  onDetectedBg?: (pageNumber: number, bgCss: string) => void;
 }
 
 const PAPER_TINT_FILTER: Record<PaperTint, string> = {
@@ -666,7 +667,13 @@ const PAPER_TINT_FILTER: Record<PaperTint, string> = {
   dark: "invert(0.92) hue-rotate(180deg) contrast(1.06)",
 };
 
-const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom, paperTint }) => {
+const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
+  pdfDoc,
+  pageNumber,
+  zoom,
+  paperTint,
+  onDetectedBg,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: 720, h: 960 });
 
@@ -703,8 +710,9 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom,
       if (cancelled) return;
       try {
         const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        knockoutNearWhiteBackground(img.data);
+        const bgCss = detectAndKnockoutPaperBackground(img.data, canvas.width, canvas.height);
         ctx.putImageData(img, 0, 0);
+        if (bgCss && onDetectedBg) onDetectedBg(pageNumber, bgCss);
       } catch {
         // Fallback safely if ImageData cannot be read
       }
@@ -741,6 +749,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pdfPageTexts, setPdfPageTexts] = useState<string[]>([]);
   const [pdfNumPages, setPdfNumPages] = useState<number>(0);
+  const [pageBgColors, setPageBgColors] = useState<Record<number, string>>({});
 
   const [activePage, setActivePage] = useState<number>(1);
   const [zoom, setZoom] = useState<number>(1);
@@ -853,6 +862,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     setPdfDoc(null);
     setPdfNumPages(0);
     setPdfPageTexts([]);
+    setPageBgColors({});
 
     void api
       .invoke("doc-studio:load", { source: sourceParam })
@@ -1674,7 +1684,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                       ? "#f7f0df"
                       : paperTint === "dark"
                         ? "#16181f"
-                        : "#ffffff",
+                        : pageBgColors[pageNum] || "#ffffff",
                 }}
                 onMouseEnter={() => setActivePage(pageNum)}
               >
@@ -1692,7 +1702,15 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
                   }
                 >
-                  <PdfPageCanvas pdfDoc={pdfDoc} pageNumber={pageNum} zoom={zoom} paperTint={paperTint} />
+                  <PdfPageCanvas
+                    pdfDoc={pdfDoc}
+                    pageNumber={pageNum}
+                    zoom={zoom}
+                    paperTint={paperTint}
+                    onDetectedBg={(pNum, bgCss) =>
+                      setPageBgColors((prev) => (prev[pNum] === bgCss ? prev : { ...prev, [pNum]: bgCss }))
+                    }
+                  />
                 </AnnotationOverlay>
               </div>
             ))}

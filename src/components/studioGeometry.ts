@@ -273,9 +273,115 @@ export function eraseMarksWithRect(
 }
 
 /**
- * Makes near-white paper pixels (including baked-in white boxes around embedded
- * PDF diagrams/equations) smoothly transparent while keeping text, dark lines,
- * and colored content opaque above the highlight layer.
+ * Detects the true page/slide background color from the canvas perimeter and
+ * knocks out matching background pixels (plus neutral near-white boxes around
+ * embedded diagrams) so highlights sit cleanly between ANY background color
+ * (white, cream, tinted paper, or dark slides) and the foreground content.
+ */
+export function detectAndKnockoutPaperBackground(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): string | null {
+  if (width < 4 || height < 4 || rgba.length < width * height * 4) return null;
+
+  // Quantize perimeter pixels (outer 2px ring, sampled) to detect dominant background color
+  const buckets = new Map<number, { count: number; sumR: number; sumG: number; sumB: number }>();
+  let totalPerimeter = 0;
+
+  const samplePixel = (x: number, y: number) => {
+    const idx = (y * width + x) * 4;
+    if (rgba[idx + 3] < 200) return;
+    const r = rgba[idx];
+    const g = rgba[idx + 1];
+    const b = rgba[idx + 2];
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    totalPerimeter += 1;
+    const entry = buckets.get(key);
+    if (entry) {
+      entry.count += 1;
+      entry.sumR += r;
+      entry.sumG += g;
+      entry.sumB += b;
+    } else {
+      buckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+    }
+  };
+
+  const stepX = Math.max(1, Math.floor(width / 120));
+  const stepY = Math.max(1, Math.floor(height / 120));
+  for (let x = 0; x < width; x += stepX) {
+    samplePixel(x, 0);
+    samplePixel(x, height - 1);
+  }
+  for (let y = 0; y < height; y += stepY) {
+    samplePixel(0, y);
+    samplePixel(width - 1, y);
+  }
+
+  let best: { count: number; sumR: number; sumG: number; sumB: number } | null = null;
+  for (const entry of buckets.values()) {
+    if (!best || entry.count > best.count) best = entry;
+  }
+
+  let bgR = 255;
+  let bgG = 255;
+  let bgB = 255;
+  let detectedCss: string | null = null;
+
+  if (best && totalPerimeter > 0 && best.count / totalPerimeter >= 0.45) {
+    bgR = Math.round(best.sumR / best.count);
+    bgG = Math.round(best.sumG / best.count);
+    bgB = Math.round(best.sumB / best.count);
+    detectedCss = `rgb(${bgR}, ${bgG}, ${bgB})`;
+  }
+
+  const isLightPage = (bgR + bgG + bgB) / 3 >= 180;
+  const BG_SOFT_DIST = 26;
+  const BG_HARD_DIST = 10;
+
+  for (let i = 0; i < rgba.length; i += 4) {
+    const a = rgba[i + 3];
+    if (a === 0) continue;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+
+    if (detectedCss) {
+      const dist = Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB));
+      if (dist <= BG_HARD_DIST) {
+        rgba[i + 3] = 0;
+        continue;
+      }
+      if (dist < BG_SOFT_DIST) {
+        const keepRatio = (dist - BG_HARD_DIST) / (BG_SOFT_DIST - BG_HARD_DIST);
+        rgba[i + 3] = Math.min(a, Math.round(a * keepRatio));
+        continue;
+      }
+    }
+
+    // Also knock out neutral near-white embedded diagram boxes on light pages
+    if (isLightPage) {
+      const minCh = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (minCh >= 230) {
+        const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        if (maxCh - minCh <= 20) {
+          if (minCh >= 248) {
+            rgba[i + 3] = 0;
+          } else {
+            const keepRatio = (248 - minCh) / 18;
+            rgba[i + 3] = Math.min(a, Math.round(a * keepRatio));
+          }
+        }
+      }
+    }
+  }
+
+  return detectedCss;
+}
+
+/**
+ * Legacy helper kept for direct RGBA white-knockout without dimensions.
  */
 export function knockoutNearWhiteBackground(rgba: Uint8ClampedArray): void {
   const WHITE_START = 230;
@@ -291,7 +397,6 @@ export function knockoutNearWhiteBackground(rgba: Uint8ClampedArray): void {
     const minCh = r < g ? (r < b ? r : b) : (g < b ? g : b);
     if (minCh < WHITE_START) continue;
     const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    // Preserve light pastel colors with saturation; only fade neutral/near-white paper
     if (maxCh - minCh > 20) continue;
 
     if (minCh >= WHITE_END) {
