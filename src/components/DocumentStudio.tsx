@@ -547,7 +547,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({ pdfDoc, pageNumber, zoom 
       canvas.height = Math.round(viewport.height);
       canvas.style.width = `${Math.round(baseViewport.width)}px`;
       canvas.style.height = `${Math.round(baseViewport.height)}px`;
-      renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+      renderTask = page.render({ canvasContext: ctx, viewport });
       await renderTask.promise.catch(() => {});
     })();
     return () => {
