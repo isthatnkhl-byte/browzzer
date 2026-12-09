@@ -101,6 +101,7 @@ export function resolveUnreachableDomainSearchUrl(
 const CHROME_INTERNAL_ROUTE_MAP: Record<string, string> = {
   extensions: "browzzer://extensions",
   settings: "browzzer://settings",
+  profile: "browzzer://profile",
   history: "browzzer://history",
   bookmarks: "browzzer://bookmarks",
   downloads: "browzzer://downloads",
@@ -177,6 +178,7 @@ export function normalizeNavigationInput(
 }
 
 const DEDICATED_INTERNAL_ROUTES = new Set([
+  "browzzer://profile",
   "browzzer://settings",
   "browzzer://history",
   "browzzer://bookmarks",

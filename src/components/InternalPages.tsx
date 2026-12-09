@@ -3859,7 +3859,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
         <footer className="uxp-footer">
           <span>
-            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.4.6"}
+            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.4.7"}
           </span>
           <button
             type="button"

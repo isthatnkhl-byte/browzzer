@@ -19,6 +19,8 @@ vi.mock("electron", () => ({
 
 import { INCOGNITO_WORKSPACE_ID } from "../shared/types";
 import { AdblockEngine } from "../electron/main/browser/adblockEngine";
+import { isDedicatedInternalRoute, mapChromeInternalUrl } from "../electron/main/browser/urlUtils";
+import { validateIpcPayload } from "../electron/main/ipc/ipcGatekeeper";
 import { applyTabWebRtcPolicy, isRealtimeCallUrl } from "../electron/main/network/leakGuard";
 import { AppStore } from "../electron/main/storage/appStore";
 
@@ -203,5 +205,22 @@ describe("AppStore Multi-Google Profile Persistence", () => {
     expect(afterRemove.accounts).toHaveLength(1);
     expect(afterRemove.activeAccountId).toBe(second.id);
     store2.close();
+  });
+
+  it("validates tabs:navigate payload ({ tabId, input }) and routes browzzer://profile as a dedicated internal page", () => {
+    expect(() =>
+      validateIpcPayload("tabs:navigate", {
+        tabId: "tab-1",
+        input: "browzzer://profile",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateIpcPayload("tabs:allow-http-once", {
+        tabId: "tab-1",
+        url: "http://example.com",
+      }),
+    ).not.toThrow();
+    expect(isDedicatedInternalRoute("browzzer://profile")).toBe(true);
+    expect(mapChromeInternalUrl("chrome://profile")).toBe("browzzer://profile");
   });
 });

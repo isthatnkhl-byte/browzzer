@@ -350,7 +350,19 @@ export function validateIpcPayload(
       }
       return;
     }
-    case "tabs:navigate":
+    case "tabs:navigate": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.tabId, {
+        fieldName: "tabId",
+        maxLength: 256,
+      });
+      validateRequestText(obj.input, {
+        fieldName: "input",
+        maxLength: MAX_URL_CHARS,
+        allowEmpty: true,
+      });
+      return;
+    }
     case "tabs:allow-http-once": {
       const obj = assertPlainRecord(payload, channel);
       validateRequestText(obj.tabId, {

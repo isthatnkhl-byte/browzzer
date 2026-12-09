@@ -184,10 +184,11 @@ export const ParticleWordmark: React.FC<{
     const wrap = wrapRef.current;
     const host = hostRef.current;
     if (!wrap || !host) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     let cancelled = false;
     let rafId = 0;
+    let initializedParticles = false;
+    let contextLostListener: ((e: Event) => void) | null = null;
     let visibilityListener: (() => void) | null = null;
     let renderer: THREE.WebGLRenderer | null = null;
     let geometry: THREE.BufferGeometry | null = null;
@@ -233,7 +234,14 @@ export const ParticleWordmark: React.FC<{
         powerPreference: "high-performance"
       });
     } catch {
-      return;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          alpha: true,
+          antialias: false
+        });
+      } catch {
+        return;
+      }
     }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -243,6 +251,11 @@ export const ParticleWordmark: React.FC<{
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
     renderer.domElement.style.display = "block";
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+    };
+    contextLostListener = onContextLost;
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
     host.replaceChildren(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -330,10 +343,10 @@ export const ParticleWordmark: React.FC<{
 
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.src = src;
 
-    img.onload = () => {
-      if (cancelled || !renderer) return;
+    const initParticlesFromImage = () => {
+      if (cancelled || !renderer || initializedParticles) return;
+      initializedParticles = true;
       const sampleW = 360;
       const sampleH = Math.max(48, Math.round((img.height / Math.max(1, img.width)) * sampleW));
       const off = document.createElement("canvas");
@@ -432,7 +445,11 @@ export const ParticleWordmark: React.FC<{
 
       let t = 0;
       const animate = () => {
-        if (cancelled || document.hidden || !renderer || !geometry) return;
+        if (cancelled || !renderer || !geometry) return;
+        if (document.hidden) {
+          rafId = 0;
+          return;
+        }
         t += 0.016;
         pointer.speed *= 0.85;
 
@@ -554,12 +571,23 @@ export const ParticleWordmark: React.FC<{
       };
       visibilityListener = onVisibilityChange;
       document.addEventListener("visibilitychange", onVisibilityChange);
-      rafId = window.requestAnimationFrame(animate);
+      if (!document.hidden) {
+        rafId = window.requestAnimationFrame(animate);
+      }
     };
+
+    img.onload = initParticlesFromImage;
+    img.src = src;
+    if (img.complete && img.naturalWidth > 0) {
+      initParticlesFromImage();
+    }
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      if (contextLostListener && renderer) {
+        renderer.domElement.removeEventListener("webglcontextlost", contextLostListener);
+      }
       if (visibilityListener) {
         document.removeEventListener("visibilitychange", visibilityListener);
       }
