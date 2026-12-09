@@ -63,7 +63,11 @@ import {
   classifyWindowOpenRequest,
 } from "./popupHelper";
 import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
-import { enforceWebRtcPrivacyPolicy, shouldUseStrictWebRtc } from "../network/leakGuard";
+import {
+  applyTabWebRtcPolicy,
+  enforceWebRtcPrivacyPolicy,
+  shouldUseStrictWebRtc,
+} from "../network/leakGuard";
 import {
   buildUpgradedHttpsUrl,
   describeHttpsOnlyBlockedError,
@@ -400,10 +404,11 @@ export class TabRuntime {
     view.webContents.setUserAgent(chromeUA);
 
     const initialNet = this.getSettings().networkConfig;
-    enforceWebRtcPrivacyPolicy(
-      view.webContents,
-      shouldUseStrictWebRtc(this.workspaceId, initialNet),
-    );
+    applyTabWebRtcPolicy(view.webContents, {
+      workspaceId: this.workspaceId,
+      networkConfig: initialNet,
+      url: this.url,
+    });
 
     this.view = view;
     if (typeof view.setBackgroundColor === "function") {
@@ -967,14 +972,17 @@ export class TabRuntime {
   }
 
   goBack(): void {
+    this.agentDOM?.resetDiffState();
     this.stepHistory(-1);
   }
 
   goForward(): void {
+    this.agentDOM?.resetDiffState();
     this.stepHistory(1);
   }
 
   reload(): void {
+    this.agentDOM?.resetDiffState();
     if (this.isHibernated) {
       this.wake();
       return;
@@ -1272,6 +1280,7 @@ export class TabRuntime {
   async destroy(): Promise<void> {
     if (this.released) return;
     this.released = true;
+    this.agentDOM?.dispose();
     await this.tabListenerService.cleanup();
     try {
       if (this.view) {
@@ -1327,6 +1336,7 @@ export class TabRuntime {
         if (next === "agent") {
           await this.agentDOM.enableFileChooserInterception().catch(() => {});
         } else {
+          this.agentDOM.resetDiffState();
           await this.agentDOM.disableFileChooserInterception().catch(() => {});
         }
       },
@@ -1616,6 +1626,7 @@ export class TabRuntime {
 
     wc.on("did-navigate", (_ev, navUrl) => {
       this.lastActiveAt = Date.now();
+      this.agentDOM?.resetDiffState();
       if (navUrl === "about:blank" && this.isInternalPage()) return;
       if (this.pendingHttpsUpgrade && navUrl === this.pendingHttpsUpgrade.upgradedHttpsUrl) {
         this.pendingHttpsUpgrade = null;
@@ -1627,6 +1638,11 @@ export class TabRuntime {
       this.title = wc.getTitle() || navUrl;
       this.recordNavEntry(navUrl);
       this.applySavedSiteZoom(navUrl);
+      applyTabWebRtcPolicy(wc, {
+        workspaceId: this.workspaceId,
+        networkConfig: this.getSettings().networkConfig,
+        url: navUrl,
+      });
       this.onNavigationCommitted(this.id, navUrl, this.title);
       this.onSnapshotChanged();
     });
@@ -1882,7 +1898,7 @@ export class TabPoolManager {
   /** Record accumulated time for the currently active tab, then reset the clock. */
   private flushBrowseTime(): void {
     if (this.activeTabFocusedAt === null) return;
-    const elapsed = Date.now() - this.activeTabFocusedAt;
+    const elapsed = Math.min(Date.now() - this.activeTabFocusedAt, 15_000);
     this.activeTabFocusedAt = null;
     if (elapsed < 1000) return; // ignore sub-second blips
     const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
@@ -1899,7 +1915,7 @@ export class TabPoolManager {
   tickBrowseTime(): void {
     if (this.activeTabFocusedAt === null) return;
     const now = Date.now();
-    const elapsed = now - this.activeTabFocusedAt;
+    const elapsed = Math.min(now - this.activeTabFocusedAt, 15_000);
     if (elapsed < 3000) return; // tick in 3s+ chunks
     this.activeTabFocusedAt = now;
     const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
@@ -3172,9 +3188,18 @@ export class TabPoolManager {
 
   applyWebRtcPolicyForWorkspace(workspaceId: string, strict: boolean): void {
     const effectiveStrict = isIncognitoWorkspace(workspaceId) ? true : strict;
+    const netCfg = this.getSettings().networkConfig;
     for (const tab of this.tabs.values()) {
       if (tab.workspaceId === workspaceId && tab.view) {
-        enforceWebRtcPrivacyPolicy(tab.view.webContents, effectiveStrict);
+        if (!effectiveStrict) {
+          enforceWebRtcPrivacyPolicy(tab.view.webContents, false);
+        } else {
+          applyTabWebRtcPolicy(tab.view.webContents, {
+            workspaceId,
+            networkConfig: netCfg,
+            url: tab.currentUrl,
+          });
+        }
       }
     }
     if (this.peekView && this.peekWorkspaceId === workspaceId) {

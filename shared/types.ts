@@ -234,6 +234,7 @@ export type SitePermissionKind =
   | "notifications"
   | "clipboard-read"
   | "display-capture"
+  | "idle-detection"
   | "midi";
 
 export type PermissionDecision = "ask" | "allow" | "block";
@@ -498,12 +499,103 @@ export type UserRequestAnswer =
   | { action: "skip" }
   | { action: "reply"; reply: string | string[] };
 
+export type CliAgentProviderKind =
+  | "antigravity-cli"
+  | "claude-acp"
+  | "codex-cli"
+  | "gemini-cli"
+  | "opencode-cli"
+  | "custom-cli";
+
+export interface CliAgentBotMeta {
+  readonly id: CliAgentProviderKind;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly defaultExecutable: string;
+  readonly defaultModel: string;
+}
+
+export const CLI_AGENT_BOT_PRESETS: readonly CliAgentBotMeta[] = [
+  {
+    id: "antigravity-cli",
+    label: "Antigravity CLI (agy)",
+    shortLabel: "Antigravity CLI",
+    defaultExecutable: "agy",
+    defaultModel: "gemini-2.5-pro",
+  },
+  {
+    id: "claude-acp",
+    label: "Claude Code CLI (claude)",
+    shortLabel: "Claude CLI",
+    defaultExecutable: "claude",
+    defaultModel: "claude-sonnet-4-5",
+  },
+  {
+    id: "codex-cli",
+    label: "OpenAI Codex CLI (codex)",
+    shortLabel: "Codex CLI",
+    defaultExecutable: "codex",
+    defaultModel: "gpt-5",
+  },
+  {
+    id: "gemini-cli",
+    label: "Google Gemini CLI (gemini)",
+    shortLabel: "Gemini CLI",
+    defaultExecutable: "gemini",
+    defaultModel: "gemini-2.5-pro",
+  },
+  {
+    id: "opencode-cli",
+    label: "OpenCode CLI (opencode)",
+    shortLabel: "OpenCode CLI",
+    defaultExecutable: "opencode",
+    defaultModel: "anthropic/claude-sonnet-4-5",
+  },
+  {
+    id: "custom-cli",
+    label: "Custom Local CLI Bot",
+    shortLabel: "Custom CLI",
+    defaultExecutable: "",
+    defaultModel: "default",
+  },
+];
+
+export function isCliAgentProviderId(provider: string): provider is CliAgentProviderKind {
+  return CLI_AGENT_BOT_PRESETS.some((p) => p.id === provider);
+}
+
+export function getCliAgentBotMeta(provider: string): CliAgentBotMeta | undefined {
+  return CLI_AGENT_BOT_PRESETS.find((p) => p.id === provider);
+}
+
 export type AiProviderKind =
   | "anthropic"
   | "openai"
   | "gemini"
   | "ollama"
-  | "claude-acp";
+  | "openrouter"
+  | "groq"
+  | "compatible"
+  | CliAgentProviderKind;
+
+export type AiEffortLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export interface AiBackupModelConfig {
+  provider: AiProviderKind;
+  model: string;
+  apiKey?: string;
+  baseUrl?: string;
+  effort?: AiEffortLevel;
+  contextWindow?: number;
+  images?: boolean;
+}
 
 export interface AiProviderConfig {
   provider: AiProviderKind;
@@ -511,7 +603,11 @@ export interface AiProviderConfig {
   fastModel?: string;
   apiKey: string;
   baseUrl?: string;
+  effort?: AiEffortLevel;
+  backups?: AiBackupModelConfig[];
+  contextWindow?: number;
   claudeExecutablePath?: string;
+  cliExecutablePath?: string;
   includeActiveTabScreenshot: boolean;
   rateLimiterEnabled: boolean;
 }
@@ -530,6 +626,9 @@ export interface ChatMessageView {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  thinkingText?: string;
+  modelUsed?: string;
+  streaming?: boolean;
   screenshotPreview?: string;
   toolCalls?: ToolCallLog[];
   timestamp: number;
@@ -542,6 +641,30 @@ export interface ChatLoopState {
   activeTabId: string | null;
   messages: ChatMessageView[];
   rateNotices: string[];
+}
+
+export interface GoogleProfileAccount {
+  id: string;
+  email: string;
+  displayName?: string;
+  avatarColor: string;
+  addedAt: number;
+  lastUsedAt: number;
+  isActive: boolean;
+}
+
+export interface QuickGoogleLoginPrompt {
+  tabId: string;
+  origin: string;
+  title: string;
+  hasGoogleSso: boolean;
+  hasLoginForm: boolean;
+}
+
+export interface ProfileStateSnapshot {
+  accounts: GoogleProfileAccount[];
+  activeAccountId: string | null;
+  quickLoginPrompt: QuickGoogleLoginPrompt | null;
 }
 
 export interface BrowserSettings {
@@ -578,6 +701,8 @@ export interface BrowserSettings {
   mechanicalKeySounds?: boolean;
   /** Position of workspaces and tabs navigation bar */
   tabLayout?: "left" | "top";
+  /** Automatically offer "Continue with <Google Email>" popup when sites show login/Google SSO */
+  quickGoogleLoginEnabled?: boolean;
   ai: AiProviderConfig;
 }
 
@@ -721,6 +846,7 @@ export interface IPCStateSnapshotMap {
   "bookmarks.state": { bookmarks: BookmarkRecord[] };
   "history.state": { history: HistoryRecord[] };
   "settings.state": BrowserSettings;
+  "profile.state": ProfileStateSnapshot;
   "window.state": { isFullscreen: boolean; isHtmlFullscreen: boolean; isMaximized: boolean };
   "ui.command": {
     seq: number;
@@ -908,6 +1034,12 @@ export interface DendriteInvokeMap {
   "apps:launch": { appId: string };
   "apps:remove": { appId: string };
   "settings:update": Partial<BrowserSettings>;
+  "profile:add-google": { email: string; displayName?: string; password?: string; makeActive?: boolean };
+  "profile:connect-google-interactive": Record<string, never>;
+  "profile:set-active": { accountId: string };
+  "profile:remove": { accountId: string };
+  "profile:continue-with-google": { tabId?: string; accountId?: string };
+  "profile:dismiss-quick-login": { origin?: string };
   "update:check": Record<string, never>;
   "update:download-and-install": Record<string, never>;
   "update:dismiss": { version: string };
@@ -983,4 +1115,24 @@ export interface PreloadBridgeAPI {
   ): () => void;
   getStateSnapshot<T extends IPCStateTopic>(topic: T): Promise<IPCStateSnapshotMap[T]>;
   platform: string;
+}
+
+export interface StorageMigrationStatus {
+  schemaVersion: number;
+  appliedCount: number;
+  migratedLegacyJson: boolean;
+  legacyBackupPath?: string;
+}
+
+export interface DatabaseHealthSummary {
+  dbPath: string;
+  walMode: boolean;
+  fts5Enabled: boolean;
+  schemaVersion: number;
+  tableCount: number;
+  busyRetries: number;
+  controlQueueDepth: number;
+  closed: boolean;
+  statementCacheSize?: number;
+  walSizeBytes?: number;
 }

@@ -1,5 +1,7 @@
 import http from "node:http";
 import https from "node:https";
+import dns from "node:dns/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import { BrowserWindow, type Session, type WebContents } from "electron";
 import type { InstalledWebApp, PwaCandidate } from "../../../shared/types";
@@ -81,10 +83,78 @@ export function parseWebAppManifest(
   };
 }
 
+function isPublicAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) {
+    const parts = address.split(".").map(Number);
+    const [a, b] = parts;
+    return !(
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0)
+    );
+  }
+  if (family !== 6) return false;
+  const clean = address.toLowerCase().split("%")[0];
+  if (clean.startsWith("::ffff:")) {
+    const mapped = clean.slice("::ffff:".length);
+    if (isIP(mapped) === 4) return isPublicAddress(mapped);
+  }
+  const halves = clean.split("::");
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length > 1 && halves[1] ? halves[1].split(":") : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
+  if (groups.length !== 8) return false;
+  const first = parseInt(groups[0], 16);
+  // Only global-unicast 2000::/3 targets are fetched; ULA, link-local and special-use ranges fail closed.
+  return first >= 0x2000 && first < 0x4000 && !(first === 0x2001 && parseInt(groups[1], 16) === 0x0db8);
+}
+
+async function assertPublicManifestTarget(targetUrl: string): Promise<{ address: string; family: number }> {
+  const target = new URL(targetUrl);
+  if (target.protocol !== "https:" && target.protocol !== "http:") {
+    throw new Error("Manifest URL must use HTTP or HTTPS.");
+  }
+  if (target.username || target.password) throw new Error("Manifest URL cannot include credentials.");
+  const hostname = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    hostname === "localhost" || hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname.endsWith(".onion")
+  ) {
+    throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+  }
+  if (isIP(hostname)) {
+    if (!isPublicAddress(hostname)) throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+    return { address: hostname, family: isIP(hostname) };
+  }
+  const addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+  if (addresses.length === 0 || addresses.some((item) => !isPublicAddress(item.address))) {
+    throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+  }
+  return { address: addresses[0].address, family: addresses[0].family };
+}
+
 function fetchJsonText(targetUrl: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const mod = targetUrl.startsWith("https://") ? https : http;
-    const req = mod.get(targetUrl, { timeout: 3500 }, (res) => {
+    void assertPublicManifestTarget(targetUrl).then((pinnedAddress) => {
+    const parsedTarget = new URL(targetUrl);
+    const isHttps = parsedTarget.protocol === "https:";
+    const requestOptions = {
+      hostname: pinnedAddress.address,
+      family: pinnedAddress.family,
+      port: parsedTarget.port ? Number(parsedTarget.port) : undefined,
+      path: `${parsedTarget.pathname}${parsedTarget.search}`,
+      headers: { Host: parsedTarget.host },
+      timeout: 3500,
+      ...(isHttps && !isIP(parsedTarget.hostname.replace(/^\[|\]$/g, ""))
+        ? { servername: parsedTarget.hostname }
+        : {}),
+    };
+    const handleResponse = (res: import("node:http").IncomingMessage) => {
       const code = res.statusCode ?? 0;
       if (code < 200 || code >= 300) {
         res.resume();
@@ -92,7 +162,18 @@ function fetchJsonText(targetUrl: string): Promise<unknown> {
         return;
       }
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      let receivedBytes = 0;
+      const maxManifestBytes = 1024 * 1024;
+      res.on("data", (c: Buffer) => {
+        receivedBytes += c.length;
+        if (receivedBytes > maxManifestBytes) {
+          const error = new Error("Web app manifest exceeds the 1 MiB size limit.");
+          res.destroy(error);
+          reject(error);
+          return;
+        }
+        chunks.push(c);
+      });
       res.on("end", () => {
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
@@ -101,9 +182,13 @@ function fetchJsonText(targetUrl: string): Promise<unknown> {
         }
       });
       res.on("error", reject);
-    });
+    };
+    const req = isHttps
+      ? https.get(requestOptions, handleResponse)
+      : http.get(requestOptions, handleResponse);
     req.on("timeout", () => req.destroy(new Error("Manifest timeout")));
     req.on("error", reject);
+    }).catch(reject);
   });
 }
 
@@ -145,8 +230,12 @@ export async function inspectInstallablePage(wc: WebContents): Promise<PwaCandid
 
     if (domMeta?.manifestHref) {
       try {
-        const manifestJson = await fetchJsonText(domMeta.manifestHref);
-        const cand = parseWebAppManifest(manifestJson, domMeta.manifestHref, pageUrl, fallbackTitle);
+        const manifestUrl = new URL(domMeta.manifestHref, pageUrl);
+        if (manifestUrl.origin !== parsed.origin) {
+          throw new Error("Cross-origin manifest fetches are disabled for privacy.");
+        }
+        const manifestJson = await fetchJsonText(manifestUrl.toString());
+        const cand = parseWebAppManifest(manifestJson, manifestUrl.toString(), pageUrl, fallbackTitle);
         if (!cand.iconUrl && domMeta.faviconHref) cand.iconUrl = domMeta.faviconHref;
         return cand;
       } catch {

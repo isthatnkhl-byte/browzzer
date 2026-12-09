@@ -3,6 +3,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { safeStorage } from "electron";
 import type { VaultEntryView } from "../../../shared/types";
+import type { BrowzzerDatabasePort } from "../ports/storage";
+import { openBrowzzerDatabase } from "./database";
 import {
   auditVaultPasswords,
   decryptVaultBackup,
@@ -16,22 +18,86 @@ interface StoredVaultEntry {
   workspaceId: string;
   origin: string;
   username: string;
-  encryptedPassword: string; // base64 of safeStorage buffer, or "plain:" + base64
+  encryptedPassword: string;
   encryptedTotp?: string;
   updatedAt: number;
 }
 
-export class VaultStore {
-  private readonly filePath: string;
-  private entries: StoredVaultEntry[] = [];
+interface VaultEntryRow {
+  id: string;
+  workspace_id: string;
+  origin: string;
+  username_hint: string;
+  ciphertext: string;
+  totp_ciphertext: string | null;
+  updated_at: string;
+}
 
-  constructor(dataDir: string) {
+const DEFAULT_OWNER_ID = "owner-local";
+
+export interface VaultCipherAdapter {
+  isAvailable(): boolean;
+  encrypt(plain: string): string;
+  decrypt(blob: string): string;
+}
+
+export class VaultStore {
+  private readonly dataDir: string;
+  private readonly legacyJsonPath: string;
+  private readonly legacyBackupPath: string;
+  private readonly injectedDatabase?: BrowzzerDatabasePort;
+  private readonly ownerId: string;
+  private readonly cipher?: VaultCipherAdapter;
+  private entries: StoredVaultEntry[] = [];
+  private migratedLegacyJson = false;
+
+  constructor(
+    dataDir: string,
+    opts?: {
+      database?: BrowzzerDatabasePort;
+      ownerId?: string;
+      cipher?: VaultCipherAdapter;
+    },
+  ) {
+    this.dataDir = dataDir;
+    this.injectedDatabase = opts?.database;
+    this.ownerId = opts?.ownerId ?? DEFAULT_OWNER_ID;
+    this.cipher = opts?.cipher;
     fs.mkdirSync(dataDir, { recursive: true });
-    this.filePath = path.join(dataDir, "browzzer-vault.json");
-    this.load();
+    this.legacyJsonPath = path.join(dataDir, "browzzer-vault.json");
+    this.legacyBackupPath = path.join(dataDir, "browzzer-vault.json.migrated.bak");
+    this.loadOrMigrate();
+    this.reencryptLegacyEntriesWhenAvailable();
+  }
+
+  private withDatabase<T>(fn: (db: BrowzzerDatabasePort) => T): T {
+    if (this.injectedDatabase) {
+      return fn(this.injectedDatabase);
+    }
+    const db = openBrowzzerDatabase({ dataDir: this.dataDir });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  isSqlBacked(): boolean {
+    return true;
+  }
+
+  hasMigratedLegacyJson(): boolean {
+    return this.migratedLegacyJson;
   }
 
   isEncryptionAvailable(): boolean {
+    if (this.cipher) {
+      try {
+        return this.cipher.isAvailable();
+      } catch {
+        return false;
+      }
+    }
     try {
       return safeStorage.isEncryptionAvailable();
     } catch {
@@ -39,45 +105,187 @@ export class VaultStore {
     }
   }
 
-  private load(): void {
+  private archiveLegacyJson(): void {
     try {
-      if (!fs.existsSync(this.filePath)) {
-        this.entries = [];
+      if (!fs.existsSync(this.legacyJsonPath)) return;
+      if (fs.existsSync(this.legacyBackupPath)) {
+        fs.unlinkSync(this.legacyJsonPath);
         return;
       }
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as StoredVaultEntry[];
-      if (Array.isArray(parsed)) {
-        this.entries = parsed.filter(
-          (e) =>
-            e &&
-            typeof e.id === "string" &&
-            typeof e.workspaceId === "string" &&
-            typeof e.origin === "string" &&
-            typeof e.username === "string" &&
-            typeof e.encryptedPassword === "string",
-        );
-      }
+      fs.renameSync(this.legacyJsonPath, this.legacyBackupPath);
     } catch {
-      this.entries = [];
+      try {
+        if (fs.existsSync(this.legacyJsonPath) && !fs.existsSync(this.legacyBackupPath)) {
+          fs.copyFileSync(this.legacyJsonPath, this.legacyBackupPath);
+          fs.unlinkSync(this.legacyJsonPath);
+        }
+      } catch {
+        // Non-fatal backup move failure; DB meta marker still prevents double import
+      }
     }
   }
 
-  private flush(): void {
+  private parseLegacyJsonFile(): StoredVaultEntry[] {
     try {
-      const tmp = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.entries, null, 2), { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmp, this.filePath);
+      if (!fs.existsSync(this.legacyJsonPath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(this.legacyJsonPath, "utf8")) as StoredVaultEntry[];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (e) =>
+          e &&
+          typeof e.id === "string" &&
+          typeof e.workspaceId === "string" &&
+          typeof e.origin === "string" &&
+          typeof e.username === "string" &&
+          typeof e.encryptedPassword === "string",
+      );
     } catch {
-      // Ignore write failures
+      return [];
     }
+  }
+
+  private mapRowToEntry(row: VaultEntryRow): StoredVaultEntry {
+    const parsedTime = Number(row.updated_at);
+    const updatedAt = Number.isFinite(parsedTime)
+      ? parsedTime
+      : Date.parse(row.updated_at) || Date.now();
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      origin: row.origin,
+      username: row.username_hint,
+      encryptedPassword: row.ciphertext,
+      ...(row.totp_ciphertext ? { encryptedTotp: row.totp_ciphertext } : {}),
+      updatedAt,
+    };
+  }
+
+  private loadOrMigrate(): void {
+    this.withDatabase((db) => {
+      const migratedRow = db.primary.get<{ value: string }>(
+        "SELECT value FROM browser_store_meta WHERE key = 'legacy_vault_json_migrated_at'",
+      );
+
+      const existingRows = db.primary.all<VaultEntryRow>(
+        `SELECT id, workspace_id, origin, username_hint, ciphertext, totp_ciphertext, updated_at
+         FROM vault_entries
+         WHERE owner_id = ?
+         ORDER BY CAST(updated_at AS INTEGER) DESC`,
+        this.ownerId,
+      );
+
+      if (existingRows.length > 0) {
+        this.entries = existingRows.map((r) => this.mapRowToEntry(r));
+        this.migratedLegacyJson = Boolean(migratedRow);
+        return;
+      }
+
+      if (!migratedRow && fs.existsSync(this.legacyJsonPath)) {
+        const legacyEntries = this.parseLegacyJsonFile();
+        const nowIso = new Date().toISOString();
+        db.transactionSync((tx) => {
+          for (const e of legacyEntries) {
+            tx.run(
+              `INSERT INTO vault_entries(
+                 id, owner_id, workspace_id, label, origin, username_hint,
+                 ciphertext, totp_ciphertext, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 workspace_id = excluded.workspace_id,
+                 label = excluded.label,
+                 origin = excluded.origin,
+                 username_hint = excluded.username_hint,
+                 ciphertext = excluded.ciphertext,
+                 totp_ciphertext = excluded.totp_ciphertext,
+                 updated_at = excluded.updated_at`,
+              e.id,
+              this.ownerId,
+              e.workspaceId,
+              e.origin,
+              e.origin,
+              e.username,
+              e.encryptedPassword,
+              e.encryptedTotp ?? null,
+              String(e.updatedAt || Date.now()),
+            );
+          }
+          tx.run(
+            `INSERT INTO browser_store_meta(key, value, updated_at)
+             VALUES ('legacy_vault_json_migrated_at', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            nowIso,
+            nowIso,
+          );
+        }, "immediate");
+
+        this.archiveLegacyJson();
+        this.migratedLegacyJson = true;
+        this.entries = legacyEntries;
+        return;
+      }
+
+      this.migratedLegacyJson = Boolean(migratedRow);
+      this.entries = [];
+    });
+  }
+
+  private flushAllEntries(): void {
+    if (this.injectedDatabase?.isClosed()) return;
+    this.withDatabase((db) => {
+      db.transactionSync((tx) => {
+        tx.run("DELETE FROM vault_entries WHERE owner_id = ?", this.ownerId);
+        for (const e of this.entries) {
+          tx.run(
+            `INSERT INTO vault_entries(
+               id, owner_id, workspace_id, label, origin, username_hint,
+               ciphertext, totp_ciphertext, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            e.id,
+            this.ownerId,
+            e.workspaceId,
+            e.origin,
+            e.origin,
+            e.username,
+            e.encryptedPassword,
+            e.encryptedTotp ?? null,
+            String(e.updatedAt),
+          );
+        }
+      }, "immediate");
+    });
   }
 
   private encrypt(plain: string): string {
-    if (this.isEncryptionAvailable()) {
-      const buf = safeStorage.encryptString(plain);
-      return buf.toString("base64");
+    if (!this.isEncryptionAvailable()) {
+      throw new Error("OS encryption is unavailable. Browzzer did not save the password or 2FA secret.");
     }
-    return `plain:${Buffer.from(plain, "utf8").toString("base64")}`;
+    if (this.cipher) {
+      return this.cipher.encrypt(plain);
+    }
+    const buf = safeStorage.encryptString(plain);
+    return buf.toString("base64");
+  }
+
+  private reencryptLegacyEntriesWhenAvailable(): void {
+    if (!this.isEncryptionAvailable()) return;
+    let changed = false;
+    for (const entry of this.entries) {
+      if (entry.encryptedPassword.startsWith("plain:")) {
+        const plain = this.decrypt(entry.encryptedPassword);
+        if (plain) {
+          entry.encryptedPassword = this.encrypt(plain);
+          changed = true;
+        }
+      }
+      if (entry.encryptedTotp?.startsWith("plain:")) {
+        const plain = this.decrypt(entry.encryptedTotp);
+        if (plain) {
+          entry.encryptedTotp = this.encrypt(plain);
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.flushAllEntries();
   }
 
   private decrypt(blob: string): string {
@@ -88,6 +296,9 @@ export class VaultStore {
       return "";
     }
     try {
+      if (this.cipher) {
+        return this.cipher.decrypt(blob);
+      }
       const buf = Buffer.from(blob, "base64");
       return safeStorage.decryptString(buf);
     } catch {
@@ -132,14 +343,14 @@ export class VaultStore {
     if (!trimmed) {
       delete found.encryptedTotp;
       found.updatedAt = Date.now();
-      this.flush();
+      this.flushAllEntries();
       return true;
     }
     const parsed = parseTotpInput(trimmed);
     if (!parsed) return false;
     found.encryptedTotp = this.encrypt(parsed);
     found.updatedAt = Date.now();
-    this.flush();
+    this.flushAllEntries();
     return true;
   }
 
@@ -224,7 +435,7 @@ export class VaultStore {
       }
     }
     if (added > 0 || updated > 0) {
-      this.flush();
+      this.flushAllEntries();
     }
     return { added, updated };
   }
@@ -240,7 +451,7 @@ export class VaultStore {
     if (existing) {
       existing.encryptedPassword = encryptedPassword;
       existing.updatedAt = now;
-      this.flush();
+      this.flushAllEntries();
       return {
         id: existing.id,
         workspaceId: existing.workspaceId,
@@ -258,7 +469,7 @@ export class VaultStore {
       updatedAt: now,
     };
     this.entries.unshift(created);
-    this.flush();
+    this.flushAllEntries();
     return {
       id: created.id,
       workspaceId: created.workspaceId,
@@ -307,7 +518,7 @@ export class VaultStore {
     const before = this.entries.length;
     this.entries = this.entries.filter((e) => e.id !== entryId);
     if (this.entries.length === before) return false;
-    this.flush();
+    this.flushAllEntries();
     return true;
   }
 
@@ -315,7 +526,7 @@ export class VaultStore {
     const before = this.entries.length;
     this.entries = this.entries.filter((e) => e.workspaceId !== workspaceId);
     if (this.entries.length !== before) {
-      this.flush();
+      this.flushAllEntries();
     }
   }
 }

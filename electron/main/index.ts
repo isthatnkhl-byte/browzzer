@@ -28,12 +28,10 @@ import {
   type PendingPermissionPrompt,
   type PendingVaultSavePrompt,
   type PermissionDecision,
+  type QuickGoogleLoginPrompt,
   type SitePermissionKind,
 } from "../../shared/types";
-import { AiAgentLoop } from "./agent/aiLoop";
-import { AgentRateLimiter } from "./agent/rateLimiter";
-import { ToolExecutor } from "./agent/toolExecutor";
-import { UserRequestsManager } from "./agent/userRequests";
+import { createBrowzzerApplication, createDesktopShellState, type DesktopShellState } from "./composition";
 import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine";
 import { AppUpdater } from "./browser/appUpdater";
 import { AutofillPopoverController, generateStrongPassword } from "./browser/autofillPopover";
@@ -82,7 +80,6 @@ import {
 } from "./browser/osIntegration";
 import {
   buildStudioUrl,
-  DocumentStudioStore,
   isStudioSupportedDocument,
   loadStudioDocument,
   summarizeDocumentWithAi,
@@ -92,9 +89,7 @@ import {
 import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { SmtcService } from "./smtc/smtcService";
-import { AppStore } from "./storage/appStore";
 import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
-import { VaultStore } from "./storage/vaultStore";
 import { shouldUseStrictWebRtc } from "./network/leakGuard";
 import { VpnManager } from "./network/vpnManager";
 
@@ -107,13 +102,23 @@ export function normalizeUserAgentHeader(raw: string): string {
     .trim();
 }
 
+const reservedDownloadPaths = new Set<string>();
+
+function normalizeDownloadPathForCompare(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function resolveUniqueDownloadPath(downloadsDir: string, rawFilename: string): string {
   const safeName =
     path.basename(rawFilename || "download").replace(/[<>:"/\\|?*]/g, "_") || "download";
   const parsed = path.parse(safeName);
   let candidate = path.join(downloadsDir, safeName);
   let counter = 1;
-  while (fs.existsSync(candidate)) {
+  while (
+    fs.existsSync(candidate) ||
+    reservedDownloadPaths.has(normalizeDownloadPathForCompare(candidate))
+  ) {
     candidate = path.join(downloadsDir, `${parsed.name} (${counter})${parsed.ext}`);
     counter += 1;
   }
@@ -144,24 +149,53 @@ function resolveRuntimeAppVersion(): string {
   return app.getVersion();
 }
 
-let mainWindow: BrowserWindow | null = null;
-let uiView: WebContentsView | null = null;
-let ytMusicView: WebContentsView | null = null;
-let ytMusicOpen = false;
-let pendingLaunchUrl: string | null = extractDeepLinkTargetFromArgv(process.argv);
-let openDeepLinkTarget: ((targetUrl: string) => void) | null = null;
-
 const IS_INCOGNITO_PROCESS = process.argv.includes("--incognito");
 const INCOGNITO_TMP_PREFIX = "browzzer-incog-proc-";
 
 function readIncognitoBaselineSettings(defaultUserDataDir: string): Partial<import("../../shared/types").BrowserSettings> | undefined {
   try {
-    const storeFile = path.join(defaultUserDataDir, "browzzer-data", "browzzer-store.json");
-    if (!fs.existsSync(storeFile)) return undefined;
-    const raw = JSON.parse(fs.readFileSync(storeFile, "utf8")) as {
-      settings?: Record<string, unknown>;
-    };
-    const s = raw?.settings;
+    const dataRoot = path.join(defaultUserDataDir, "browzzer-data");
+    const dbPath = path.join(dataRoot, "browzzer.db");
+    let rawSettings: Record<string, unknown> | undefined;
+
+    if (fs.existsSync(dbPath)) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+          const row = db
+            .prepare("SELECT payload_json FROM browser_store_domains WHERE domain_key = 'settings'")
+            .get() as { payload_json?: string } | undefined;
+          if (row?.payload_json) {
+            const parsed = JSON.parse(row.payload_json) as { settings?: Record<string, unknown> };
+            rawSettings = parsed.settings;
+          }
+        } finally {
+          db.close();
+        }
+      } catch {
+        // Fall back to legacy JSON files if SQLite db is unavailable or initializing
+      }
+    }
+
+    if (!rawSettings) {
+      const storeFile = path.join(dataRoot, "browzzer-store.json");
+      const backupFile = path.join(dataRoot, "browzzer-store.json.migrated.bak");
+      const jsonPath = fs.existsSync(storeFile)
+        ? storeFile
+        : fs.existsSync(backupFile)
+          ? backupFile
+          : null;
+      if (jsonPath) {
+        const raw = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as {
+          settings?: Record<string, unknown>;
+        };
+        rawSettings = raw?.settings;
+      }
+    }
+
+    const s = rawSettings;
     if (!s || typeof s !== "object") return undefined;
     return {
       searchEngine:
@@ -206,25 +240,6 @@ function cleanupStaleIncognitoTempDirs(): void {
 }
 
 const PERSISTENT_TUNNELS_DIR = path.join(app.getPath("userData"), "browzzer-data", "tunnels");
-let activeVpnShutdown: (() => Promise<void>) | null = null;
-let activeVpnLoginHandler:
-  | ((
-      event: electron.Event,
-      authInfo: { isProxy?: boolean; host?: string; port?: number },
-      callback: (username?: string, password?: string) => void,
-      callerSession?: electron.Session,
-    ) => boolean)
-  | null = null;
-
-let incognitoTempUserDataDir: string | null = null;
-let incognitoBaselineSettings: Partial<import("../../shared/types").BrowserSettings> | undefined;
-if (IS_INCOGNITO_PROCESS) {
-  incognitoBaselineSettings = readIncognitoBaselineSettings(app.getPath("userData"));
-  incognitoTempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), INCOGNITO_TMP_PREFIX));
-  app.setPath("userData", incognitoTempUserDataDir);
-} else {
-  cleanupStaleIncognitoTempDirs();
-}
 
 function launchDetachedIncognitoProcess(): void {
   const spec = buildIncognitoSpawnSpec({
@@ -241,14 +256,24 @@ function launchDetachedIncognitoProcess(): void {
   child.unref();
 }
 
-function createAppWindow(): void {
+function createAppWindow(shellState: DesktopShellState): void {
+  let mainWindow: BrowserWindow | null = null;
+  let uiView: WebContentsView | null = null;
+  let ytMusicView: WebContentsView | null = null;
+  let ytMusicOpen = false;
   const dataDir = path.join(app.getPath("userData"), "browzzer-data");
-  const store = IS_INCOGNITO_PROCESS
-    ? new AppStore(dataDir, { ephemeral: true, initialSettings: incognitoBaselineSettings })
-    : new AppStore(dataDir);
-  const vault = new VaultStore(dataDir);
   const ipc = new IpcGatekeeper();
   ipc.registerHandlers();
+  const appRuntime = createBrowzzerApplication({
+    dataDir,
+    ephemeral: IS_INCOGNITO_PROCESS,
+    initialSettings: shellState.incognitoBaselineSettings,
+    onUserRequestsChanged: (requests) => {
+      ipc.publishState("chat.userRequests", { requests });
+    },
+  });
+  const { store, vault, docStudioStore, userRequests } = appRuntime;
+  shellState.activeRuntimeShutdown = () => appRuntime.shutdown(5_000);
 
   const smtc = new SmtcService({
     onStateChanged: (state) => ipc.publishState("smtc.state", state),
@@ -269,6 +294,7 @@ function createAppWindow(): void {
         : "#f4f3f6",
     title: IS_INCOGNITO_PROCESS ? "Browzzer — Incognito" : "Browzzer",
   });
+  shellState.mainWindow = mainWindow;
 
   // Isolated Chrome UI shell WebContentsView layer
   uiView = new WebContentsView({
@@ -322,7 +348,10 @@ function createAppWindow(): void {
   }
   uiView.setBackgroundColor(store.getSettings().theme === "dark" ? "#101116" : "#f5f5f7");
   mainWindow.contentView.addChildView(uiView);
-  ipc.attachShell(uiView.webContents);
+  ipc.attachShell(uiView.webContents, {
+    trustedDistDir: shellDistDir,
+    devShellOrigin,
+  });
   const popoverPreloadPath = path.join(__dirname, "../preload/popoverPreload.js");
   const tabHoverPreview = new TabHoverPreviewController(mainWindow);
   const siteInfoPopover = new SiteInfoPopoverController(mainWindow, popoverPreloadPath);
@@ -340,16 +369,17 @@ function createAppWindow(): void {
 
   let lastUiWidth = 0;
   let lastUiHeight = 0;
-  const syncUiBounds = () => {
-    if (!mainWindow || !uiView) return;
+  const syncUiBounds = (force = false) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !uiView) return;
     const { width, height } = mainWindow.getContentBounds();
-    if (width === lastUiWidth && height === lastUiHeight) return;
+    if (width <= 0 || height <= 0) return;
+    if (!force && width === lastUiWidth && height === lastUiHeight) return;
     lastUiWidth = width;
     lastUiHeight = height;
     uiView.setBounds({ x: 0, y: 0, width, height });
   };
-  syncUiBounds();
-  mainWindow.on("resize", syncUiBounds);
+  syncUiBounds(true);
+  mainWindow.on("resize", () => syncUiBounds(false));
 
   const adblock = new AdblockEngine({
     enabled: store.getSettings().adblockEnabled,
@@ -412,8 +442,8 @@ function createAppWindow(): void {
   adblock.setOnionLocationListener((wcId, onionUrl, pageUrl) => {
     tabPool?.setOnionLocationForWebContents(wcId, onionUrl, pageUrl);
   });
-  activeVpnShutdown = () => vpnManager.shutdownAll();
-  activeVpnLoginHandler = (ev, authInfo, cb, callerSession) =>
+  shellState.activeVpnShutdown = () => vpnManager.shutdownAll();
+  shellState.activeVpnLoginHandler = (ev, authInfo, cb, callerSession) =>
     vpnManager.proxyAuth.handleAppLogin(ev, authInfo, cb, callerSession);
   let tabsRestored = false;
   let incognitoActive = IS_INCOGNITO_PROCESS;
@@ -433,6 +463,10 @@ function createAppWindow(): void {
       : store.getDownloads();
   let pendingWorkspaceSetup: { workspaceId: string; previousWorkspaceId: string } | null = null;
   let pendingVaultSave: PendingVaultSavePrompt | null = null;
+  let quickLoginPrompt: QuickGoogleLoginPrompt | null = null;
+  const dismissedQuickLoginOrigins = new Set<string>();
+  const pendingGoogleContinueByTab = new Map<string, { email: string; expiresAt: number }>();
+  const interactiveGoogleConnectTabIds = new Set<string>();
   let pendingPermission: {
     prompt: PendingPermissionPrompt;
     resolve: (allow: boolean) => void;
@@ -452,11 +486,36 @@ function createAppWindow(): void {
 
   const publishWindowState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    const full = mainWindow.isFullScreen();
+    if (!full && isHtmlFullscreen) {
+      isHtmlFullscreen = false;
+    }
     ipc.publishState("window.state", {
-      isFullscreen: mainWindow.isFullScreen(),
+      isFullscreen: full,
       isHtmlFullscreen,
       isMaximized: mainWindow.isMaximized(),
     });
+  };
+
+  let transitionSettleTimers: Array<ReturnType<typeof setTimeout>> = [];
+  const syncWindowAfterTransition = (forceClearHtmlFullscreen = false) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (forceClearHtmlFullscreen) {
+      isHtmlFullscreen = false;
+    }
+    for (const t of transitionSettleTimers) clearTimeout(t);
+    transitionSettleTimers = [];
+
+    const runSync = () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      syncUiBounds(true);
+      tabPool?.relayout();
+      publishWindowState();
+    };
+    runSync();
+    // Windows frameless windows settle final workArea/DPI bounds asynchronously after leaving fullscreen/maximize
+    transitionSettleTimers.push(setTimeout(runSync, 60));
+    transitionSettleTimers.push(setTimeout(runSync, 180));
   };
 
   const publishUiCommand = (
@@ -485,10 +544,17 @@ function createAppWindow(): void {
   });
   ipc.publishState("update.state", appUpdater.getState());
 
-  mainWindow.on("enter-full-screen", publishWindowState);
-  mainWindow.on("leave-full-screen", publishWindowState);
-  mainWindow.on("maximize", publishWindowState);
-  mainWindow.on("unmaximize", publishWindowState);
+  mainWindow.on("enter-full-screen", () => syncWindowAfterTransition(false));
+  mainWindow.on("leave-full-screen", () => {
+    const active = tabPool?.getActiveTab();
+    const wc = active?.view?.webContents;
+    if (isHtmlFullscreen && wc && !wc.isDestroyed()) {
+      void wc.executeJavaScript("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{})", true).catch(() => {});
+    }
+    syncWindowAfterTransition(true);
+  });
+  mainWindow.on("maximize", () => syncWindowAfterTransition(false));
+  mainWindow.on("unmaximize", () => syncWindowAfterTransition(false));
   mainWindow.on("app-command", (_ev, cmd) => {
     const active = tabPool?.getActiveTab();
     if (!active) return;
@@ -552,6 +618,28 @@ function createAppWindow(): void {
     });
   };
 
+  const publishProfileState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const snap = store.getGoogleProfileState();
+    const activeTab = tabPool?.getActiveTab();
+    const activePrompt =
+      quickLoginPrompt &&
+      activeTab &&
+      quickLoginPrompt.tabId === activeTab.id &&
+      snap.accounts.length > 0 &&
+      !isIncognitoWorkspace(activeTab.workspaceId)
+        ? quickLoginPrompt
+        : null;
+    if (quickLoginPrompt && !activePrompt && !activeTab) {
+      quickLoginPrompt = null;
+    }
+    ipc.publishState("profile.state", {
+      accounts: snap.accounts,
+      activeAccountId: snap.activeAccountId,
+      quickLoginPrompt: activePrompt,
+    });
+  };
+
   const publishPermissionsState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const activeWsId = getEffectiveWorkspaceId();
@@ -594,6 +682,7 @@ function createAppWindow(): void {
     ipc.publishState("history.state", { history: store.getHistory(activeWsId) });
     publishBrowseTime();
     publishVaultState();
+    publishProfileState();
     publishPermissionsState();
     publishSessionsState();
     publishTabsAndAdblock();
@@ -608,6 +697,9 @@ function createAppWindow(): void {
   };
 
   const handleWillDownload = (_ev: any, item: DownloadItem, webContents?: electron.WebContents) => {
+    if ((item as unknown as { __bwzQuarantineClaimed?: boolean }).__bwzQuarantineClaimed) {
+      return;
+    }
     const id = crypto.randomUUID();
     const filename = item.getFilename();
     const url = item.getURL();
@@ -617,16 +709,21 @@ function createAppWindow(): void {
         (webContents && webContents.session === getIncognitoSession()),
     );
     let savePath = resolveUniqueDownloadPath(app.getPath("downloads"), filename);
-    if (store.getSettings(getEffectiveWorkspaceId()).askDownloadLocation && mainWindow && !mainWindow.isDestroyed()) {
+    reservedDownloadPaths.add(normalizeDownloadPathForCompare(savePath));
+    const downloadWorkspaceId = dlTab?.workspaceId ?? getEffectiveWorkspaceId();
+    if (store.getSettings(downloadWorkspaceId).askDownloadLocation && mainWindow && !mainWindow.isDestroyed()) {
       const chosen = dialog.showSaveDialogSync(mainWindow, {
         title: "Save File As",
         defaultPath: savePath,
       });
       if (!chosen) {
+        reservedDownloadPaths.delete(normalizeDownloadPathForCompare(savePath));
         item.cancel();
         return;
       }
+      reservedDownloadPaths.delete(normalizeDownloadPathForCompare(savePath));
       savePath = chosen;
+      reservedDownloadPaths.add(normalizeDownloadPathForCompare(savePath));
     }
     item.setSavePath(savePath);
     activeDownloads.set(id, item);
@@ -679,6 +776,7 @@ function createAppWindow(): void {
     item.on("updated", () => emitDownload("progressing"));
     item.once("done", (_e, state) => {
       activeDownloads.delete(id);
+      reservedDownloadPaths.delete(normalizeDownloadPathForCompare(savePath));
       emitDownload(
         state === "completed"
           ? "completed"
@@ -1076,13 +1174,35 @@ function createAppWindow(): void {
     },
     onActiveTabChanged: (prevTabId, nextTabId) => {
       void handleActiveTabChangedForAutoPip(prevTabId, nextTabId);
+      if (quickLoginPrompt && quickLoginPrompt.tabId !== nextTabId) {
+        quickLoginPrompt = null;
+        publishProfileState();
+      }
     },
-    onTabsChanged: publishTabsAndAdblock,
+    onTabsChanged: () => {
+      publishTabsAndAdblock();
+      if (quickLoginPrompt && !tabPool.getTab(quickLoginPrompt.tabId)) {
+        quickLoginPrompt = null;
+        publishProfileState();
+      }
+    },
     onLastIncognitoTabClosed: () => {
       void closeIncognitoSession();
     },
     onNavigationCommitted: (tabId, url, title) => {
       const wsId = tabPool.getTab(tabId)?.workspaceId;
+      if (quickLoginPrompt && quickLoginPrompt.tabId === tabId) {
+        try {
+          const newOrigin = new URL(url).origin;
+          if (newOrigin !== quickLoginPrompt.origin) {
+            quickLoginPrompt = null;
+            publishProfileState();
+          }
+        } catch {
+          quickLoginPrompt = null;
+          publishProfileState();
+        }
+      }
       if (isIncognitoWorkspace(wsId)) return;
       store.recordHistory(url, title, wsId);
       if (!wsId || wsId === getEffectiveWorkspaceId()) {
@@ -1113,7 +1233,7 @@ function createAppWindow(): void {
       if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen() !== entering) {
         mainWindow.setFullScreen(entering);
       }
-      publishWindowState();
+      syncWindowAfterTransition(!entering);
     },
     onShortcutInput: (_tabId, input) => handleShortcutInput(input),
     onBrowseTimeTick: (domain, durationMs, faviconUrl, workspaceId) => {
@@ -1153,6 +1273,54 @@ function createAppWindow(): void {
             tab.setPwaCandidate(cand);
           }
         });
+        const pendingContinue = pendingGoogleContinueByTab.get(tab.id);
+        if (pendingContinue && pendingContinue.expiresAt > Date.now()) {
+          try {
+            const parsed = new URL(pageUrl);
+            if (parsed.hostname.toLowerCase() === "accounts.google.com") {
+              const savedGoogleCreds = vault
+                .findForOrigin(tab.workspaceId, "https://accounts.google.com")
+                .find((entry) => entry.username.toLowerCase() === pendingContinue.email.toLowerCase());
+              wc.send("browzzer:trigger-google-continue", {
+                email: pendingContinue.email,
+                password: savedGoogleCreds?.password,
+              });
+            }
+          } catch {
+            // Ignore malformed URL
+          }
+        } else if (pendingContinue) {
+          pendingGoogleContinueByTab.delete(tab.id);
+        }
+        if (interactiveGoogleConnectTabIds.has(tab.id)) {
+          try {
+            const parsed = new URL(pageUrl);
+            const host = parsed.hostname.toLowerCase();
+            if (host === "myaccount.google.com" || host === "mail.google.com" || host === "accounts.google.com") {
+              void wc
+                .executeJavaScript(
+                  `(() => {
+                    const attrEl = document.querySelector('[data-email],[data-identifier]');
+                    const attrVal = attrEl?.getAttribute('data-email') || attrEl?.getAttribute('data-identifier') || '';
+                    if (/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(attrVal)) return attrVal;
+                    const textMatch = (document.body?.innerText || '').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
+                    return textMatch ? textMatch[0] : '';
+                  })()`,
+                  true,
+                )
+                .then((foundEmail: unknown) => {
+                  if (typeof foundEmail === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(foundEmail.trim())) {
+                    store.addGoogleAccount({ email: foundEmail.trim(), makeActive: true });
+                    interactiveGoogleConnectTabIds.delete(tab.id);
+                    publishProfileState();
+                  }
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // Ignore malformed URL
+          }
+        }
       }
     },
     onPeekStateChanged: (peekState) => {
@@ -1462,9 +1630,9 @@ function createAppWindow(): void {
     }
 
     if (input.key === "Escape") {
-      if (isHtmlFullscreen) {
+      if (isHtmlFullscreen || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen())) {
         const wc = active?.view?.webContents;
-        if (wc && !wc.isDestroyed()) {
+        if (isHtmlFullscreen && wc && !wc.isDestroyed()) {
           void wc
             .executeJavaScript("document.exitFullscreen().catch(()=>{})", true)
             .catch(() => {});
@@ -1472,8 +1640,7 @@ function createAppWindow(): void {
         if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
           mainWindow.setFullScreen(false);
         }
-        isHtmlFullscreen = false;
-        publishWindowState();
+        syncWindowAfterTransition(true);
         return true;
       }
       if (findState.visible) {
@@ -1629,24 +1796,25 @@ function createAppWindow(): void {
     syncExtensionsToSession(session.defaultSession);
   }
 
-  const rateLimiter = new AgentRateLimiter(store);
-  const userRequests = new UserRequestsManager(rateLimiter, (requests) => {
-    ipc.publishState("chat.userRequests", { requests });
-  });
-  const toolExecutor = new ToolExecutor({
+  const { aiLoop } = appRuntime.attachAgent({
     tabPool,
-    userRequests,
-    rateLimiter,
-    getSettings: () => store.getSettings(),
-  });
-  const aiLoop = new AiAgentLoop({
-    tabPool,
-    toolExecutor,
-    rateLimiter,
-    getSettings: () => store.getSettings(),
-    onStateChanged: (chatState) => {
+    onChatStateChanged: (chatState) => {
+      appRuntime.keepAwake.set(chatState.status === "running");
       ipc.publishState("chat.state", chatState);
     },
+  });
+  appRuntime.registerBootStage("storage:ready", () => {
+    void store.getSettings();
+  });
+  appRuntime.registerBootStage(
+    "agent:attached",
+    () => {
+      appRuntime.keepAwake.set(aiLoop.getState().status === "running");
+    },
+    { after: ["storage:ready"] },
+  );
+  void appRuntime.boot().catch((err) => {
+    appRuntime.failureLog.record("app_boot", err);
   });
 
   // Wire dendrite-invoke command handlers
@@ -2204,12 +2372,16 @@ function createAppWindow(): void {
   // Local Encrypted Password Vault
   ipc.handle("vault:save-pending", (p) => {
     if (!pendingVaultSave || pendingVaultSave.id !== p.promptId) return { ok: false };
-    vault.upsertEntry(
-      pendingVaultSave.workspaceId,
-      pendingVaultSave.origin,
-      pendingVaultSave.username,
-      pendingVaultSave.password,
-    );
+    try {
+      vault.upsertEntry(
+        pendingVaultSave.workspaceId,
+        pendingVaultSave.origin,
+        pendingVaultSave.username,
+        pendingVaultSave.password,
+      );
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Unable to save password." };
+    }
     pendingVaultSave = null;
     publishVaultState();
     return { ok: true };
@@ -2256,9 +2428,13 @@ function createAppWindow(): void {
     password: generateStrongPassword(18),
   }));
   ipc.handle("vault:set-totp", (p) => {
-    const ok = vault.setTotpSecret(p.entryId, p.totpSecretOrUri);
-    if (ok) publishVaultState();
-    return { ok };
+    try {
+      const ok = vault.setTotpSecret(p.entryId, p.totpSecretOrUri);
+      if (ok) publishVaultState();
+      return { ok };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Unable to save 2FA secret." };
+    }
   });
   ipc.handle("vault:copy-totp", (p) => {
     const totp = vault.getTotpCode(p.entryId);
@@ -2713,6 +2889,39 @@ function createAppWindow(): void {
     }
   };
 
+  const onLoginDetectedFromTab = (
+    event: Electron.IpcMainEvent,
+    payload: { origin?: string; title?: string; hasGoogleSso?: boolean; hasLoginForm?: boolean },
+  ) => {
+    const sourceTab = tabPool.findTabByWebContents(event.sender);
+    if (!sourceTab || isIncognitoWorkspace(sourceTab.workspaceId) || !payload?.origin) return;
+    if (store.getSettings(sourceTab.workspaceId).quickGoogleLoginEnabled === false) return;
+    if (tabPool.getActiveTab()?.id !== sourceTab.id) return;
+    const snap = store.getGoogleProfileState();
+    if (snap.accounts.length === 0) return;
+    if (dismissedQuickLoginOrigins.has(payload.origin)) return;
+    try {
+      const parsed = new URL(payload.origin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+      if (parsed.hostname.toLowerCase() === "accounts.google.com") {
+        const pendingContinue = pendingGoogleContinueByTab.get(sourceTab.id);
+        if (pendingContinue && pendingContinue.expiresAt > Date.now()) {
+          return;
+        }
+      }
+    } catch {
+      return;
+    }
+    quickLoginPrompt = {
+      tabId: sourceTab.id,
+      origin: payload.origin,
+      title: (payload.title || payload.origin).slice(0, 120),
+      hasGoogleSso: Boolean(payload.hasGoogleSso),
+      hasLoginForm: Boolean(payload.hasLoginForm),
+    };
+    publishProfileState();
+  };
+
   ipcMain.on("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
   ipcMain.on("browzzer:peek-open", onPeekOpenFromTab);
   ipcMain.on("browzzer:username-observed", onUsernameObservedFromTab);
@@ -2722,6 +2931,7 @@ function createAppWindow(): void {
   ipcMain.on("browzzer:form-dirty", onFormDirtyFromTab);
   ipcMain.on("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
   ipcMain.on("browzzer:popover-action", onPopoverAction);
+  ipcMain.on("browzzer:login-detected", onLoginDetectedFromTab);
   mainWindow.once("closed", () => {
     ipcMain.removeListener("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
     ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
@@ -2732,6 +2942,92 @@ function createAppWindow(): void {
     ipcMain.removeListener("browzzer:form-dirty", onFormDirtyFromTab);
     ipcMain.removeListener("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
     ipcMain.removeListener("browzzer:popover-action", onPopoverAction);
+    ipcMain.removeListener("browzzer:login-detected", onLoginDetectedFromTab);
+  });
+
+  ipc.handle("profile:add-google", (p) => {
+    const account = store.addGoogleAccount({
+      email: p.email,
+      displayName: p.displayName,
+      makeActive: p.makeActive,
+    });
+    if (p.password?.trim()) {
+      const wsId = getEffectiveWorkspaceId();
+      if (!isIncognitoWorkspace(wsId)) {
+        const existing = vault.findForOrigin(wsId, "https://accounts.google.com");
+        if (!existing.some((e) => e.username.toLowerCase() === account.email.toLowerCase() && e.password === p.password)) {
+          try {
+            vault.upsertEntry(wsId, "https://accounts.google.com", account.email, p.password);
+          } catch {
+            // OS encryption unavailable; Google account still saved in profile list
+          }
+        }
+      }
+    }
+    publishProfileState();
+    publishVaultState();
+    return { ok: true, account };
+  });
+  ipc.handle("profile:connect-google-interactive", () => {
+    const wsId = getEffectiveWorkspaceId();
+    const tab = tabPool.createTab({
+      url: "https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/",
+      workspaceId: wsId,
+      focus: true,
+    });
+    interactiveGoogleConnectTabIds.add(tab.id);
+    return { ok: true, tabId: tab.id };
+  });
+  ipc.handle("profile:set-active", (p) => {
+    const ok = store.setActiveGoogleAccount(p.accountId);
+    publishProfileState();
+    return { ok };
+  });
+  ipc.handle("profile:remove", (p) => {
+    const ok = store.removeGoogleAccount(p.accountId);
+    if (store.getGoogleProfileState().accounts.length === 0) {
+      quickLoginPrompt = null;
+    }
+    publishProfileState();
+    return { ok };
+  });
+  ipc.handle("profile:continue-with-google", (p) => {
+    const targetTab = (p.tabId ? tabPool.getTab(p.tabId) : undefined) ?? tabPool.getActiveTab();
+    if (!targetTab) return { ok: false };
+    const snap = store.getGoogleProfileState();
+    const chosen =
+      (p.accountId ? snap.accounts.find((a) => a.id === p.accountId) : undefined) ??
+      snap.accounts.find((a) => a.id === snap.activeAccountId) ??
+      snap.accounts[0];
+    if (!chosen) return { ok: false };
+    store.setActiveGoogleAccount(chosen.id);
+    pendingGoogleContinueByTab.set(targetTab.id, {
+      email: chosen.email,
+      expiresAt: Date.now() + 90_000,
+    });
+    if (quickLoginPrompt && quickLoginPrompt.tabId === targetTab.id) {
+      dismissedQuickLoginOrigins.delete(quickLoginPrompt.origin);
+      quickLoginPrompt = null;
+    }
+    publishProfileState();
+    const googleCred = vault
+      .findForOrigin(targetTab.workspaceId, "https://accounts.google.com")
+      .find((entry) => entry.username.toLowerCase() === chosen.email.toLowerCase());
+    if (targetTab.view && !targetTab.view.webContents.isDestroyed()) {
+      targetTab.view.webContents.send("browzzer:trigger-google-continue", {
+        email: chosen.email,
+        password: googleCred?.password,
+      });
+      targetTab.view.webContents.focus();
+    }
+    return { ok: true };
+  });
+  ipc.handle("profile:dismiss-quick-login", (p) => {
+    const origin = p.origin ?? quickLoginPrompt?.origin;
+    if (origin) dismissedQuickLoginOrigins.add(origin);
+    quickLoginPrompt = null;
+    publishProfileState();
+    return { ok: true };
   });
 
   ipc.handle("incognito:open", () => {
@@ -3142,7 +3438,6 @@ function createAppWindow(): void {
     const downloadsRoot = path.resolve(app.getPath("downloads"));
     return resolved.startsWith(downloadsRoot + path.sep);
   };
-  const docStudioStore = new DocumentStudioStore(dataDir);
   ipc.handle("downloads:open-file", async (p) => {
     if (!p.savePath || !isAllowedDownloadFilePath(p.savePath)) {
       return { error: "Blocked untrusted download path" };
@@ -3549,8 +3844,11 @@ function createAppWindow(): void {
   });
 
   ipc.handle("chat:send", (p) => {
-    void aiLoop.sendUserMessage(p.prompt, p.tabId);
-    return { started: true };
+    const admitted = appRuntime.workAdmission.run(
+      () => aiLoop.sendUserMessage(p.prompt, p.tabId),
+      { lane: "interactive" },
+    );
+    return { started: Boolean(admitted) };
   });
   ipc.handle("chat:steer", (p) => {
     aiLoop.steer(p.instruction);
@@ -3574,13 +3872,15 @@ function createAppWindow(): void {
   });
   ipc.handle("window:toggle-fullscreen", () => {
     if (!mainWindow) return;
-    mainWindow.setFullScreen(!mainWindow.isFullScreen());
-    publishWindowState();
+    const next = !mainWindow.isFullScreen();
+    mainWindow.setFullScreen(next);
+    syncWindowAfterTransition(!next);
   });
   ipc.handle("window:set-fullscreen", (p) => {
     if (!mainWindow) return;
-    mainWindow.setFullScreen(Boolean(p.fullscreen));
-    publishWindowState();
+    const next = Boolean(p.fullscreen);
+    mainWindow.setFullScreen(next);
+    syncWindowAfterTransition(!next);
   });
   ipc.handle("window:close", () => mainWindow?.close());
 
@@ -3752,21 +4052,22 @@ function createAppWindow(): void {
     tabPool.createTab({ url: "browzzer://newtab", workspaceId: activeWsAtBoot, focus: true });
   }
   tabsRestored = !IS_INCOGNITO_PROCESS;
-  openDeepLinkTarget = (targetUrl: string) => {
+  shellState.openDeepLinkTarget = (targetUrl: string) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
     const wsId = getEffectiveWorkspaceId();
     tabPool.createTab({ url: targetUrl, workspaceId: wsId, focus: true });
   };
-  if (pendingLaunchUrl && !IS_INCOGNITO_PROCESS) {
-    const initialTarget = pendingLaunchUrl;
-    pendingLaunchUrl = null;
-    openDeepLinkTarget(initialTarget);
+  if (shellState.pendingLaunchUrl && !IS_INCOGNITO_PROCESS) {
+    const initialTarget = shellState.pendingLaunchUrl;
+    shellState.pendingLaunchUrl = null;
+    shellState.openDeepLinkTarget(initialTarget);
   }
   tabPool.switchWorkspace(activeWsAtBoot);
   tabPool.startHibernationSweep(() => store.getSettings().hibernationTimeoutMinutes * 60_000);
   publishActiveWorkspaceData();
+  publishProfileState();
   ipc.publishState("downloads.state", { downloads: store.getDownloads() });
   ipc.publishState("chat.state", aiLoop.getState());
   ipc.publishState("chat.userRequests", { requests: userRequests.listViews() });
@@ -3850,7 +4151,10 @@ function createAppWindow(): void {
   });
 
   mainWindow.on("closed", () => {
-    openDeepLinkTarget = null;
+    shellState.openDeepLinkTarget = null;
+    shellState.mainWindow = null;
+    shellState.uiView = null;
+    shellState.ytMusicView = null;
     if (pendingPermission) {
       clearTimeout(pendingPermission.timer);
       pendingPermission.resolve(false);
@@ -3879,16 +4183,31 @@ function createAppWindow(): void {
       clearTimeout(historyPublishTimer);
       historyPublishTimer = null;
     }
-    store.flushSync();
+    shellState.activeRuntimeShutdown = null;
+    void appRuntime.shutdown(5_000);
     mainWindow = null;
     uiView = null;
   });
 }
 
-const singleLock = IS_INCOGNITO_PROCESS ? true : app.requestSingleInstanceLock();
-if (!singleLock) {
-  app.quit();
-} else {
+function runMainProcess(): void {
+  const shellState = createDesktopShellState(extractDeepLinkTargetFromArgv(process.argv));
+  if (IS_INCOGNITO_PROCESS) {
+    shellState.incognitoBaselineSettings = readIncognitoBaselineSettings(app.getPath("userData"));
+    shellState.incognitoTempUserDataDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), INCOGNITO_TMP_PREFIX),
+    );
+    app.setPath("userData", shellState.incognitoTempUserDataDir);
+  } else {
+    cleanupStaleIncognitoTempDirs();
+  }
+
+  const singleLock = IS_INCOGNITO_PROCESS ? true : app.requestSingleInstanceLock();
+  if (!singleLock) {
+    app.quit();
+    return;
+  }
+
   // ── Chromium flags ─────────────────────────────────────────────────────
   // Network / DNS Resiliency: Map Spotify web app and UI asset hosts to verified
   // reachable Anycast IPs. Audio streaming hosts (spclient, audio-sp, Akamai) are
@@ -3913,52 +4232,39 @@ if (!singleLock) {
     "https://dns.google/dns-query{?dns} https://cloudflare-dns.com/dns-query{?dns}",
   );
 
-  // Touch events: required for Android/iOS mobile emulation mode.
-  // Tells Chromium to expose the touch event API (ontouchstart, TouchEvent,
-  // navigator.maxTouchPoints > 0) so mobile sites serve their touch-responsive UI.
   app.commandLine.appendSwitch("touch-events", "enabled");
-
-  // GPU / rendering — keep only well-tested stable flags
   app.commandLine.appendSwitch("enable-smooth-scrolling");
   app.commandLine.appendSwitch("enable-gpu-rasterization");
   app.commandLine.appendSwitch("enable-zero-copy");
   app.commandLine.appendSwitch("ignore-gpu-blocklist");
-
-  // Audio / Media
-  // no-user-gesture-required: lets Spotify/YouTube resume playback
-  // programmatically without needing a fresh user click every time.
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
-
   app.commandLine.appendSwitch(
     "enable-features",
     [
       "ThreadedScrollPercentBasedScrolling",
       "ScrollableAreaSmoothScroll",
       "CanvasOopRasterization",
+      "WebRtcHideLocalIpsWithMdns",
     ].join(","),
   );
   app.commandLine.appendSwitch(
     "disable-features",
-    [
-      // Prevents Windows OS SMTC / hardware keyboard media keys from ghost-firing
-      // "nexttrack" commands that skip songs automatically.
-      "HardwareMediaKeyHandling",
-    ].join(","),
+    ["HardwareMediaKeyHandling", "Dtls13", "WebRtcPqcForDtls"].join(","),
   );
 
   app.on("second-instance", (_event, argv) => {
     const target = extractDeepLinkTargetFromArgv(argv);
     if (target) {
-      if (openDeepLinkTarget) {
-        openDeepLinkTarget(target);
+      if (shellState.openDeepLinkTarget) {
+        shellState.openDeepLinkTarget(target);
       } else {
-        pendingLaunchUrl = target;
+        shellState.pendingLaunchUrl = target;
       }
       return;
     }
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+    if (shellState.mainWindow) {
+      if (shellState.mainWindow.isMinimized()) shellState.mainWindow.restore();
+      shellState.mainWindow.focus();
     }
   });
 
@@ -3966,19 +4272,19 @@ if (!singleLock) {
     event.preventDefault();
     const target = extractDeepLinkTargetFromArgv(["browzzer", filePath]);
     if (!target) return;
-    if (openDeepLinkTarget) {
-      openDeepLinkTarget(target);
+    if (shellState.openDeepLinkTarget) {
+      shellState.openDeepLinkTarget(target);
     } else {
-      pendingLaunchUrl = target;
+      shellState.pendingLaunchUrl = target;
     }
   });
 
   app.on("open-url", (event, url) => {
     event.preventDefault();
-    if (openDeepLinkTarget) {
-      openDeepLinkTarget(url);
+    if (shellState.openDeepLinkTarget) {
+      shellState.openDeepLinkTarget(url);
     } else {
-      pendingLaunchUrl = url;
+      shellState.pendingLaunchUrl = url;
     }
   });
 
@@ -4001,9 +4307,6 @@ if (!singleLock) {
       const wvc = (electron as unknown as { components?: { whenReady(): Promise<void> } })
         .components;
       if (wvc && typeof wvc.whenReady === "function") {
-        // Ensure Widevine CDM is fully registered before creating tabs and sessions.
-        // If Widevine is not ready, Spotify/Netflix play only the 10-second unencrypted preview
-        // and then halt with "Spotify can't play this right now".
         await wvc.whenReady().catch((err) => {
           console.warn("[Browzzer] Widevine CDM initialization warning:", err);
         });
@@ -4011,12 +4314,12 @@ if (!singleLock) {
     } catch {
       // Continue even if optional CDM initialization fails offline
     }
-    createAppWindow();
+    createAppWindow(shellState);
     app.on("login", (event, webContents, _details, authInfo, callback) => {
-      activeVpnLoginHandler?.(event, authInfo, callback, webContents?.session);
+      shellState.activeVpnLoginHandler?.(event, authInfo, callback, webContents?.session);
     });
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createAppWindow();
+      if (BrowserWindow.getAllWindows().length === 0) createAppWindow(shellState);
     });
   });
 
@@ -4027,15 +4330,16 @@ if (!singleLock) {
     quitFlushDone = true;
     void Promise.race([
       Promise.allSettled([
-        activeVpnShutdown ? activeVpnShutdown() : Promise.resolve(),
+        shellState.activeRuntimeShutdown ? shellState.activeRuntimeShutdown() : Promise.resolve(),
+        shellState.activeVpnShutdown ? shellState.activeVpnShutdown() : Promise.resolve(),
         flushTouchedWorkspaceSessions(),
         clearAndRotateIncognitoSession(),
       ]),
       new Promise<void>((resolve) => setTimeout(resolve, 650)),
     ]).finally(() => {
-      if (incognitoTempUserDataDir) {
+      if (shellState.incognitoTempUserDataDir) {
         try {
-          fs.rmSync(incognitoTempUserDataDir, { recursive: true, force: true });
+          fs.rmSync(shellState.incognitoTempUserDataDir, { recursive: true, force: true });
         } catch {
           // Will be swept on next launch if Chromium still holds a lock until exit
         }
@@ -4045,9 +4349,9 @@ if (!singleLock) {
   });
 
   app.on("will-quit", () => {
-    if (incognitoTempUserDataDir) {
+    if (shellState.incognitoTempUserDataDir) {
       try {
-        fs.rmSync(incognitoTempUserDataDir, { recursive: true, force: true });
+        fs.rmSync(shellState.incognitoTempUserDataDir, { recursive: true, force: true });
       } catch {
         // Best-effort cleanup
       }
@@ -4058,3 +4362,5 @@ if (!singleLock) {
     if (process.platform !== "darwin") app.quit();
   });
 }
+
+runMainProcess();

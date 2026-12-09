@@ -161,6 +161,7 @@ vi.mock("electron", () => {
 });
 
 import { AppStore } from "../electron/main/storage/appStore";
+import { openBrowzzerDatabase } from "../electron/main/storage/database";
 import { VaultStore } from "../electron/main/storage/vaultStore";
 import { TabPoolManager } from "../electron/main/browser/tabManager";
 import type { AdblockEngine } from "../electron/main/browser/adblockEngine";
@@ -188,13 +189,20 @@ describe("Workspace Persistence, Un-deletable General & Favorites", () => {
     expect(store1.deleteWorkspace("ws-general")).toEqual({ ok: false, newActiveId: null });
     expect(store1.getWorkspaces().workspaces.some((w) => w.id === "ws-general")).toBe(true);
 
-    // Simulate legacy store file where ws-general was removed
+    // Simulate persisted DB state where ws-general was removed
     store1.flushSync();
-    const storeFile = path.join(dir, "browzzer-store.json");
-    const raw = JSON.parse(fs.readFileSync(storeFile, "utf8"));
-    raw.workspaces = raw.workspaces.filter((w: { id: string }) => w.id !== "ws-general");
-    raw.activeWorkspaceId = raw.workspaces[0].id;
-    fs.writeFileSync(storeFile, JSON.stringify(raw, null, 2), "utf8");
+    const db = openBrowzzerDatabase({ dataDir: dir });
+    const row = db.primary.get<{ payload_json: string }>(
+      "SELECT payload_json FROM browser_store_domains WHERE domain_key = 'workspaces'",
+    );
+    const filtered = (JSON.parse(row!.payload_json) as Array<{ id: string }>).filter(
+      (w) => w.id !== "ws-general",
+    );
+    db.primary.run(
+      "UPDATE browser_store_domains SET payload_json = ? WHERE domain_key = 'workspaces'",
+      JSON.stringify(filtered),
+    );
+    db.close();
 
     const store2 = new AppStore(dir);
     const loaded = store2.getWorkspaces().workspaces;
@@ -252,7 +260,7 @@ describe("VaultStore (Local Encrypted Password Vault)", () => {
     vault.upsertEntry("ws-work", "https://github.com", "alice-work", "work-pass-99");
 
     // Verify raw file on disk does NOT contain plaintext password
-    const diskText = fs.readFileSync(path.join(dir, "browzzer-vault.json"), "utf8");
+    const diskText = fs.readFileSync(path.join(dir, "browzzer.db"), "utf8");
     expect(diskText).not.toContain("s3cr3t-pass!");
     expect(diskText).not.toContain("work-pass-99");
 

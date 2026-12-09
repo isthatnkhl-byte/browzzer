@@ -675,11 +675,36 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   onDetectedBg,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: 720, h: 960 });
+  const [nearViewport, setNearViewport] = useState(false);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => setNearViewport(Boolean(entry?.isIntersecting)),
+      { rootMargin: "1200px 0px" },
+    );
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
+    const canvas = canvasRef.current;
+    if (!nearViewport) {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
     void (async () => {
       const page = await pdfDoc.getPage(pageNumber);
       if (cancelled) return;
@@ -687,19 +712,19 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       setDims({ w: Math.round(baseViewport.width), h: Math.round(baseViewport.height) });
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const viewport = page.getViewport({ scale: 1.25 * zoom * dpr });
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext("2d");
+      const targetCanvas = canvasRef.current;
+      if (!targetCanvas) return;
+      const ctx = targetCanvas.getContext("2d");
       if (!ctx) return;
-      canvas.width = Math.round(viewport.width);
-      canvas.height = Math.round(viewport.height);
-      canvas.style.width = `${Math.round(baseViewport.width)}px`;
-      canvas.style.height = `${Math.round(baseViewport.height)}px`;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      targetCanvas.width = Math.round(viewport.width);
+      targetCanvas.height = Math.round(viewport.height);
+      targetCanvas.style.width = `${Math.round(baseViewport.width)}px`;
+      targetCanvas.style.height = `${Math.round(baseViewport.height)}px`;
+      ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
       renderTask = page.render({
         canvasContext: ctx,
         viewport,
-        canvas,
+        canvas: targetCanvas,
         background: "rgba(0,0,0,0)",
       });
       try {
@@ -709,8 +734,8 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       }
       if (cancelled) return;
       try {
-        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const bgCss = detectAndKnockoutPaperBackground(img.data, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height);
+        const bgCss = detectAndKnockoutPaperBackground(img.data, targetCanvas.width, targetCanvas.height);
         ctx.putImageData(img, 0, 0);
         if (bgCss && onDetectedBg) onDetectedBg(pageNumber, bgCss);
       } catch {
@@ -721,19 +746,21 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDoc, pageNumber, zoom]);
+  }, [pdfDoc, pageNumber, zoom, nearViewport]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        display: "block",
-        width: dims.w,
-        height: dims.h,
-        filter: PAPER_TINT_FILTER[paperTint],
-        transition: "filter 0.2s ease",
-      }}
-    />
+    <div ref={hostRef} style={{ width: dims.w, height: dims.h }}>
+      <canvas
+        ref={canvasRef}
+        style={{
+          display: "block",
+          width: dims.w,
+          height: dims.h,
+          filter: PAPER_TINT_FILTER[paperTint],
+          transition: "filter 0.2s ease",
+        }}
+      />
+    </div>
   );
 };
 
@@ -889,6 +916,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           }
           setPdfDoc(loadedPdf);
           setPdfNumPages(loadedPdf.numPages);
+          setLoading(false);
 
           const extracted: string[] = [];
           const cap = Math.min(loadedPdf.numPages, 80);

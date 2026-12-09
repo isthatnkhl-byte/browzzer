@@ -1,10 +1,13 @@
 import React, { useState } from "react";
-import type {
-  BrowserSettings,
-  ChatLoopState,
-  TabSnapshot,
-  UserRequestAnswer,
-  UserRequestView,
+import {
+  CLI_AGENT_BOT_PRESETS,
+  getCliAgentBotMeta,
+  isCliAgentProviderId,
+  type BrowserSettings,
+  type ChatLoopState,
+  type TabSnapshot,
+  type UserRequestAnswer,
+  type UserRequestView,
 } from "../../shared/types";
 import { IconBot, IconClose, IconSettings } from "./Icons";
 
@@ -87,20 +90,25 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
               className="field-select"
               style={{ width: 190 }}
               value={settings.ai.provider}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
+                const cliMeta = getCliAgentBotMeta(nextProvider);
                 onUpdateSettings({
                   ai: {
                     ...settings.ai,
-                    provider: e.target.value as BrowserSettings["ai"]["provider"],
+                    provider: nextProvider,
+                    ...(cliMeta ? { model: cliMeta.defaultModel } : {}),
                   },
-                })
-              }
+                });
+              }}
             >
-              <option value="anthropic">Anthropic</option>
-              <option value="openai">OpenAI</option>
-              <option value="gemini">Google Gemini</option>
-              <option value="ollama">Ollama Local</option>
-              <option value="claude-acp">Local Claude CLI</option>
+              <optgroup label="Local CLI Agent Bots">
+                {CLI_AGENT_BOT_PRESETS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
           <input
@@ -111,7 +119,27 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
               onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })
             }
           />
-          {settings.ai.provider !== "ollama" && (
+          {isCliAgentProviderId(settings.ai.provider) && (
+            <input
+              className="field-input"
+              placeholder={`CLI path (${getCliAgentBotMeta(settings.ai.provider)?.defaultExecutable || "binary"})`}
+              value={settings.ai.cliExecutablePath || settings.ai.claudeExecutablePath || ""}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ai: {
+                    ...settings.ai,
+                    cliExecutablePath: e.target.value,
+                    ...(settings.ai.provider === "claude-acp"
+                      ? { claudeExecutablePath: e.target.value }
+                      : {}),
+                  },
+                })
+              }
+            />
+          )}
+          {settings.ai.provider !== "ollama" &&
+            settings.ai.provider !== "compatible" &&
+            !isCliAgentProviderId(settings.ai.provider) && (
             <input
               type="password"
               className="field-input"
@@ -137,7 +165,21 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
 
         {chat.messages.map((m) => (
           <div key={m.id} className={`msg-bubble ${m.role}`}>
+            {m.thinkingText && (
+              <details style={{ marginBottom: 6, fontSize: 11, color: "var(--text-secondary)" }}>
+                <summary style={{ cursor: "pointer" }}>Reasoning</summary>
+                <div style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>{m.thinkingText}</div>
+              </details>
+            )}
             {m.text && <div>{m.text}</div>}
+            {m.streaming && !m.text && (
+              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Streaming response...</div>
+            )}
+            {m.modelUsed && (
+              <div style={{ fontSize: 10, color: "var(--text-secondary)", marginTop: 4 }}>
+                {m.modelUsed}
+              </div>
+            )}
             {m.toolCalls?.map((tc) => (
               <div key={tc.id} className="tool-chip">
                 <div className="tool-chip-head">

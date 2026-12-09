@@ -184,9 +184,11 @@ export const ParticleWordmark: React.FC<{
     const wrap = wrapRef.current;
     const host = hostRef.current;
     if (!wrap || !host) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     let cancelled = false;
     let rafId = 0;
+    let visibilityListener: (() => void) | null = null;
     let renderer: THREE.WebGLRenderer | null = null;
     let geometry: THREE.BufferGeometry | null = null;
     let material: THREE.ShaderMaterial | null = null;
@@ -430,7 +432,7 @@ export const ParticleWordmark: React.FC<{
 
       let t = 0;
       const animate = () => {
-        if (cancelled || !renderer || !geometry) return;
+        if (cancelled || document.hidden || !renderer || !geometry) return;
         t += 0.016;
         pointer.speed *= 0.85;
 
@@ -542,12 +544,25 @@ export const ParticleWordmark: React.FC<{
         rafId = window.requestAnimationFrame(animate);
       };
 
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        } else if (!cancelled && rafId === 0) {
+          rafId = window.requestAnimationFrame(animate);
+        }
+      };
+      visibilityListener = onVisibilityChange;
+      document.addEventListener("visibilitychange", onVisibilityChange);
       rafId = window.requestAnimationFrame(animate);
     };
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      if (visibilityListener) {
+        document.removeEventListener("visibilitychange", visibilityListener);
+      }
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("blur", onPointerLeave);

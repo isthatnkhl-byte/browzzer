@@ -3,34 +3,53 @@ import {
   buildCombinedSuggestions,
   type SearchSuggestionItem,
 } from "../../shared/searchSuggestions";
-import type {
-  AdblockStats,
-  BookmarkRecord,
-  BrowseTimeRecord,
-  BrowserSettings,
-  ClearHistoryOptions,
-  DetectedBrowserSource,
-  DiskStorageReport,
-  DownloadRecord,
-  ExtensionInfo,
-  FreeDiskStorageResult,
-  HistoryRecord,
-  ImportResult,
-  InstalledWebApp,
-  TabSnapshot,
-  UpdateState,
-  VaultEntryView,
-  VpnWorkspaceStatus,
-  Workspace,
+import {
+  CLI_AGENT_BOT_PRESETS,
+  getCliAgentBotMeta,
+  isCliAgentProviderId,
+  type AdblockStats,
+  type BookmarkRecord,
+  type BrowseTimeRecord,
+  type BrowserSettings,
+  type ClearHistoryOptions,
+  type DetectedBrowserSource,
+  type DiskStorageReport,
+  type DownloadRecord,
+  type ExtensionInfo,
+  type FreeDiskStorageResult,
+  type HistoryRecord,
+  type ImportResult,
+  type InstalledWebApp,
+  type ProfileStateSnapshot,
+  type TabSnapshot,
+  type UpdateState,
+  type VaultEntryView,
+  type VpnWorkspaceStatus,
+  type Workspace,
 } from "../../shared/types";
 import {
+  IconAppWindow,
   IconArrowRight,
+  IconBarChart,
+  IconBot,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
+  IconDownload,
+  IconGoogle,
+  IconHistory,
   IconIncognito,
+  IconKey,
+  IconMoon,
+  IconMusic,
   IconPlus,
+  IconPuzzle,
   IconSearch,
+  IconSettings,
+  IconShield,
   IconSliders,
   IconStar,
+  IconUser,
   SiteLogo,
 } from "./Icons";
 import browzzerWordmark from "../assets/browzzer-wordmark.png";
@@ -77,6 +96,21 @@ interface InternalPagesProps {
   onCopyVaultPassword?: (entryId: string) => void;
   isIncognito?: boolean;
   onExitIncognito?: () => void;
+  profileState?: ProfileStateSnapshot;
+  onAddGoogleAccount?: (input: {
+    email: string;
+    displayName?: string;
+    password?: string;
+    makeActive?: boolean;
+  }) => Promise<unknown> | void;
+  onConnectGoogleInteractive?: () => void;
+  onSetActiveGoogleAccount?: (accountId: string) => void;
+  onRemoveGoogleAccount?: (accountId: string) => void;
+  onOpenMediaController?: () => void;
+  smtcStatus?: string;
+  ytMusicOpen?: boolean;
+  onToggleYtMusic?: () => void;
+  onToggleFocusMode?: () => void;
 }
 
 const ACCENTS: Array<{ id: BrowserSettings["accentPreset"]; label: string; hex: string }> = [
@@ -201,6 +235,16 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   onCopyVaultPassword,
   isIncognito = false,
   onExitIncognito,
+  profileState,
+  onAddGoogleAccount,
+  onConnectGoogleInteractive,
+  onSetActiveGoogleAccount,
+  onRemoveGoogleAccount,
+  onOpenMediaController,
+  smtcStatus,
+  ytMusicOpen = false,
+  onToggleYtMusic,
+  onToggleFocusMode,
 }) => {
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
@@ -289,7 +333,50 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [freeOldHistoryChecked, setFreeOldHistoryChecked] = useState<boolean>(false);
   const [freeStorageMsg, setFreeStorageMsg] = useState<string>("");
   const route = url.replace(/^browzzer:\/\//i, "").split(/[?#]/)[0].toLowerCase();
+  const isHubRoute = route === "profile" || route === "settings";
+  type HubSectionId =
+    | "profile"
+    | "passwords"
+    | "ai"
+    | "appearance"
+    | "privacy"
+    | "performance"
+    | "system"
+    | "downloads"
+    | "history"
+    | "bookmarks"
+    | "browsetime"
+    | "tools"
+    | "extensions"
+    | "apps"
+    | "media";
+  const resolveHubSectionFromUrl = (raw: string): HubSectionId => {
+    const cleanRoute = raw.replace(/^browzzer:\/\//i, "").split(/[?#]/)[0].toLowerCase();
+    const queryIdx = raw.indexOf("?");
+    if (queryIdx >= 0) {
+      const params = new URLSearchParams(raw.slice(queryIdx + 1));
+      const sec = params.get("section")?.toLowerCase() as HubSectionId | null;
+      if (sec) return sec;
+    }
+    if (cleanRoute === "profile") return "profile";
+    return "appearance";
+  };
+  const [hubSection, setHubSection] = useState<HubSectionId>(() => resolveHubSectionFromUrl(url));
+  const [hubSearch, setHubSearch] = useState<string>("");
+  const [hubSidebarCollapsed, setHubSidebarCollapsed] = useState<boolean>(false);
+  const [googleAddOpen, setGoogleAddOpen] = useState<boolean>(false);
+  const [googleEmailDraft, setGoogleEmailDraft] = useState<string>("");
+  const [googleNameDraft, setGoogleNameDraft] = useState<string>("");
+  const [googlePasswordDraft, setGooglePasswordDraft] = useState<string>("");
+  const [googleAccountError, setGoogleAccountError] = useState<string>("");
+  const activeRoute = isHubRoute ? hubSection : route;
   const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+
+  useEffect(() => {
+    if (isHubRoute) {
+      setHubSection(resolveHubSectionFromUrl(url));
+    }
+  }, [url, isHubRoute]);
 
   const refreshDiskReport = () => {
     if (!api) return;
@@ -305,13 +392,13 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   };
 
   useEffect(() => {
-    if (route === "history" && historyDataTab === "data") {
+    if (activeRoute === "history" && historyDataTab === "data") {
       refreshDiskReport();
     }
-  }, [route, historyDataTab]);
+  }, [activeRoute, historyDataTab]);
 
   useEffect(() => {
-    if (route !== "settings" || !api) return;
+    if (!isHubRoute || !api) return;
     void api.invoke("import:detect-browsers", {}).then((res) => {
       if (Array.isArray(res)) setDetectedBrowsers(res as DetectedBrowserSource[]);
     });
@@ -322,10 +409,10 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         );
       }
     });
-  }, [route]);
+  }, [isHubRoute]);
 
   useEffect(() => {
-    if (route !== "passwords") return;
+    if (activeRoute !== "passwords") return;
     const timer = setInterval(() => {
       const nextSec = Math.floor(Date.now() / 1000);
       setTotpEpochSec(nextSec);
@@ -334,7 +421,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [route, api]);
+  }, [activeRoute, api]);
 
   useEffect(() => {
     setSelectedNewtabIdx(-1);
@@ -377,70 +464,513 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     onNavigate(item.targetUrl || item.queryText);
   };
 
-  if (route === "settings") {
-    const neverSleepList = settings.neverSleepHosts ?? [];
-    const activeAccentObj = ACCENTS.find((a) => a.id === settings.accentPreset) ?? ACCENTS[0];
-    const isDefaultBrowser = Boolean(
-      defaultStatus?.isHttpDefault && defaultStatus?.isHttpsDefault,
-    );
-    const addNeverSleepHost = () => {
-      const cleaned = neverSleepDraft
-        .trim()
-        .toLowerCase()
-        .replace(/^https?:\/\//, "")
-        .split("/")[0]
-        .split(":")[0];
-      if (!cleaned) return;
-      onUpdateSettings({
-        neverSleepHosts: Array.from(new Set([...neverSleepList, cleaned])),
-      });
-      setNeverSleepDraft("");
-    };
+  const renderMainRouteContent = (targetRoute: string): React.ReactNode => {
+    const accounts = profileState?.accounts ?? [];
+    const activeGoogle =
+      accounts.find((a) => a.id === profileState?.activeAccountId) ?? accounts[0] ?? null;
 
-    return (
-      <div className="internal-page">
-        <div className="row-between">
-          <div>
-            <h2>Browser &amp; System Settings</h2>
-            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              Workspace-scoped appearance, smart memory protection, default browser registration, and AI controls.
+    if (targetRoute === "profile") {
+      const submitGoogleAccount = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const email = googleEmailDraft.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          setGoogleAccountError("Enter a valid Google email address.");
+          return;
+        }
+        setGoogleAccountError("");
+        try {
+          if (onAddGoogleAccount) {
+            await onAddGoogleAccount({
+              email,
+              displayName: googleNameDraft.trim() || undefined,
+              password: googlePasswordDraft || undefined,
+              makeActive: true,
+            });
+          } else if (api) {
+            await api.invoke("profile:add-google", {
+              email,
+              displayName: googleNameDraft.trim() || undefined,
+              password: googlePasswordDraft || undefined,
+              makeActive: true,
+            });
+          }
+          setGoogleEmailDraft("");
+          setGoogleNameDraft("");
+          setGooglePasswordDraft("");
+          setGoogleAddOpen(false);
+        } catch (err) {
+          setGoogleAccountError(
+            err instanceof Error ? err.message : "Could not save Google account.",
+          );
+        }
+      };
+
+      return (
+        <div className="internal-page hub-page-pane">
+          <div className="hub-section-heading">
+            <h2>Account &amp; Profile</h2>
+          </div>
+
+          <div className="hub-card hub-identity-card">
+            <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
+              <div
+                className="hub-avatar-circle"
+                style={{
+                  background: activeGoogle?.avatarColor ?? "var(--accent-soft)",
+                  color: activeGoogle ? "#fff" : "var(--text-primary)",
+                }}
+              >
+                {activeGoogle ? (
+                  (activeGoogle.displayName || activeGoogle.email).slice(0, 1).toUpperCase()
+                ) : (
+                  <IconUser size={20} />
+                )}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div className="hub-identity-name">
+                  {activeGoogle?.displayName || "Browzzer Local Profile"}
+                </div>
+                <div className="hub-identity-email">
+                  {activeGoogle?.email || "No Google ID selected — add or connect an account below"}
+                </div>
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              {accounts.length > 1 && activeGoogle && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => {
+                    const idx = accounts.findIndex((a) => a.id === activeGoogle.id);
+                    const next = accounts[(idx + 1) % accounts.length];
+                    if (next) {
+                      onSetActiveGoogleAccount?.(next.id);
+                    }
+                  }}
+                >
+                  Switch account
+                </button>
+              )}
+              <button
+                type="button"
+                className="pill-btn primary"
+                onClick={() => {
+                  if (onConnectGoogleInteractive) onConnectGoogleInteractive();
+                  else if (api) void api.invoke("profile:connect-google-interactive", {});
+                }}
+              >
+                Connect Google
+              </button>
             </div>
           </div>
-          <span
-            className="pill-btn"
-            style={{
-              borderColor: "var(--accent)",
-              background: "var(--accent-soft)",
-              color: "var(--accent)",
-              cursor: "default",
-            }}
+
+          <button
+            type="button"
+            className="hub-card hub-banner-link"
+            onClick={() => setHubSection("passwords")}
           >
-            {settings.theme === "light" ? "Light" : "Dark"} / {activeAccentObj.label}
-          </span>
-        </div>
+            <div>
+              <div className="hub-banner-title">Encrypted Password Vault &amp; Quick Sign-In</div>
+              <div className="hub-banner-sub">
+                {vaultEntries.length} saved credential{vaultEntries.length === 1 ? "" : "s"} • Quick
+                Google popup {settings.quickGoogleLoginEnabled !== false ? "enabled" : "paused"}
+              </div>
+            </div>
+            <IconChevronRight size={16} />
+          </button>
 
-        <div className="settings-tabs" role="tablist" aria-label="Settings Sections">
-          {(
-            [
-              { id: "appearance", label: "Appearance" },
-              { id: "performance", label: "Memory & Sleep" },
-              { id: "system", label: "Privacy & Default" },
-              { id: "ai", label: "AI Engine" },
-            ] as const
-          ).map((sec) => (
-            <button
-              key={sec.id}
-              role="tab"
-              aria-selected={settingsTab === sec.id}
-              className={`pill-btn ${settingsTab === sec.id ? "primary" : ""}`}
-              onClick={() => setSettingsTab(sec.id)}
+          <div className="hub-sublabel-row">
+            <strong>Google sign-in</strong>
+            <span className="hub-sublabel-hint">
+              Saved Google IDs power the automatic &ldquo;Continue with ...&rdquo; popup whenever a
+              site asks you to log in.
+            </span>
+          </div>
+
+          <div className="hub-card hub-grouped-list">
+            {accounts.length === 0 ? (
+              <div className="hub-grouped-row">
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <IconGoogle size={18} />
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>No saved Google account yet</div>
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      Sign in with Google or add a Google email to enable 1-click website login prompts.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              accounts.map((acc) => (
+                <div key={acc.id} className="hub-grouped-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+                    <IconGoogle size={18} />
+                    <div style={{ minWidth: 0 }}>
+                      <div className="hub-row-title">{acc.email}</div>
+                      <div className="hub-row-sub">
+                        {acc.isActive ? (
+                          <span className="hub-active-dot">Current sign-in</span>
+                        ) : (
+                          <span>{acc.displayName || "Saved Google account"}</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {!acc.isActive && (
+                      <button
+                        type="button"
+                        className="pill-btn"
+                        onClick={() => {
+                          if (onSetActiveGoogleAccount) onSetActiveGoogleAccount(acc.id);
+                          else if (api) void api.invoke("profile:set-active", { accountId: acc.id });
+                        }}
+                      >
+                        Use for sign-in
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="pill-btn danger"
+                      onClick={() => {
+                        if (onRemoveGoogleAccount) onRemoveGoogleAccount(acc.id);
+                        else if (api) void api.invoke("profile:remove", { accountId: acc.id });
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <div className="hub-grouped-row hub-grouped-footer">
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <IconGoogle size={18} />
+                <div>
+                  <div className="hub-row-title">Another Google account</div>
+                  <div className="hub-row-sub">
+                    Add multiple Google IDs and pick whichever one a site needs
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => setGoogleAddOpen((v) => !v)}
+                >
+                  {googleAddOpen ? "Cancel" : "Add Email ID"}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  onClick={() => {
+                    if (onConnectGoogleInteractive) onConnectGoogleInteractive();
+                    else if (api) void api.invoke("profile:connect-google-interactive", {});
+                  }}
+                >
+                  Connect
+                </button>
+              </div>
+            </div>
+
+            {googleAddOpen && (
+              <form className="hub-inline-add-form" onSubmit={submitGoogleAccount}>
+                <input
+                  className="field-input"
+                  type="email"
+                  required
+                  placeholder="Google email (e.g. alex@gmail.com)"
+                  value={googleEmailDraft}
+                  onChange={(e) => setGoogleEmailDraft(e.target.value)}
+                />
+                <input
+                  className="field-input"
+                  placeholder="Display name (optional)"
+                  value={googleNameDraft}
+                  onChange={(e) => setGoogleNameDraft(e.target.value)}
+                />
+                <input
+                  className="field-input"
+                  type="password"
+                  placeholder="Password (optional, stored encrypted in Vault)"
+                  value={googlePasswordDraft}
+                  onChange={(e) => setGooglePasswordDraft(e.target.value)}
+                />
+                <button type="submit" className="pill-btn primary">
+                  Save Google ID
+                </button>
+                {googleAccountError && (
+                  <div style={{ gridColumn: "1 / -1", color: "var(--danger)", fontSize: 12 }}>
+                    {googleAccountError}
+                  </div>
+                )}
+              </form>
+            )}
+          </div>
+
+          <div className="hub-sublabel-row">
+            <strong>Website Quick Login</strong>
+          </div>
+          <div className="hub-card">
+            <div className="row-between">
+              <div>
+                <span>Automatic &ldquo;Continue with Google&rdquo; Popup</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
+                  Show a floating quick-login banner whenever a website displays a login page or
+                  Google Sign-In button.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.quickGoogleLoginEnabled !== false}
+                onChange={(e) => onUpdateSettings({ quickGoogleLoginEnabled: e.target.checked })}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (targetRoute === "privacy") {
+      return (
+        <div className="internal-page hub-page-pane">
+          <div className="hub-section-heading">
+            <h2>Privacy, Shield &amp; Network</h2>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Per-workspace ad blocking, transport hardening, video privacy, and tunnel controls.
+            </div>
+          </div>
+
+          <div className="card">
+            <strong>Live Shield &amp; Transport Security</strong>
+            <div className="row-between">
+              <div>
+                <span>Browzzer Adblock &amp; Tracker Shield</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  {adblock.blockedTotal.toLocaleString()} trackers and ad requests blocked globally.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.adblockEnabled}
+                onChange={(e) => onUpdateSettings({ adblockEnabled: e.target.checked })}
+              />
+            </div>
+            <div className="row-between">
+              <div>
+                <span>HTTPS-Only Navigation Upgrade</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Automatically upgrades plain http:// URLs to https:// before connecting.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.httpsOnlyMode !== false}
+                onChange={(e) => onUpdateSettings({ httpsOnlyMode: e.target.checked })}
+              />
+            </div>
+            <div className="row-between">
+              <div>
+                <span>Anti-Fingerprinting Noise (Tor &amp; Incognito)</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Applies per-session canvas/audio jitter and normalized hardware signals.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.antiFingerprint !== false}
+                onChange={(e) => onUpdateSettings({ antiFingerprint: e.target.checked })}
+              />
+            </div>
+          </div>
+
+          <div className="card">
+            <strong>Built-In Private VPN &amp; Call Compatibility</strong>
+            <div className="row-between">
+              <div>
+                <span>Workspace Tunnel Status</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  {vpnStatus?.phase === "connected"
+                    ? `Connected (${vpnStatus.backend.toUpperCase()})`
+                    : "Disconnected — open the VPN drawer to connect WireGuard, WARP, or Tor."}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {onOpenDrawer && (
+                  <>
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      onClick={() => onOpenDrawer("shield")}
+                    >
+                      Open Shield
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-btn primary"
+                      onClick={() => onOpenDrawer("vpn")}
+                    >
+                      Open VPN Drawer
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (targetRoute === "media") {
+      return (
+        <div className="internal-page hub-page-pane">
+          <div className="hub-section-heading">
+            <h2>Media &amp; Focus Controls</h2>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Quick panels, distractions-off Focus Mode, and audio behavior across tabs.
+            </div>
+          </div>
+          <div className="card">
+            <strong>Workspace Overlays</strong>
+            <div className="row-between">
+              <div>
+                <span>Windows Media Controller</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Control OS-level media playback ({smtcStatus || "Idle"}) from the floating overlay.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="pill-btn primary"
+                onClick={() => onOpenMediaController?.()}
+              >
+                Toggle Media Overlay
+              </button>
+            </div>
+            <div className="row-between">
+              <div>
+                <span>YouTube Music Side Panel</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Keep background music docked beside your browsing tabs.
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`pill-btn ${ytMusicOpen ? "primary" : ""}`}
+                onClick={() => onToggleYtMusic?.()}
+              >
+                {ytMusicOpen ? "Close Music Panel" : "Open Music Panel"}
+              </button>
+            </div>
+            <div className="row-between">
+              <div>
+                <span>Focus Mode (Ctrl+Shift+F)</span>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                  Hide navigation bars and sidebars to browse cleanly with tabs &amp; split panes only.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="pill-btn"
+                onClick={() => onToggleFocusMode?.()}
+              >
+                Toggle Focus Mode
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (
+      targetRoute === "settings" ||
+      targetRoute === "appearance" ||
+      targetRoute === "performance" ||
+      targetRoute === "system" ||
+      targetRoute === "ai"
+    ) {
+      const effectiveSettingsTab: "appearance" | "performance" | "system" | "ai" =
+        targetRoute === "appearance" ||
+        targetRoute === "performance" ||
+        targetRoute === "system" ||
+        targetRoute === "ai"
+          ? targetRoute
+          : settingsTab;
+      const neverSleepList = settings.neverSleepHosts ?? [];
+      const activeAccentObj = ACCENTS.find((a) => a.id === settings.accentPreset) ?? ACCENTS[0];
+      const isDefaultBrowser = Boolean(
+        defaultStatus?.isHttpDefault && defaultStatus?.isHttpsDefault,
+      );
+      const addNeverSleepHost = () => {
+        const cleaned = neverSleepDraft
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, "")
+          .split("/")[0]
+          .split(":")[0];
+        if (!cleaned) return;
+        onUpdateSettings({
+          neverSleepHosts: Array.from(new Set([...neverSleepList, cleaned])),
+        });
+        setNeverSleepDraft("");
+      };
+
+      return (
+        <div className="internal-page">
+          <div className="row-between">
+            <div>
+              <h2>
+                {effectiveSettingsTab === "appearance"
+                  ? "Appearance & Layout"
+                  : effectiveSettingsTab === "performance"
+                    ? "Memory & Performance"
+                    : effectiveSettingsTab === "system"
+                      ? "Updates & Default Browser"
+                      : "AI Engine & CLI Bots"}
+              </h2>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Workspace-scoped appearance, smart memory protection, default browser registration, and AI controls.
+              </div>
+            </div>
+            <span
+              className="pill-btn"
+              style={{
+                borderColor: "var(--accent)",
+                background: "var(--accent-soft)",
+                color: "var(--accent)",
+                cursor: "default",
+              }}
             >
-              {sec.label}
-            </button>
-          ))}
-        </div>
+              {settings.theme === "light" ? "Light" : "Dark"} / {activeAccentObj.label}
+            </span>
+          </div>
 
-        {settingsTab === "appearance" && (
+          {!isHubRoute && (
+            <div className="settings-tabs" role="tablist" aria-label="Settings Sections">
+              {(
+                [
+                  { id: "appearance", label: "Appearance" },
+                  { id: "performance", label: "Memory & Sleep" },
+                  { id: "system", label: "Privacy & Default" },
+                  { id: "ai", label: "AI Engine" },
+                ] as const
+              ).map((sec) => (
+                <button
+                  key={sec.id}
+                  role="tab"
+                  aria-selected={effectiveSettingsTab === sec.id}
+                  className={`pill-btn ${effectiveSettingsTab === sec.id ? "primary" : ""}`}
+                  onClick={() => setSettingsTab(sec.id)}
+                >
+                  {sec.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {effectiveSettingsTab === "appearance" && (
           <div className="card">
             <strong>Appearance &amp; Browsing Mode</strong>
             <div className="row-between">
@@ -585,7 +1115,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           </div>
         )}
 
-        {settingsTab === "performance" && (
+        {effectiveSettingsTab === "performance" && (
           <>
             <div className="card">
               <strong>Smart Memory Saver</strong>
@@ -687,7 +1217,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           </>
         )}
 
-        {settingsTab === "system" && (
+        {effectiveSettingsTab === "system" && (
           <>
             <div className="card">
               <strong>Browzzer Updates (GitHub Releases)</strong>
@@ -906,7 +1436,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           </>
         )}
 
-        {settingsTab === "ai" && (
+        {effectiveSettingsTab === "ai" && (
           <div className="card">
             <strong>AI Engine &amp; Agent Controls</strong>
             <div className="row-between">
@@ -915,20 +1445,34 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 className="field-select"
                 style={{ width: 240 }}
                 value={settings.ai.provider}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
+                  const cliMeta = getCliAgentBotMeta(nextProvider);
                   onUpdateSettings({
                     ai: {
                       ...settings.ai,
-                      provider: e.target.value as BrowserSettings["ai"]["provider"],
+                      provider: nextProvider,
+                      ...(cliMeta ? { model: cliMeta.defaultModel } : {}),
                     },
-                  })
-                }
+                  });
+                }}
               >
-                <option value="anthropic">Anthropic Messages API</option>
-                <option value="openai">OpenAI Chat Completions</option>
-                <option value="gemini">Google Gemini API</option>
-                <option value="ollama">Ollama Local (OpenAI-Compatible)</option>
-                <option value="claude-acp">Local Claude CLI Subprocess</option>
+                <optgroup label="Cloud &amp; Local APIs">
+                  <option value="anthropic">Anthropic Messages API</option>
+                  <option value="openai">OpenAI Responses / Chat API</option>
+                  <option value="gemini">Google Gemini API</option>
+                  <option value="openrouter">OpenRouter API</option>
+                  <option value="groq">Groq API</option>
+                  <option value="ollama">Ollama Local (/api/show + OpenAI)</option>
+                  <option value="compatible">Custom OpenAI-Compatible Server</option>
+                </optgroup>
+                <optgroup label="Local CLI Agent Bots">
+                  {CLI_AGENT_BOT_PRESETS.map((cli) => (
+                    <option key={cli.id} value={cli.id}>
+                      {cli.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
             <div className="row-between">
@@ -943,21 +1487,208 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               />
             </div>
             <div className="row-between">
+              <span>Fast / Background Model</span>
+              <input
+                className="field-input"
+                style={{ width: 260 }}
+                placeholder="e.g. claude-haiku-4-5 or gpt-4o-mini"
+                value={settings.ai.fastModel ?? ""}
+                onChange={(e) =>
+                  onUpdateSettings({ ai: { ...settings.ai, fastModel: e.target.value } })
+                }
+              />
+            </div>
+            <div className="row-between">
+              <span>Reasoning Effort</span>
+              <select
+                className="field-select"
+                style={{ width: 240 }}
+                value={settings.ai.effort ?? "medium"}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ai: {
+                      ...settings.ai,
+                      effort: e.target.value as BrowserSettings["ai"]["effort"],
+                    },
+                  })
+                }
+              >
+                <option value="off">Off</option>
+                <option value="minimal">Minimal</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="xhigh">Extra High</option>
+                <option value="max">Max</option>
+              </select>
+            </div>
+            <div className="row-between">
+              <span>Custom Base URL (Optional)</span>
+              <input
+                className="field-input"
+                style={{ width: 260 }}
+                placeholder={
+                  settings.ai.provider === "ollama"
+                    ? "http://127.0.0.1:11434/v1"
+                    : "Leave blank for provider default"
+                }
+                value={settings.ai.baseUrl ?? ""}
+                onChange={(e) =>
+                  onUpdateSettings({ ai: { ...settings.ai, baseUrl: e.target.value } })
+                }
+              />
+            </div>
+            {isCliAgentProviderId(settings.ai.provider) && (
+              <div className="row-between">
+                <span>
+                  {getCliAgentBotMeta(settings.ai.provider)?.shortLabel} Executable Path
+                </span>
+                <input
+                  className="field-input"
+                  style={{ width: 260 }}
+                  placeholder={
+                    getCliAgentBotMeta(settings.ai.provider)?.defaultExecutable ||
+                    "/path/to/cli-agent"
+                  }
+                  value={settings.ai.cliExecutablePath || settings.ai.claudeExecutablePath || ""}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ai: {
+                        ...settings.ai,
+                        cliExecutablePath: e.target.value,
+                        ...(settings.ai.provider === "claude-acp"
+                          ? { claudeExecutablePath: e.target.value }
+                          : {}),
+                      },
+                    })
+                  }
+                />
+              </div>
+            )}
+            <div className="row-between">
               <span>API Key (stored locally)</span>
               <input
                 type="password"
                 className="field-input"
                 style={{ width: 260 }}
                 placeholder={
-                  settings.ai.provider === "ollama"
-                    ? "Optional for local Ollama"
-                    : "Paste provider API key"
+                  settings.ai.provider === "ollama" || settings.ai.provider === "compatible"
+                    ? "Optional for local endpoint"
+                    : isCliAgentProviderId(settings.ai.provider)
+                      ? "Optional (uses CLI login session if blank)"
+                      : "Paste provider API key"
                 }
                 value={settings.ai.apiKey}
                 onChange={(e) =>
                   onUpdateSettings({ ai: { ...settings.ai, apiKey: e.target.value } })
                 }
               />
+            </div>
+            <div className="row-between" style={{ alignItems: "flex-start", gap: 8 }}>
+              <span>Fallback Backup Models ({(settings.ai.backups ?? []).length})</span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, width: 260 }}>
+                {(settings.ai.backups ?? []).map((backup, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      padding: 6,
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: 6,
+                    }}
+                  >
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <select
+                        className="field-select"
+                        style={{ width: 105 }}
+                        value={backup.provider}
+                        onChange={(e) => {
+                          const next = [...(settings.ai.backups ?? [])];
+                          next[idx] = {
+                            ...backup,
+                            provider: e.target.value as BrowserSettings["ai"]["provider"],
+                          };
+                          onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                        }}
+                      >
+                        <option value="anthropic">anthropic</option>
+                        <option value="openai">openai</option>
+                        <option value="gemini">gemini</option>
+                        <option value="openrouter">openrouter</option>
+                        <option value="groq">groq</option>
+                        <option value="ollama">ollama</option>
+                        <option value="compatible">compatible</option>
+                        {CLI_AGENT_BOT_PRESETS.map((cli) => (
+                          <option key={cli.id} value={cli.id}>
+                            {cli.id}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="field-input"
+                        style={{ flex: 1 }}
+                        placeholder="Backup model"
+                        value={backup.model}
+                        onChange={(e) => {
+                          const next = [...(settings.ai.backups ?? [])];
+                          next[idx] = { ...backup, model: e.target.value };
+                          onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => {
+                          const next = (settings.ai.backups ?? []).filter((_, i) => i !== idx);
+                          onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        type="password"
+                        className="field-input"
+                        style={{ flex: 1 }}
+                        placeholder="Optional backup API key"
+                        value={backup.apiKey ?? ""}
+                        onChange={(e) => {
+                          const next = [...(settings.ai.backups ?? [])];
+                          next[idx] = { ...backup, apiKey: e.target.value || undefined };
+                          onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                        }}
+                      />
+                      <input
+                        className="field-input"
+                        style={{ flex: 1 }}
+                        placeholder="Optional base URL"
+                        value={backup.baseUrl ?? ""}
+                        onChange={(e) => {
+                          const next = [...(settings.ai.backups ?? [])];
+                          next[idx] = { ...backup, baseUrl: e.target.value || undefined };
+                          onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    const next = [
+                      ...(settings.ai.backups ?? []),
+                      { provider: "openai" as const, model: "gpt-4o-mini" },
+                    ];
+                    onUpdateSettings({ ai: { ...settings.ai, backups: next } });
+                  }}
+                >
+                  + Add Backup Model
+                </button>
+              </div>
             </div>
             <div className="row-between">
               <span>Attach Active-Tab Screenshot to AI Turns</span>
@@ -989,7 +1720,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "browsetime") {
+  if (targetRoute === "browsetime") {
     const records = browseTime?.records ?? [];
     const todayTotalMs = browseTime?.todayTotalMs ?? 0;
     const allTimeTotalMs = browseTime?.allTimeTotalMs ?? 0;
@@ -1158,7 +1889,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "history") {
+  if (targetRoute === "history") {
     const cleanHistory = deduplicateDisplayHistory(history);
     const q = historyQuery.trim().toLowerCase();
     const filteredHistory = q
@@ -1675,7 +2406,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "bookmarks") {
+  if (targetRoute === "bookmarks") {
     const folders = Array.from(
       new Set(bookmarks.map((b) => (b.folder || "").trim()).filter(Boolean)),
     ).sort();
@@ -1824,7 +2555,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "downloads") {
+  if (targetRoute === "downloads") {
     const formatBytesPerSec = (bps?: number) => {
       if (!bps || bps <= 0) return "";
       if (bps < 1024) return `${bps} B/s`;
@@ -1916,11 +2647,11 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "tools") {
+  if (targetRoute === "tools") {
     return <DocumentStudio url={url} onNavigate={onNavigate} />;
   }
 
-  if (route === "apps") {
+  if (targetRoute === "apps") {
     return (
       <div className="internal-page">
         <div className="row-between">
@@ -2024,7 +2755,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "extensions") {
+  if (targetRoute === "extensions") {
     return (
       <div className="internal-page">
         <div className="row-between" style={{ flexWrap: "wrap", gap: 10 }}>
@@ -2186,7 +2917,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  if (route === "passwords") {
+  if (targetRoute === "passwords") {
     const weakCount = vaultEntries.filter((e) => e.health === "weak").length;
     const reusedCount = vaultEntries.filter((e) => e.health === "reused").length;
     const oldCount = vaultEntries.filter((e) => e.health === "old").length;
@@ -2210,7 +2941,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {vaultEncryptionAvailable
                 ? "Encrypted locally using your OS keychain (safeStorage). Scoped per workspace."
-                : "Stored locally per workspace."}
+                : "OS encryption is unavailable. New passwords and 2FA secrets cannot be saved; older entries may still use the previous unencrypted format."}
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -2519,6 +3250,8 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                         />
                         <button
                           className="pill-btn primary"
+                          disabled={!vaultEncryptionAvailable}
+                          title={vaultEncryptionAvailable ? "Save 2FA secret using OS encryption" : "OS encryption is unavailable"}
                           onClick={async () => {
                             if (!api) return;
                             const res = (await api.invoke("vault:set-totp", {
@@ -3036,9 +3769,11 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                   <span className="uxp-section-icon">
                     <IconStar size={13} />
                   </span>
-                  Favourites
+                  {realSpeedDial.length > 0 ? "Favourites" : "Suggested Sites"}
                 </h2>
-                <span className="uxp-mono-meta">{favouriteTiles.length} pinned</span>
+                <span className="uxp-mono-meta">
+                  {realSpeedDial.length > 0 ? `${realSpeedDial.length} saved` : "Suggested"}
+                </span>
               </div>
               <div className="uxp-fav-grid">
                 {favouriteTiles.map((item) => (
@@ -3123,7 +3858,9 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         </main>
 
         <footer className="uxp-footer">
-          <span>browzzer v1.4.2</span>
+          <span>
+            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.4.6"}
+          </span>
           <button
             type="button"
             className="uxp-footer-hint"
@@ -3135,4 +3872,217 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
       </div>
     </div>
   );
+  };
+
+  if (isHubRoute) {
+    const navGroups: Array<{
+      group: string;
+      items: Array<{
+        id: HubSectionId;
+        label: string;
+        keywords: string;
+        icon: React.ReactNode;
+      }>;
+    }> = [
+      {
+        group: "Personal",
+        items: [
+          {
+            id: "profile",
+            label: "Profile & Google Sign-In",
+            keywords: "account google login quick sign-in email gmail",
+            icon: <IconUser size={15} />,
+          },
+          {
+            id: "passwords",
+            label: "Password Vault",
+            keywords: "passwords credentials totp 2fa autofill backup",
+            icon: <IconKey size={15} />,
+          },
+        ],
+      },
+      {
+        group: "AI & Automation",
+        items: [
+          {
+            id: "ai",
+            label: "AI Engine & CLI Bots",
+            keywords: "openai anthropic gemini ollama groq antigravity claude codex model effort",
+            icon: <IconBot size={15} />,
+          },
+        ],
+      },
+      {
+        group: "Browser",
+        items: [
+          {
+            id: "appearance",
+            label: "Appearance & Layout",
+            keywords: "theme dark light accent colors top vertical tabs search engine keyboard sound",
+            icon: <IconMoon size={15} />,
+          },
+          {
+            id: "privacy",
+            label: "Privacy, Shield & VPN",
+            keywords: "adblock tracker shield https only vpn wireguard tor fingerprint",
+            icon: <IconShield size={15} />,
+          },
+          {
+            id: "performance",
+            label: "Memory & Performance",
+            keywords: "tab sleep hibernation auto pip startup memory",
+            icon: <IconClock size={15} />,
+          },
+          {
+            id: "system",
+            label: "Updates & Default App",
+            keywords: "updates release version default browser import",
+            icon: <IconSettings size={15} />,
+          },
+        ],
+      },
+      {
+        group: "Workspace & Tools",
+        items: [
+          {
+            id: "downloads",
+            label: "Downloads",
+            keywords: "downloads files quarantine save folder",
+            icon: <IconDownload size={15} />,
+          },
+          {
+            id: "history",
+            label: "History & Disk Data",
+            keywords: "history visited sites cache storage cleanup disk",
+            icon: <IconHistory size={15} />,
+          },
+          {
+            id: "bookmarks",
+            label: "Bookmarks",
+            keywords: "bookmarks folders saved links",
+            icon: <IconStar size={15} />,
+          },
+          {
+            id: "browsetime",
+            label: "Browse Time & Stats",
+            keywords: "screen time focus analytics browsing stats",
+            icon: <IconBarChart size={15} />,
+          },
+          {
+            id: "tools",
+            label: "Document Studio",
+            keywords: "pdf docx pptx markdown convert studio",
+            icon: <IconSliders size={15} />,
+          },
+          {
+            id: "extensions",
+            label: "Extensions",
+            keywords: "chrome web store unpacked crx addons",
+            icon: <IconPuzzle size={15} />,
+          },
+          {
+            id: "apps",
+            label: "Web Apps",
+            keywords: "pwa standalone web applications",
+            icon: <IconAppWindow size={15} />,
+          },
+          {
+            id: "media",
+            label: "Media & Focus Controls",
+            keywords: "spotify youtube music windows media smtc focus mode",
+            icon: <IconMusic size={15} />,
+          },
+        ],
+      },
+    ];
+
+    const q = hubSearch.trim().toLowerCase();
+    const filteredGroups = navGroups
+      .map((g) => ({
+        ...g,
+        items: q
+          ? g.items.filter(
+              (item) =>
+                item.label.toLowerCase().includes(q) ||
+                item.keywords.toLowerCase().includes(q) ||
+                g.group.toLowerCase().includes(q),
+            )
+          : g.items,
+      }))
+      .filter((g) => g.items.length > 0);
+
+    return (
+      <div className={`settings-hub-shell ${hubSidebarCollapsed ? "nav-collapsed" : ""}`}>
+        <aside className="settings-hub-nav" aria-label="Settings and Features Navigation">
+          <div className="settings-hub-nav-head">
+            {!hubSidebarCollapsed && <span className="settings-hub-title">Settings</span>}
+            <button
+              type="button"
+              className="icon-btn"
+              title={hubSidebarCollapsed ? "Expand Navigation" : "Collapse Navigation"}
+              onClick={() => setHubSidebarCollapsed((v) => !v)}
+            >
+              {hubSidebarCollapsed ? <IconChevronRight size={15} /> : <IconChevronLeft size={15} />}
+            </button>
+          </div>
+
+          {!hubSidebarCollapsed && (
+            <div className="settings-hub-search">
+              <IconSearch size={13} />
+              <input
+                type="text"
+                value={hubSearch}
+                placeholder="Search settings"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setHubSearch(val);
+                  const trimmed = val.trim().toLowerCase();
+                  if (trimmed) {
+                    const first = navGroups
+                      .flatMap((g) => g.items)
+                      .find(
+                        (item) =>
+                          item.label.toLowerCase().includes(trimmed) ||
+                          item.keywords.toLowerCase().includes(trimmed),
+                      );
+                    if (first) setHubSection(first.id);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          <div className="settings-hub-groups">
+            {filteredGroups.map((group) => (
+              <div key={group.group} className="settings-hub-group">
+                {!hubSidebarCollapsed && (
+                  <div className="settings-hub-group-label">{group.group}</div>
+                )}
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.label}
+                    className={`settings-hub-item ${hubSection === item.id ? "active" : ""}`}
+                    onClick={() => setHubSection(item.id)}
+                  >
+                    <span className="settings-hub-item-icon">{item.icon}</span>
+                    {!hubSidebarCollapsed && (
+                      <span className="settings-hub-item-label">{item.label}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </aside>
+
+        <main className="settings-hub-main">
+          {renderMainRouteContent(hubSection)}
+        </main>
+      </div>
+    );
+  }
+
+  return renderMainRouteContent(route);
 };

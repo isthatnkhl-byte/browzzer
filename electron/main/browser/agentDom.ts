@@ -1,9 +1,43 @@
 import type { WebContents } from "electron";
 import type { AgentCursorState } from "../../../shared/types";
 import type { TabOperationsGuard } from "../core/tabOperations";
+import {
+  BrowserScriptWritesError,
+} from "../agent/browserRun";
+import {
+  waitForPageCondition,
+  type TabWaitOptions,
+  type TabWaitResult,
+} from "../agent/browserWatch";
+import {
+  createPageDiffer,
+  type PageDifferFormatResult,
+} from "./pageDiff";
+import {
+  ACTION_SNAPSHOT_MAX_CHARS,
+  BrowserTargetChangedError,
+  CdpSessionController,
+  SNAPSHOT_MAX_CHARS,
+  clipBrowserOutput,
+  redactBrowserText,
+  redactBrowserUrl,
+  type CdpAXNode,
+  type CdpAccessibilityTreeBundle,
+  type CdpDebuggerLike,
+} from "./cdpSession";
+
+export {
+  ACTION_SNAPSHOT_MAX_CHARS,
+  BrowserTargetChangedError,
+  SNAPSHOT_MAX_CHARS,
+  clipBrowserOutput,
+  redactBrowserText,
+  redactBrowserUrl,
+};
 
 export interface IndexedElement {
   elementId: string;
+  refVersion?: number;
   tag: string;
   role?: string;
   name?: string;
@@ -13,16 +47,43 @@ export interface IndexedElement {
   isSensitive?: boolean;
   isContentEditable?: boolean;
   disabled?: boolean;
-  checked?: boolean;
+  checked?: boolean | "mixed";
+  expanded?: boolean;
+  focused?: boolean;
+  selected?: boolean;
   valuePreview?: string;
   scroll?: { x: number; y: number; maxX: number; maxY: number };
   bounds: { x: number; y: number; width: number; height: number };
 }
 
+export interface SemanticRefEntry {
+  ref: string;
+  version: number;
+  backendNodeId?: number;
+  sessionId?: string;
+  frameId: string;
+  loaderId: string;
+  role: string;
+  name: string;
+  value?: string;
+  checked?: boolean | "mixed";
+  disabled?: boolean;
+  expanded?: boolean;
+  focused?: boolean;
+  selected?: boolean;
+  isSensitive?: boolean;
+  controlBox?: { x: number; y: number; width: number; height: number };
+  fallbackKey?: string;
+}
+
 export interface PageReadResult {
   url: string;
   title: string;
+  loaderId?: string;
   summaryLines: string[];
+  formattedSnapshot?: string;
+  diffResult?: PageDifferFormatResult;
+  truncated?: boolean;
   elements: IndexedElement[];
   textSnippet: string;
   focusedElement: Record<string, unknown> | null;
@@ -39,8 +100,183 @@ export interface AgentDomHost {
   getViewportBounds(): { width: number; height: number };
 }
 
-const INDEXER_SCRIPT = `(() => {
-  const roots = [document];
+const INTERACTIVE_AX_ROLES = new Set<string>([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "combobox",
+  "checkbox",
+  "radio",
+  "switch",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "slider",
+  "spinbutton",
+  "treeitem",
+  "listbox",
+  "scrollbar",
+]);
+
+const SKIPPED_AX_ROLES = new Set<string>([
+  "none",
+  "generic",
+  "StaticText",
+  "InlineTextBox",
+  "LineBreak",
+  "RootWebArea",
+  "Ignored",
+]);
+
+function getAxProperty(node: CdpAXNode, propName: string): unknown {
+  const prop = node.properties?.find((p) => p.name === propName);
+  return prop?.value?.value;
+}
+
+function isSensitiveAxNode(node: CdpAXNode, role: string, name: string): boolean {
+  if (getAxProperty(node, "protected") === true) return true;
+  if (role === "textbox" && /password|passcode|otp|cvv|card number|secret/i.test(name)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pure extractor turning CDP `Accessibility.getFullAXTree` bundles (main + child frames)
+ * into semantic refs (`@e1..@eN`) and concise formatted lines without touching DOM attributes.
+ */
+export function buildSemanticRefsFromAXTrees(
+  bundles: CdpAccessibilityTreeBundle[],
+  secrets: Iterable<string> = [],
+): {
+  refs: SemanticRefEntry[];
+  summaryLines: string[];
+  focusedIndex?: number;
+} {
+  const refs: SemanticRefEntry[] = [];
+  const summaryLines: string[] = [];
+  const seenKeys = new Set<string>();
+  let seq = 0;
+  let focusedIndex: number | undefined;
+
+  for (const bundle of bundles) {
+    for (const node of bundle.nodes) {
+      if (node.ignored) continue;
+      const role = String(node.role?.value ?? "").trim();
+      if (!role || SKIPPED_AX_ROLES.has(role)) continue;
+
+      const focusable = getAxProperty(node, "focusable") === true;
+      if (!INTERACTIVE_AX_ROLES.has(role) && !focusable) continue;
+      if (!node.backendDOMNodeId) continue;
+
+      const dedupeKey = `${bundle.sessionId ?? "root"}:${node.backendDOMNodeId}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const rawName = String(node.name?.value ?? "").replace(/\s+/g, " ").trim();
+      const safeName = redactBrowserText(rawName, secrets).slice(0, 120);
+      const sensitive = isSensitiveAxNode(node, role, safeName);
+
+      const rawVal = node.value?.value !== undefined ? String(node.value.value) : undefined;
+      const safeVal =
+        rawVal !== undefined && rawVal !== ""
+          ? sensitive
+            ? "[REDACTED]"
+            : redactBrowserText(rawVal.replace(/\s+/g, " "), secrets).slice(0, 80)
+          : undefined;
+
+      const checkedProp = getAxProperty(node, "checked");
+      const checked: boolean | "mixed" | undefined =
+        checkedProp === "mixed"
+          ? "mixed"
+          : checkedProp === "true" || checkedProp === true
+            ? true
+            : checkedProp === "false" || checkedProp === false
+              ? false
+              : undefined;
+      const disabled = getAxProperty(node, "disabled") === true ? true : undefined;
+      const expandedProp = getAxProperty(node, "expanded");
+      const expanded = typeof expandedProp === "boolean" ? expandedProp : undefined;
+      const focused = getAxProperty(node, "focused") === true ? true : undefined;
+      const selected = getAxProperty(node, "selected") === true ? true : undefined;
+      const required = getAxProperty(node, "required") === true ? true : undefined;
+      const readonly = getAxProperty(node, "readonly") === true ? true : undefined;
+
+      const resolvedFrameId = node.frameId ?? bundle.frameId;
+      const resolvedLoaderId =
+        bundle.frameLoaderById?.get(resolvedFrameId) ?? bundle.loaderId;
+
+      seq += 1;
+      const ref = `@e${seq}`;
+
+      const entry: SemanticRefEntry = {
+        ref,
+        version: seq,
+        backendNodeId: node.backendDOMNodeId,
+        sessionId: bundle.sessionId,
+        frameId: resolvedFrameId,
+        loaderId: resolvedLoaderId,
+        role,
+        name: safeName,
+        value: safeVal,
+        checked,
+        disabled,
+        expanded,
+        focused,
+        selected,
+        isSensitive: sensitive || undefined,
+      };
+      refs.push(entry);
+      if (focused) {
+        focusedIndex = refs.length - 1;
+      }
+
+      const attrs: string[] = [role];
+      if (safeName) attrs.push(JSON.stringify(safeName));
+      if (safeVal !== undefined) attrs.push(`value=${JSON.stringify(safeVal)}`);
+      if (checked === true) attrs.push("checked");
+      else if (checked === "mixed") attrs.push("checked=mixed");
+      if (expanded !== undefined) attrs.push(expanded ? "expanded" : "collapsed");
+      if (selected) attrs.push("selected");
+      if (required) attrs.push("required");
+      if (readonly) attrs.push("readonly");
+      if (disabled) attrs.push("disabled");
+      if (focused) attrs.push("focused");
+      attrs.push(ref);
+
+      summaryLines.push(`[${attrs.join(" ")}]`);
+      if (seq >= 300) break;
+    }
+    if (seq >= 300) break;
+  }
+
+  return { refs, summaryLines, focusedIndex };
+}
+
+/**
+ * Read-only non-mutating fallback indexer (used ONLY when CDP Accessibility tree is
+ * unavailable or for non-ARIA canvas widgets). Stores element references inside an
+ * in-page Map/WeakRef lookup — ZERO DOM `bwz-*` attributes written onto React/Vue nodes!
+ */
+function buildReadonlyDomSnapshotScript(scopeSelector?: string): string {
+  const scopeLiteral = scopeSelector ? JSON.stringify(scopeSelector) : "null";
+  return `(() => {
+  const scopeSel = ${scopeLiteral};
+  let scopeEl = document;
+  if (scopeSel) {
+    try {
+      scopeEl = document.querySelector(scopeSel);
+    } catch (err) {
+      return { selectorError: 'Invalid selector ' + JSON.stringify(scopeSel) + ': SyntaxError: ' + String(err && err.message || err) };
+    }
+    if (!scopeEl) {
+      return { selectorError: 'Selector ' + JSON.stringify(scopeSel) + ' did not match any element' };
+    }
+  }
+  const roots = [scopeEl];
   for (let i = 0; i < roots.length; i++) {
     const r = roots[i];
     if (!r || !r.querySelectorAll) continue;
@@ -48,20 +284,13 @@ const INDEXER_SCRIPT = `(() => {
       if (el.shadowRoot) roots.push(el.shadowRoot);
     }
   }
-  window.__bwzElementMap = window.__bwzElementMap || new Map();
-  let nextSeq = window.__bwzNextSeq || 1;
-  const assignId = (el) => {
-    let existing = el.getAttribute('bwz-id');
-    if (!existing) {
-      existing = 'bwz-' + (nextSeq++);
-      el.setAttribute('bwz-id', existing);
-    }
-    window.__bwzElementMap.set(existing, el);
-    return existing;
-  };
+  const store = scopeSel && globalThis.__bwzReadonlyNodes instanceof Map
+    ? globalThis.__bwzReadonlyNodes
+    : (globalThis.__bwzReadonlyNodes = new Map());
+  let seq = store.size + 1;
   const clip = (txt, max = 90) => {
     const flat = String(txt || '').replace(/\\s+/g, ' ').trim();
-    return flat.length > max ? flat.slice(0, max - 1) + '…' : flat;
+    return flat.length > max ? flat.slice(0, max - 1) + '...' : flat;
   };
   const isSensitiveInput = (el) => {
     const t = (el.getAttribute('type') || '').toLowerCase();
@@ -69,7 +298,7 @@ const INDEXER_SCRIPT = `(() => {
     return t === 'password' || ac.includes('one-time-code') || ac.includes('cc-');
   };
   const interactiveSelector = [
-    'a[href]', 'button', 'input', 'textarea', 'select', 'summary',
+    'a[href]', 'button', 'input', 'textarea', 'select', 'summary', 'canvas[tabindex]',
     '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]',
     '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="combobox"]',
     '[contenteditable="true"]', '[tabindex]'
@@ -87,31 +316,23 @@ const INDEXER_SCRIPT = `(() => {
       if (style.visibility === 'hidden' || style.display === 'none') continue;
       const tag = el.tagName.toLowerCase();
       if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') continue;
-      const elementId = assignId(el);
+      const fallbackKey = (scopeSel ? 'ro-s-' : 'ro-') + (seq++);
+      store.set(fallbackKey, el);
       const sensitive = isSensitiveInput(el);
-      const role = el.getAttribute('role') || undefined;
-      const rawName = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || (tag === 'input' || tag === 'textarea' ? el.getAttribute('placeholder') : '') || el.innerText || el.textContent || '';
+      const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? 'textbox' : tag);
+      const rawName = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder') || el.innerText || el.textContent || '';
       const val = (tag === 'input' || tag === 'textarea' || tag === 'select') && !sensitive ? (el.value ?? '') : '';
-      const scrollable = (el.scrollHeight - el.clientHeight > 8) || (el.scrollWidth - el.clientWidth > 8);
       elements.push({
-        elementId,
+        fallbackKey,
         tag,
         role,
         name: clip(rawName) || undefined,
-        placeholder: clip(el.getAttribute('placeholder') || '') || undefined,
-        href: tag === 'a' ? (el.getAttribute('href') || undefined) : undefined,
         type: el.getAttribute('type') || undefined,
         isSensitive: sensitive || undefined,
         isContentEditable: el.isContentEditable || undefined,
         disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' || undefined,
         checked: typeof el.checked === 'boolean' ? el.checked : undefined,
         valuePreview: sensitive ? (el.value ? '[REDACTED]' : undefined) : (val ? clip(val, 60) : undefined),
-        scroll: scrollable ? {
-          x: Math.round(el.scrollLeft),
-          y: Math.round(el.scrollTop),
-          maxX: Math.max(0, Math.round(el.scrollWidth - el.clientWidth)),
-          maxY: Math.max(0, Math.round(el.scrollHeight - el.clientHeight)),
-        } : undefined,
         bounds: {
           x: Math.round(rect.x),
           y: Math.round(rect.y),
@@ -123,7 +344,6 @@ const INDEXER_SCRIPT = `(() => {
     }
     if (elements.length >= 260) break;
   }
-  window.__bwzNextSeq = nextSeq;
 
   let focused = null;
   const ae = document.activeElement;
@@ -131,14 +351,14 @@ const INDEXER_SCRIPT = `(() => {
     const sens = isSensitiveInput(ae);
     focused = {
       tag: ae.tagName.toLowerCase(),
-      elementId: ae.getAttribute('bwz-id') || undefined,
       role: ae.getAttribute('role') || undefined,
       label: clip(ae.getAttribute('aria-label') || ae.getAttribute('placeholder') || ae.textContent || ''),
       sensitive: sens || undefined
     };
   }
 
-  const bodyText = clip(document.body ? document.body.innerText : '', 6000);
+  const textRoot = scopeSel && scopeEl && scopeEl !== document ? scopeEl : document.body;
+  const bodyText = clip(textRoot ? (textRoot.innerText || textRoot.textContent || '') : '', 12000);
   return {
     elements,
     focused,
@@ -150,22 +370,39 @@ const INDEXER_SCRIPT = `(() => {
     }
   };
 })()`;
+}
 
-const FIND_BY_BWZ_ID_HELPER = `
-function resolveBwzElement(targetId) {
-  const roots = [document];
-  for (let i = 0; i < roots.length; i++) {
-    const r = roots[i];
-    if (!r || !r.querySelectorAll) continue;
-    const hit = r.querySelector('[bwz-id="' + targetId.replace(/"/g, '\\\\"') + '"]');
-    if (hit) return hit;
-    for (const el of r.querySelectorAll('*')) {
-      if (el.shadowRoot) roots.push(el.shadowRoot);
+function filterAxBundlesBySubtree(
+  bundles: CdpAccessibilityTreeBundle[],
+  rootBackendNodeId: number,
+): CdpAccessibilityTreeBundle[] {
+  const out: CdpAccessibilityTreeBundle[] = [];
+  for (const bundle of bundles) {
+    const rootNode = bundle.nodes.find((n) => n.backendDOMNodeId === rootBackendNodeId);
+    if (!rootNode) continue;
+    const byId = new Map(bundle.nodes.map((n) => [n.nodeId, n]));
+    const allowed = new Set<string>();
+    const stack = [rootNode.nodeId];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (allowed.has(id)) continue;
+      allowed.add(id);
+      const node = byId.get(id);
+      if (node?.childIds?.length) {
+        for (const cid of node.childIds) stack.push(cid);
+      } else {
+        for (const candidate of bundle.nodes) {
+          if (candidate.parentId === id) stack.push(candidate.nodeId);
+        }
+      }
+    }
+    const filteredNodes = bundle.nodes.filter((n) => allowed.has(n.nodeId));
+    if (filteredNodes.length > 0) {
+      out.push({ ...bundle, nodes: filteredNodes });
     }
   }
-  return null;
+  return out;
 }
-`;
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
@@ -184,12 +421,6 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/**
- * Browzzer `AgentDOM` + `BrowzzerBridge`:
- * Combines safe isolated element indexing (`bwz-id` across Shadow DOM + frames),
- * click target occlusion checking (`guardElementClickTarget`), curved pointer motion,
- * smooth jittered mouseWheel scrolling, CDP 1.3 debugging, and upload interception.
- */
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -204,13 +435,125 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   }
 }
 
+/**
+ * Browzzer Native CDP Accessibility & Semantic `@eN` Engine:
+ * - Zero DOM attribute mutation (`Accessibility.getFullAXTree` across main + OOP iframes)
+ * - Main-process `@eN` ref map with monotonic `refVersions` & `browser_target_changed` guard
+ * - Native trusted `DOM.scrollIntoViewIfNeeded`, `DOM.getBoxModel`, `Input.dispatch*` events
+ * - Reversible pre-snapshot secret masking & deterministic `40,000` / `10,000` clipping + redaction
+ */
 export class AgentDomService {
   private readonly host: AgentDomHost;
+  private readonly cdp: CdpSessionController;
+  private readonly refs = new Map<string, SemanticRefEntry>();
+  private readonly refVersions = new Map<string, number>();
+  private readonly secrets = new Set<string>();
+  private readonly differ = createPageDiffer();
+  private diffResetGeneration = 0;
+  private refSequence = 0;
   private lastCursorPos: { x: number; y: number } | null = null;
   private fileChooserInterceptEnabled = false;
 
-  constructor(host: AgentDomHost) {
+  constructor(host: AgentDomHost, cdpController?: CdpSessionController | CdpDebuggerLike) {
     this.host = host;
+    if (cdpController instanceof CdpSessionController) {
+      this.cdp = cdpController;
+    } else if (cdpController) {
+      this.cdp = new CdpSessionController(cdpController);
+    } else {
+      this.cdp = new CdpSessionController(host.webContents);
+    }
+  }
+
+  getCdpController(): CdpSessionController {
+    return this.cdp;
+  }
+
+  addSecrets(values: Iterable<string>): void {
+    for (const v of values) {
+      if (v) this.secrets.add(v);
+    }
+  }
+
+  clearSecrets(): void {
+    this.secrets.clear();
+  }
+
+  getRef(refOrVersioned: string): SemanticRefEntry | undefined {
+    const { ref } = this.parseRefToken(refOrVersioned);
+    return this.refs.get(ref);
+  }
+
+  getRefVersion(refOrVersioned: string): number | undefined {
+    const { ref } = this.parseRefToken(refOrVersioned);
+    return this.refVersions.get(ref);
+  }
+
+  listRefs(): SemanticRefEntry[] {
+    return [...this.refs.values()];
+  }
+
+  resolveAccessibleTarget(query: {
+    role: string;
+    name: string;
+    index?: number;
+  }): { ref: string; version: number } {
+    if (query.role.length > 80 || query.name.length > 120) {
+      throw new Error("Accessible target role must be at most 80 characters and name at most 120 characters.");
+    }
+    const role = query.role.trim().toLowerCase();
+    const name = query.name.replace(/\s+/g, " ").trim();
+    if (!role || !name) {
+      throw new Error("Accessible targets require a valid role and non-empty name.");
+    }
+    if (query.index !== undefined && (!Number.isInteger(query.index) || query.index < 0)) {
+      throw new Error("Accessible target index must be a non-negative integer.");
+    }
+    const normalizedName = name.toLowerCase();
+    const matches = [...this.refs.values()].filter(
+      (entry) =>
+        entry.role.trim().toLowerCase() === role &&
+        entry.name.replace(/\s+/g, " ").trim().toLowerCase() === normalizedName,
+    );
+    if (matches.length === 0) {
+      throw new BrowserTargetChangedError(
+        `No current accessibility ref matches role ${JSON.stringify(role)} and name ${JSON.stringify(name)}. Read the page again before retrying.`,
+      );
+    }
+    if (query.index === undefined && matches.length !== 1) {
+      const candidates = matches
+        .slice(0, 8)
+        .map((entry, index) => `${index}: ${entry.ref}`)
+        .join(", ");
+      throw new Error(
+        `Accessible target is ambiguous (${matches.length} exact matches). Choose a zero-based index from 0 to ${matches.length - 1}; the first matches are: ${candidates}.`,
+      );
+    }
+    const entry = matches[query.index ?? 0];
+    if (!entry) {
+      throw new Error(`Accessible target index ${query.index} is outside ${matches.length} matches.`);
+    }
+    return { ref: entry.ref, version: entry.version };
+  }
+
+  resetDiffState(): void {
+    this.diffResetGeneration += 1;
+    this.differ.reset();
+  }
+
+  getDiffResetGeneration(): number {
+    return this.diffResetGeneration;
+  }
+
+  getPageDiffer() {
+    return this.differ;
+  }
+
+  dispose(): void {
+    this.refs.clear();
+    this.refVersions.clear();
+    this.differ.reset();
+    this.cdp.dispose();
   }
 
   private assertActive(signal?: AbortSignal): void {
@@ -222,6 +565,91 @@ export class AgentDomService {
     }
   }
 
+  private parseRefToken(token: string): { ref: string; inlineVersion?: number } {
+    const match = /^(@e\d+|(?:f\d+:)?ro-\d+)(?:#v(\d+))?$/.exec(token.trim());
+    if (match) {
+      return {
+        ref: match[1],
+        inlineVersion: match[2] ? Number(match[2]) : undefined,
+      };
+    }
+    return { ref: token.trim() };
+  }
+
+  private syncRefsRegistry(entries: SemanticRefEntry[], preserveExisting = false): void {
+    const incomingSet = new Set(entries.map((e) => e.ref));
+    if (!preserveExisting) {
+      for (const staleRef of [...this.refs.keys()]) {
+        if (!incomingSet.has(staleRef)) {
+          this.refs.delete(staleRef);
+          this.refVersions.delete(staleRef);
+        }
+      }
+    }
+
+    for (const entry of entries) {
+      const prev = this.refs.get(entry.ref);
+      const changed =
+        !prev ||
+        prev.backendNodeId !== entry.backendNodeId ||
+        prev.loaderId !== entry.loaderId ||
+        prev.sessionId !== entry.sessionId ||
+        prev.role !== entry.role ||
+        prev.name !== entry.name;
+
+      if (changed || !this.refVersions.has(entry.ref)) {
+        this.refSequence += 1;
+        this.refVersions.set(entry.ref, this.refSequence);
+      }
+      entry.version = this.refVersions.get(entry.ref)!;
+      this.refs.set(entry.ref, entry);
+    }
+  }
+
+  private async resolveAndValidateTarget(
+    targetToken: string,
+    opts: { expectedVersion?: number; signal?: AbortSignal } = {},
+  ): Promise<SemanticRefEntry> {
+    const { ref, inlineVersion } = this.parseRefToken(targetToken);
+    const expectedVersion = opts.expectedVersion ?? inlineVersion;
+    const entry = this.refs.get(ref);
+
+    if (!entry) {
+      throw new BrowserTargetChangedError(`Reference ${ref} is not present in current snapshot.`);
+    }
+    if (expectedVersion !== undefined && entry.version !== expectedVersion) {
+      throw new BrowserTargetChangedError(
+        `Reference ${ref} expected v${expectedVersion}, current is v${entry.version}.`,
+      );
+    }
+
+    if (entry.backendNodeId && this.cdp.isAttached()) {
+      if (entry.loaderId) {
+        const liveFrames = await this.cdp.getAllFrames(opts.signal).catch(() => []);
+        if (
+          liveFrames.length > 0 &&
+          !liveFrames.some((f) => f.loaderId === entry.loaderId)
+        ) {
+          throw new BrowserTargetChangedError(
+            `Frame navigated after ${ref} was captured.`,
+          );
+        }
+      }
+      const alive = await this.cdp.verifyBackendNodeLive(
+        entry.backendNodeId,
+        entry.sessionId,
+        opts.signal,
+      );
+      if (!alive) {
+        throw new BrowserTargetChangedError(
+          `DOM element for ${ref} was removed or detached.`,
+        );
+      }
+    }
+
+    return entry;
+  }
+
   async captureScreenshotWithHiddenFallback(signal?: AbortSignal): Promise<{
     base64: string;
     width: number;
@@ -231,7 +659,6 @@ export class AgentDomService {
     const wc = this.host.webContents;
     if (wc.isDestroyed()) return null;
 
-    // Try fast Electron capturePage first; if empty/0x0 (hidden view), use CDP prepareHiddenCapture pattern
     try {
       const img = await withTimeout(wc.capturePage(), 2500, "capturePage");
       const size = img.getSize();
@@ -243,52 +670,45 @@ export class AgentDomService {
         };
       }
     } catch {
-      // Fall back to CDP helper
+      // Fall back to CDP hidden capture
     }
 
-    let attachedHere = false;
     try {
-      if (!wc.debugger.isAttached()) {
-        wc.debugger.attach("1.3");
-        attachedHere = true;
-      }
-      const metrics = (await withTimeout(
-        wc.debugger.sendCommand("Page.getLayoutMetrics"),
-        2500,
-        "Page.getLayoutMetrics",
-      )) as {
+      await this.cdp.ensureAttached(signal);
+      const metrics = await this.cdp.send<{
         cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
-      };
+      }>("Page.getLayoutMetrics", {}, undefined, 2500, signal);
       const vp = metrics?.cssLayoutViewport;
-      const needsOverride = !vp || !vp.clientWidth || !vp.clientHeight;
-      if (needsOverride) {
-        const bounds = this.host.getViewportBounds();
-        await withTimeout(
-          wc.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+      const bounds = this.host.getViewportBounds();
+      if (!vp || !vp.clientWidth || !vp.clientHeight) {
+        await this.cdp.send(
+          "Emulation.setDeviceMetricsOverride",
+          {
             width: bounds.width || 1280,
             height: bounds.height || 800,
             deviceScaleFactor: 1,
             mobile: false,
-          }),
+          },
+          undefined,
           2000,
-          "Emulation.setDeviceMetricsOverride",
+          signal,
         );
-        await withTimeout(
-          wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }),
-          2000,
+        await this.cdp.send(
           "Emulation.setFocusEmulationEnabled",
+          { enabled: true },
+          undefined,
+          2000,
+          signal,
         );
       }
-      const shot = (await withTimeout(
-        wc.debugger.sendCommand("Page.captureScreenshot", {
-          format: "jpeg",
-          quality: 80,
-        }),
-        4000,
+      const shot = await this.cdp.send<{ data?: string }>(
         "Page.captureScreenshot",
-      )) as { data?: string };
+        { format: "jpeg", quality: 80 },
+        undefined,
+        4000,
+        signal,
+      );
       if (!shot?.data) return null;
-      const bounds = this.host.getViewportBounds();
       return {
         base64: shot.data,
         width: vp?.clientWidth || bounds.width || 1280,
@@ -296,80 +716,248 @@ export class AgentDomService {
       };
     } catch {
       return null;
-    } finally {
-      if (attachedHere && !wc.isDestroyed() && wc.debugger.isAttached()) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // Ignore detach failure on closed tab
-        }
-      }
     }
   }
 
-  async readPage(includeScreenshot = true, signal?: AbortSignal): Promise<PageReadResult> {
+  async readPage(
+    includeScreenshot = true,
+    signal?: AbortSignal,
+    opts: { full?: boolean; offset?: number; diff?: boolean; selector?: string } = {},
+  ): Promise<PageReadResult> {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(signal);
       const wc = this.host.webContents;
-      const payload = (await withTimeout(
-        wc.executeJavaScript(INDEXER_SCRIPT, true),
-        10_000,
-        "readPage.mainFrame",
-      )) as {
-        elements: IndexedElement[];
-        focused: Record<string, unknown> | null;
-        bodyText: string;
-        viewport: { width: number; height: number; deviceScaleFactor: number };
-      };
+      const scopeSelector = opts.selector?.trim() || undefined;
 
-      // Also attempt cross-frame element indexing if child frames exist (OOPIF support)
-      for (const frame of wc.mainFrame.framesInSubtree) {
-        if (frame === wc.mainFrame || frame.detached || frame.isDestroyed()) continue;
+      // Apply secret masking before Accessibility & screenshot capture, then restore cleanly
+      let masked = false;
+      try {
         try {
-          const frameData = (await withTimeout(
-            frame.executeJavaScript(INDEXER_SCRIPT, true),
-            1500,
-            "readPage.childFrame",
-          )) as {
-            elements: IndexedElement[];
-          };
-          if (Array.isArray(frameData?.elements)) {
-            for (const el of frameData.elements) {
-              payload.elements.push({ ...el, elementId: `f${frame.frameTreeNodeId}:${el.elementId}` });
+          await this.cdp.ensureAttached(signal);
+          await this.cdp.maskSensitiveDom(
+            this.secrets,
+            { allPasswordFields: true, snapshotMode: true },
+            signal,
+          );
+          masked = true;
+        } catch {
+          // CDP debugger unavailable (e.g., restricted context or pure JS fallback host)
+        }
+
+        let entries: SemanticRefEntry[] = [];
+        let summaryLines: string[] = [];
+        let focusedElement: Record<string, unknown> | null = null;
+        let bodyText = "";
+        let viewport = {
+          width: this.host.getViewportBounds().width || 1280,
+          height: this.host.getViewportBounds().height || 800,
+          deviceScaleFactor: 1,
+        };
+
+        // Primary path: Zero-mutation CDP Accessibility.getFullAXTree
+        if (this.cdp.isAttached()) {
+          let axBundles = await this.cdp.fetchAllAccessibilityTrees(signal).catch(() => []);
+          if (scopeSelector && axBundles.length > 0) {
+            const rootBackendId = await this.cdp
+              .querySelectorBackendNode(scopeSelector, undefined, signal)
+              .catch(() => null);
+            axBundles = rootBackendId
+              ? filterAxBundlesBySubtree(axBundles, rootBackendId)
+              : [];
+          }
+          if (axBundles.length > 0) {
+            const parsed = buildSemanticRefsFromAXTrees(axBundles, this.secrets);
+            entries = parsed.refs;
+            summaryLines = parsed.summaryLines;
+            if (parsed.focusedIndex !== undefined && entries[parsed.focusedIndex]) {
+              const f = entries[parsed.focusedIndex];
+              focusedElement = {
+                ref: f.ref,
+                version: f.version,
+                role: f.role,
+                label: f.name,
+                sensitive: f.isSensitive,
+              };
             }
           }
-        } catch {
-          // Restricted or navigating child frame
+        }
+
+        // Read visible body text & viewport safely without adding any DOM attributes
+        const domSnippet = (await withTimeout(
+          wc.executeJavaScript(
+            entries.length === 0 || scopeSelector
+              ? buildReadonlyDomSnapshotScript(scopeSelector)
+              : `(() => ({
+                  elements: [],
+                  focused: null,
+                  bodyText: (document.body ? document.body.innerText : '').slice(0, 12000),
+                  viewport: {
+                    width: window.innerWidth,
+                    height: window.innerHeight,
+                    deviceScaleFactor: window.devicePixelRatio || 1
+                  }
+                }))()`,
+            true,
+          ),
+          8_000,
+          "readPage.textSnapshot",
+        ).catch(() => null)) as {
+          selectorError?: string;
+          elements?: Array<{
+            fallbackKey: string;
+            tag: string;
+            role?: string;
+            name?: string;
+            type?: string;
+            isSensitive?: boolean;
+            isContentEditable?: boolean;
+            disabled?: boolean;
+            checked?: boolean;
+            valuePreview?: string;
+            bounds: { x: number; y: number; width: number; height: number };
+          }>;
+          focused?: Record<string, unknown> | null;
+          bodyText?: string;
+          viewport?: { width: number; height: number; deviceScaleFactor: number };
+        } | null;
+
+        if (domSnippet?.selectorError) {
+          throw new Error(domSnippet.selectorError);
+        }
+
+        if (domSnippet?.viewport) {
+          viewport = domSnippet.viewport;
+        }
+        if (domSnippet?.bodyText) {
+          bodyText = redactBrowserText(domSnippet.bodyText, this.secrets);
+        }
+
+        // Non-ARIA / fallback path when CDP AXTree yielded zero interactive controls
+        if (entries.length === 0 && Array.isArray(domSnippet?.elements)) {
+          let seq = scopeSelector ? this.refs.size : 0;
+          for (const el of domSnippet.elements) {
+            seq += 1;
+            const ref = `@e${seq}`;
+            const role = el.role || el.tag;
+            const name = redactBrowserText(el.name ?? "", this.secrets);
+            const val =
+              el.isSensitive && el.valuePreview
+                ? "[REDACTED]"
+                : el.valuePreview
+                  ? redactBrowserText(el.valuePreview, this.secrets)
+                  : undefined;
+            const entry: SemanticRefEntry = {
+              ref,
+              version: seq,
+              frameId: "main",
+              loaderId: "",
+              role,
+              name,
+              value: val,
+              checked: el.checked,
+              disabled: el.disabled,
+              isSensitive: el.isSensitive,
+              controlBox: el.bounds,
+              fallbackKey: el.fallbackKey,
+            };
+            entries.push(entry);
+            const attrs: string[] = [role];
+            if (name) attrs.push(JSON.stringify(name));
+            if (val !== undefined) attrs.push(`value=${JSON.stringify(val)}`);
+            if (el.checked) attrs.push("checked");
+            if (el.disabled) attrs.push("disabled");
+            attrs.push(ref);
+            summaryLines.push(`[${attrs.join(" ")}]`);
+          }
+          if (domSnippet.focused && !focusedElement) {
+            focusedElement = domSnippet.focused;
+          }
+        }
+
+        this.syncRefsRegistry(entries, Boolean(scopeSelector));
+
+        const elements: IndexedElement[] = entries.map((e) => ({
+          elementId: e.ref,
+          refVersion: e.version,
+          tag: e.role,
+          role: e.role,
+          name: e.name || undefined,
+          isSensitive: e.isSensitive,
+          disabled: e.disabled,
+          checked: e.checked,
+          expanded: e.expanded,
+          focused: e.focused,
+          selected: e.selected,
+          valuePreview: e.value,
+          bounds: e.controlBox ?? { x: 0, y: 0, width: 0, height: 0 },
+        }));
+
+        const mode = opts.full === false ? "action" : "full";
+        const joinedSummary = summaryLines.join("\n");
+        const clipped = clipBrowserOutput(joinedSummary, mode, opts.offset ?? 0);
+        const clippedBody = clipBrowserOutput(bodyText, mode === "action" ? 4000 : 12000);
+
+        const safeUrl = redactBrowserUrl(wc.getURL(), this.secrets);
+        const safeTitle = redactBrowserText(wc.getTitle(), this.secrets);
+        const loaderId = entries[0]?.loaderId ?? "";
+        let diffResult: PageDifferFormatResult | undefined;
+        if (opts.diff) {
+          const diffSource = [
+            `Title: ${safeTitle}`,
+            `Interactive elements (${elements.length}):`,
+            clipped.text || "(none)",
+            ...(clippedBody.text ? [`Visible text:`, clippedBody.text] : []),
+          ].join("\n");
+          diffResult = this.differ.formatDetailed(safeUrl, diffSource, {
+            full: false,
+            loaderId,
+          });
+        }
+
+        this.assertActive(signal);
+        const shot = includeScreenshot
+          ? await this.captureScreenshotWithHiddenFallback(signal)
+          : null;
+
+        return {
+          url: safeUrl,
+          title: safeTitle,
+          loaderId,
+          summaryLines: clipped.text ? clipped.text.split("\n") : [],
+          formattedSnapshot: clipped.text,
+          ...(opts.diff ? { diffResult } : {}),
+          truncated: clipped.truncated,
+          elements,
+          textSnippet: clippedBody.text,
+          focusedElement,
+          viewport,
+          screenshotBase64: shot?.base64,
+        };
+      } finally {
+        if (masked) {
+          await this.cdp.restoreSensitiveDom().catch(() => {});
         }
       }
-
-      this.assertActive(signal);
-      const summaryLines = payload.elements.map((el) => {
-        const parts = [`[${el.elementId}] <${el.tag}>`];
-        if (el.role) parts.push(`role=${el.role}`);
-        if (el.name) parts.push(`"${el.name}"`);
-        if (el.valuePreview) parts.push(`val="${el.valuePreview}"`);
-        if (el.checked !== undefined) parts.push(`checked=${el.checked}`);
-        if (el.disabled) parts.push(`disabled`);
-        if (el.scroll) {
-          parts.push(`[scroll: y ${el.scroll.y}/${el.scroll.maxY}px, x ${el.scroll.x}/${el.scroll.maxX}px]`);
-        }
-        return parts.join(" ");
-      });
-
-      const shot = includeScreenshot ? await this.captureScreenshotWithHiddenFallback(signal) : null;
-      return {
-        url: wc.getURL(),
-        title: wc.getTitle(),
-        summaryLines,
-        elements: payload.elements,
-        textSnippet: payload.bodyText,
-        focusedElement: payload.focused,
-        viewport: payload.viewport,
-        screenshotBase64: shot?.base64,
-      };
     });
+  }
+
+  async diffPage(
+    opts: { full?: boolean; includeScreenshot?: boolean; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<{ result: PageReadResult; diff: PageDifferFormatResult }> {
+    const result = await this.readPage(Boolean(opts.includeScreenshot), signal, {
+      full: Boolean(opts.full),
+      offset: opts.offset ?? 0,
+      diff: !opts.full,
+    });
+    const diff: PageDifferFormatResult = result.diffResult ?? {
+      text: `URL: ${result.url}\n${result.formattedSnapshot ?? result.summaryLines.join("\n")}`,
+      kind: "full",
+      reason: opts.full ? "forced_full" : "first_view",
+      bytesSaved: 0,
+    };
+    return { result, diff };
   }
 
   async findByText(
@@ -380,11 +968,12 @@ export class AgentDomService {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(signal);
-      const bodyText = (await this.host.webContents.executeJavaScript(
+      const rawText = (await this.host.webContents.executeJavaScript(
         `document.body ? document.body.innerText : ""`,
         true,
       )) as string;
-      const lines = String(bodyText || "").split(/\r?\n/);
+      const bodyText = redactBrowserText(String(rawText || ""), this.secrets);
+      const lines = bodyText.split(/\r?\n/);
       const flags = opts.ignoreCase !== false ? "i" : "";
       const re = opts.regexp
         ? new RegExp(query, flags)
@@ -393,7 +982,9 @@ export class AgentDomService {
       const matches: Array<{ index: number; line: string; context: string }> = [];
       for (let i = 0; i < lines.length; i++) {
         if (re.test(lines[i])) {
-          const ctx = lines.slice(Math.max(0, i - 1), Math.min(lines.length, i + 2)).join(" | ");
+          const ctx = lines
+            .slice(Math.max(0, i - 1), Math.min(lines.length, i + 2))
+            .join(" | ");
           matches.push({ index: i + 1, line: lines[i].trim(), context: ctx.trim() });
           if (matches.length >= limit) break;
         }
@@ -408,108 +999,111 @@ export class AgentDomService {
     label: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const start = this.lastCursorPos ?? { x: Math.max(40, x - 90), y: Math.max(40, y - 60) };
+    const start = this.lastCursorPos ?? {
+      x: Math.max(40, x - 90),
+      y: Math.max(40, y - 60),
+    };
     const steps = 8;
     for (let i = 1; i <= steps; i++) {
       this.assertActive(signal);
       const t = i / steps;
-      // Cubic ease-out with subtle arc
       const ease = 1 - Math.pow(1 - t, 3);
       const cx = Math.round(start.x + (x - start.x) * ease);
       const cy = Math.round(start.y + (y - start.y) * ease - Math.sin(t * Math.PI) * 8);
       this.host.setAgentCursor({ x: cx, y: cy, label, visible: true });
-      await sleepAbortable(14, signal);
+      await sleepAbortable(12, signal);
     }
     this.lastCursorPos = { x: Math.round(x), y: Math.round(y) };
     this.host.setAgentCursor({ x: Math.round(x), y: Math.round(y), label, visible: true });
   }
 
-  private resolveTargetFrameAndId(elementId: string): {
-    frame: Electron.WebFrameMain;
-    localId: string;
-  } {
-    const match = /^f(\d+):(.+)$/.exec(elementId);
-    const wc = this.host.webContents;
-    if (match) {
-      const nodeId = Number(match[1]);
-      const localId = match[2];
-      const hit = wc.mainFrame.framesInSubtree.find((f) => f.frameTreeNodeId === nodeId);
-      if (hit && !hit.detached && !hit.isDestroyed()) {
-        return { frame: hit, localId };
-      }
-    }
-    return { frame: wc.mainFrame, localId: elementId };
-  }
-
   async clickElement(
     elementId: string,
-    opts: { doubleClick?: boolean; rightClick?: boolean; signal?: AbortSignal } = {},
+    opts: {
+      doubleClick?: boolean;
+      rightClick?: boolean;
+      expectedVersion?: number;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<{ success: boolean; message: string }> {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(opts.signal);
-      const { frame, localId } = this.resolveTargetFrameAndId(elementId);
-      const located = (await frame.executeJavaScript(
-        `(() => {
-          ${FIND_BY_BWZ_ID_HELPER}
-          const el = resolveBwzElement(${JSON.stringify(localId)});
-          if (!el) return { found: false };
-          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-          const rect = el.getBoundingClientRect();
-          const cx = rect.left + rect.width / 2;
-          const cy = rect.top + rect.height / 2;
-          const topEl = document.elementFromPoint(cx, cy);
-          const isOnTop = !topEl || topEl === el || el.contains(topEl) || topEl.contains(el);
-          const editable = el.getAttribute('contenteditable') === 'true' || el.isContentEditable;
-          return {
-            found: true,
-            isOnTop,
-            editable,
-            bounds: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-            x: cx,
-            y: cy
-          };
-        })()`,
-        true,
-      )) as {
-        found: boolean;
-        isOnTop?: boolean;
-        editable?: boolean;
-        bounds?: { x: number; y: number; width: number; height: number };
-        x?: number;
-        y?: number;
-      };
+      const target = await this.resolveAndValidateTarget(elementId, {
+        expectedVersion: opts.expectedVersion,
+        signal: opts.signal,
+      });
 
-      if (!located?.found || located.x === undefined || located.y === undefined) {
-        return { success: false, message: `Element ${elementId} not found.` };
-      }
-
-      const x = Math.round(located.x);
-      const y = Math.round(located.y);
-      await this.animateCursorTo(x, y, opts.rightClick ? "Right click" : "Click", opts.signal);
-      this.host.setAgentCursor({ x, y, label: "Clicking", clicking: true, visible: true });
-
-      try {
-        if (!located.isOnTop || located.editable) {
-          // Direct DOM click + focus fallback when occluded or contenteditable
-          await frame.executeJavaScript(
-            `(() => {
-              ${FIND_BY_BWZ_ID_HELPER}
-              const el = resolveBwzElement(${JSON.stringify(localId)});
-              if (!el) return false;
-              el.click();
-              if (el.getAttribute('contenteditable') === 'true' || el.isContentEditable) el.focus();
-              return true;
-            })()`,
-            true,
+      if (target.backendNodeId && this.cdp.isAttached()) {
+        const box = await this.cdp.scrollIntoViewAndGetBox(target.backendNodeId, {
+          sessionId: target.sessionId,
+          frameId: target.frameId,
+          signal: opts.signal,
+        });
+        if (!box) {
+          throw new BrowserTargetChangedError(
+            `Target ${target.ref} has no visible layout box.`,
           );
-        } else {
-          await this.clickAtAbsoluteInternal(x, y, opts);
         }
-      } finally {
-        this.host.setAgentCursor({ x, y, label: "Click", clicking: false, visible: true });
+        target.controlBox = { x: box.x, y: box.y, width: box.width, height: box.height };
+        await this.animateCursorTo(
+          box.centerX,
+          box.centerY,
+          opts.rightClick ? "Right click" : "Click",
+          opts.signal,
+        );
+        this.host.setAgentCursor({
+          x: box.centerX,
+          y: box.centerY,
+          label: "Clicking",
+          clicking: true,
+          visible: true,
+        });
+        try {
+          await this.cdp.dispatchTrustedMouseClick(box.centerX, box.centerY, {
+            button: opts.rightClick ? "right" : "left",
+            clickCount: opts.doubleClick ? 2 : 1,
+            signal: opts.signal,
+          });
+        } finally {
+          this.host.setAgentCursor({
+            x: box.centerX,
+            y: box.centerY,
+            label: "Click",
+            clicking: false,
+            visible: true,
+          });
+        }
+        return {
+          success: true,
+          message: `Clicked ${target.ref} at (${box.centerX}, ${box.centerY})`,
+        };
       }
-      return { success: true, message: `Clicked ${elementId} at (${x}, ${y})` };
+
+      if (target.fallbackKey) {
+        const located = (await this.host.webContents.executeJavaScript(
+          `(() => {
+            const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(target.fallbackKey)});
+            if (!el || !el.isConnected) return { found: false };
+            el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            const r = el.getBoundingClientRect();
+            return { found: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          })()`,
+          true,
+        )) as { found: boolean; x?: number; y?: number };
+
+        if (!located?.found || located.x === undefined || located.y === undefined) {
+          throw new BrowserTargetChangedError(`Fallback node ${target.ref} is detached.`);
+        }
+        await this.animateCursorTo(located.x, located.y, "Click", opts.signal);
+        await this.clickAtAbsoluteInternal(located.x, located.y, opts);
+        return {
+          success: true,
+          message: `Clicked ${target.ref} at (${located.x}, ${located.y})`,
+        };
+      }
+
+      throw new BrowserTargetChangedError(`No runnable locator found for ${elementId}`);
     });
   }
 
@@ -522,7 +1116,15 @@ export class AgentDomService {
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(opts.signal);
       await this.animateCursorTo(x, y, "Click", opts.signal);
-      await this.clickAtAbsoluteInternal(x, y, opts);
+      if (this.cdp.isAttached()) {
+        await this.cdp.dispatchTrustedMouseClick(x, y, {
+          button: opts.rightClick ? "right" : "left",
+          clickCount: opts.doubleClick ? 2 : 1,
+          signal: opts.signal,
+        });
+      } else {
+        await this.clickAtAbsoluteInternal(x, y, opts);
+      }
       return { success: true, message: `Clicked (${Math.round(x)}, ${Math.round(y)})` };
     });
   }
@@ -543,7 +1145,7 @@ export class AgentDomService {
       button,
       clickCount,
     });
-    await sleepAbortable(65 + Math.floor(Math.random() * 35), opts.signal);
+    await sleepAbortable(65, opts.signal);
     this.assertActive(opts.signal);
     wc.sendInputEvent({
       type: "mouseUp",
@@ -555,7 +1157,7 @@ export class AgentDomService {
   }
 
   async hoverElement(
-    target: { elementId?: string; x?: number; y?: number },
+    target: { elementId?: string; x?: number; y?: number; expectedVersion?: number },
     signal?: AbortSignal,
   ): Promise<{ success: boolean; message: string }> {
     const rev = this.host.agentOperations.getGeneration();
@@ -563,70 +1165,136 @@ export class AgentDomService {
       this.assertActive(signal);
       let x = target.x;
       let y = target.y;
+
       if (target.elementId) {
-        const { frame, localId } = this.resolveTargetFrameAndId(target.elementId);
-        const pt = (await frame.executeJavaScript(
-          `(() => {
-            ${FIND_BY_BWZ_ID_HELPER}
-            const el = resolveBwzElement(${JSON.stringify(localId)});
-            if (!el) return null;
-            el.scrollIntoView({ block: 'center', behavior: 'instant' });
-            const r = el.getBoundingClientRect();
-            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-          })()`,
-          true,
-        )) as { x: number; y: number } | null;
-        if (!pt) return { success: false, message: `Element ${target.elementId} not found.` };
-        x = pt.x;
-        y = pt.y;
+        const entry = await this.resolveAndValidateTarget(target.elementId, {
+          expectedVersion: target.expectedVersion,
+          signal,
+        });
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          const box = await this.cdp.scrollIntoViewAndGetBox(entry.backendNodeId, {
+            sessionId: entry.sessionId,
+            frameId: entry.frameId,
+            signal,
+          });
+          if (!box) {
+            throw new BrowserTargetChangedError(`Target ${entry.ref} is not visible.`);
+          }
+          x = box.centerX;
+          y = box.centerY;
+        } else if (entry.fallbackKey) {
+          const pt = (await this.host.webContents.executeJavaScript(
+            `(() => {
+              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              if (!el || !el.isConnected) return null;
+              el.scrollIntoView({ block: 'center', behavior: 'instant' });
+              const r = el.getBoundingClientRect();
+              return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            })()`,
+            true,
+          )) as { x: number; y: number } | null;
+          if (!pt) {
+            throw new BrowserTargetChangedError(`Fallback target ${entry.ref} detached.`);
+          }
+          x = pt.x;
+          y = pt.y;
+        }
       }
+
       if (x === undefined || y === undefined) {
         return { success: false, message: "Hover requires elementId or x/y coordinates." };
       }
+
       await this.animateCursorTo(x, y, "Hover", signal);
-      this.host.webContents.sendInputEvent({ type: "mouseMove", x, y });
-      return { success: true, message: `Hovered at (${x}, ${y})` };
+      if (this.cdp.isAttached()) {
+        await this.cdp.dispatchTrustedMouseMove(x, y, signal);
+      } else {
+        this.host.webContents.sendInputEvent({ type: "mouseMove", x: Math.round(x), y: Math.round(y) });
+      }
+      return { success: true, message: `Hovered at (${Math.round(x)}, ${Math.round(y)})` };
     });
   }
 
   async typeText(
     text: string,
-    opts: { elementId?: string; replace?: boolean; signal?: AbortSignal } = {},
+    opts: { elementId?: string; replace?: boolean; expectedVersion?: number; signal?: AbortSignal } = {},
   ): Promise<{ success: boolean; message: string }> {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(opts.signal);
-      const wc = this.host.webContents;
       if (opts.elementId) {
-        const { frame, localId } = this.resolveTargetFrameAndId(opts.elementId);
-        const ok = (await frame.executeJavaScript(
-          `(() => {
-            ${FIND_BY_BWZ_ID_HELPER}
-            const el = resolveBwzElement(${JSON.stringify(localId)});
-            if (!el) return false;
-            el.scrollIntoView({ block: 'center', behavior: 'instant' });
-            el.focus();
-            if (${Boolean(opts.replace)}) {
-              if ('value' in el) el.value = '';
-              else if (el.isContentEditable) el.textContent = '';
-            }
-            return true;
-          })()`,
-          true,
-        )) as boolean;
-        if (!ok) return { success: false, message: `Input ${opts.elementId} not found.` };
-      } else if (opts.replace) {
-        wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
-        wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [process.platform === "darwin" ? "meta" : "control"] });
+        const entry = await this.resolveAndValidateTarget(opts.elementId, {
+          expectedVersion: opts.expectedVersion,
+          signal: opts.signal,
+        });
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          await this.cdp.focusAndTypeBackendNode(entry.backendNodeId, text, {
+            replace: opts.replace,
+            sessionId: entry.sessionId,
+            signal: opts.signal,
+          });
+          return {
+            success: true,
+            message: `Typed ${text.length} chars into ${entry.ref}`,
+          };
+        }
+        if (entry.fallbackKey) {
+          const ok = (await this.host.webContents.executeJavaScript(
+            `(() => {
+              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              if (!el || !el.isConnected) return false;
+              el.scrollIntoView({ block: 'center', behavior: 'instant' });
+              el.focus();
+              if (${Boolean(opts.replace)}) {
+                if ('value' in el) el.value = '';
+                else if (el.isContentEditable) el.textContent = '';
+              }
+              return true;
+            })()`,
+            true,
+          )) as boolean;
+          if (!ok) {
+            throw new BrowserTargetChangedError(`Input ${entry.ref} is detached.`);
+          }
+          await this.host.webContents.insertText(text);
+          return {
+            success: true,
+            message: `Typed ${text.length} chars into ${entry.ref}`,
+          };
+        }
+      }
+
+      if (this.cdp.isAttached()) {
+        if (opts.replace) {
+          const mod = process.platform === "darwin" ? 4 : 2;
+          await this.cdp.dispatchTrustedKeyPress("a", {
+            code: "KeyA",
+            windowsVirtualKeyCode: 65,
+            modifiers: mod,
+            signal: opts.signal,
+          });
+          await this.cdp.dispatchTrustedKeyPress("Backspace", {
+            code: "Backspace",
+            windowsVirtualKeyCode: 8,
+            signal: opts.signal,
+          });
+        }
+        if (text.length > 0) {
+          await this.cdp.send("Input.insertText", { text }, undefined, 5_000, opts.signal);
+        }
+        return { success: true, message: `Typed ${text.length} chars` };
+      }
+
+      const wc = this.host.webContents;
+      if (opts.replace) {
+        const mod = process.platform === "darwin" ? "meta" : "control";
+        wc.sendInputEvent({ type: "keyDown", keyCode: "A", modifiers: [mod] });
+        wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [mod] });
         wc.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
         wc.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
       }
-      this.assertActive(opts.signal);
       await wc.insertText(text);
-      return {
-        success: true,
-        message: opts.elementId ? `Typed ${text.length} chars into ${opts.elementId}` : `Typed ${text.length} chars`,
-      };
+      return { success: true, message: `Typed ${text.length} chars` };
     });
   }
 
@@ -634,63 +1302,114 @@ export class AgentDomService {
     elementId: string,
     option: string | number,
     signal?: AbortSignal,
+    expectedVersion?: number,
   ): Promise<{ success: boolean; message: string }> {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(signal);
-      const { frame, localId } = this.resolveTargetFrameAndId(elementId);
-      const res = (await frame.executeJavaScript(
-        `(() => {
-          ${FIND_BY_BWZ_ID_HELPER}
-          const el = resolveBwzElement(${JSON.stringify(localId)});
-          if (!el || el.tagName.toLowerCase() !== 'select') return { ok: false, error: 'Not a select element' };
-          const opts = Array.from(el.options);
-          const wanted = ${JSON.stringify(option)};
-          let idx = -1;
-          if (typeof wanted === 'number') idx = wanted;
-          else idx = opts.findIndex(o => o.value === wanted || o.text.trim() === wanted);
-          if (idx < 0 || idx >= opts.length) return { ok: false, error: 'Option not found' };
-          el.selectedIndex = idx;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { ok: true, selected: opts[idx].text };
-        })()`,
-        true,
-      )) as { ok: boolean; error?: string; selected?: string };
-      return res.ok
-        ? { success: true, message: `Selected "${res.selected}" on ${elementId}` }
-        : { success: false, message: res.error || "Select failed" };
+      const entry = await this.resolveAndValidateTarget(elementId, {
+        expectedVersion,
+        signal,
+      });
+
+      if (entry.backendNodeId && this.cdp.isAttached()) {
+        const res = await this.cdp.selectOptionBackendNode(
+          entry.backendNodeId,
+          option,
+          entry.sessionId,
+          signal,
+        );
+        return res.ok
+          ? { success: true, message: `Selected ${JSON.stringify(res.selected)} on ${entry.ref}` }
+          : { success: false, message: res.error || "Select failed" };
+      }
+
+      if (entry.fallbackKey) {
+        const res = (await this.host.webContents.executeJavaScript(
+          `(() => {
+            const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+            if (!el || !el.isConnected || el.tagName.toLowerCase() !== 'select') return { ok: false, error: 'Not a select element' };
+            const opts = Array.from(el.options);
+            const wanted = ${JSON.stringify(option)};
+            const idx = typeof wanted === 'number' ? wanted : opts.findIndex(o => o.value === wanted || o.text.trim() === wanted);
+            if (idx < 0 || idx >= opts.length) return { ok: false, error: 'Option not found' };
+            el.selectedIndex = idx;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true, selected: opts[idx].text };
+          })()`,
+          true,
+        )) as { ok: boolean; error?: string; selected?: string };
+        return res.ok
+          ? { success: true, message: `Selected "${res.selected}" on ${entry.ref}` }
+          : { success: false, message: res.error || "Select failed" };
+      }
+
+      throw new BrowserTargetChangedError(`Select target ${elementId} is unavailable.`);
     });
   }
 
-  /**
-   * Smooth multi-step jittered wheel scrolling that aborts immediately if takeover starts or a frame navigation fires.
-   */
   async scrollSmooth(
     deltaY: number,
-    opts: { elementId?: string; x?: number; y?: number; signal?: AbortSignal } = {},
+    opts: { elementId?: string; x?: number; y?: number; expectedVersion?: number; signal?: AbortSignal } = {},
   ): Promise<{ success: boolean; message: string }> {
     const rev = this.host.agentOperations.getGeneration();
     return this.host.agentOperations.run(rev, async () => {
       this.assertActive(opts.signal);
+      let targetX = opts.x;
+      let targetY = opts.y;
+
       if (opts.elementId) {
-        const { frame, localId } = this.resolveTargetFrameAndId(opts.elementId);
-        await frame.executeJavaScript(
-          `(() => {
-            ${FIND_BY_BWZ_ID_HELPER}
-            const el = resolveBwzElement(${JSON.stringify(localId)});
-            if (!el) return;
-            el.scrollBy({ top: ${Math.round(deltaY)}, behavior: 'smooth' });
-          })()`,
-          true,
-        );
-        return { success: true, message: `Scrolled container ${opts.elementId} by ${Math.round(deltaY)}px` };
+        const entry = await this.resolveAndValidateTarget(opts.elementId, {
+          expectedVersion: opts.expectedVersion,
+          signal: opts.signal,
+        });
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          const box = await this.cdp.scrollIntoViewAndGetBox(entry.backendNodeId, {
+            sessionId: entry.sessionId,
+            frameId: entry.frameId,
+            signal: opts.signal,
+          });
+          if (box) {
+            targetX = box.centerX;
+            targetY = box.centerY;
+          }
+        } else if (entry.fallbackKey) {
+          await this.host.webContents.executeJavaScript(
+            `(() => {
+              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              if (el) el.scrollBy({ top: ${Math.round(deltaY)}, behavior: 'smooth' });
+            })()`,
+            true,
+          );
+          return {
+            success: true,
+            message: `Scrolled container ${entry.ref} by ${Math.round(deltaY)}px`,
+          };
+        }
       }
 
       const bounds = this.host.getViewportBounds();
-      const targetX = opts.x ?? Math.round(bounds.width * 0.5);
-      const targetY = opts.y ?? Math.round(bounds.height * 0.5);
-      await this.animateCursorTo(targetX, targetY, "Scroll", opts.signal);
+      const sx = targetX ?? Math.round(bounds.width * 0.5);
+      const sy = targetY ?? Math.round(bounds.height * 0.5);
+      await this.animateCursorTo(sx, sy, "Scroll", opts.signal);
+
+      if (this.cdp.isAttached()) {
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseWheel",
+            x: Math.round(sx),
+            y: Math.round(sy),
+            deltaX: 0,
+            deltaY: Math.round(deltaY),
+          },
+          undefined,
+          3_000,
+          opts.signal,
+        );
+        return { success: true, message: `Scrolled viewport by ${Math.round(deltaY)}px` };
+      }
 
       const wc = this.host.webContents;
       const steps = Math.min(12, Math.max(3, Math.ceil(Math.abs(deltaY) / 140)));
@@ -701,25 +1420,429 @@ export class AgentDomService {
         remaining -= chunk;
         wc.sendInputEvent({
           type: "mouseWheel",
-          x: targetX,
-          y: targetY,
+          x: sx,
+          y: sy,
           deltaX: 0,
           deltaY: -chunk,
           hasPreciseScrollingDeltas: true,
           canScroll: true,
         });
-        await sleepAbortable(18 + Math.floor(Math.random() * 14), opts.signal);
+        await sleepAbortable(18, opts.signal);
       }
       return { success: true, message: `Scrolled viewport by ${Math.round(deltaY)}px` };
     });
+  }
+
+  async pressKey(
+    key: string,
+    opts: { modifiers?: number; elementId?: string; expectedVersion?: number; signal?: AbortSignal } = {},
+  ): Promise<{ success: boolean; message: string }> {
+    const rev = this.host.agentOperations.getGeneration();
+    return this.host.agentOperations.run(rev, async () => {
+      this.assertActive(opts.signal);
+      if (opts.elementId) {
+        const entry = await this.resolveAndValidateTarget(opts.elementId, {
+          expectedVersion: opts.expectedVersion,
+          signal: opts.signal,
+        });
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          await this.cdp.send("DOM.focus", { backendNodeId: entry.backendNodeId }, entry.sessionId, 3_000, opts.signal);
+        }
+      }
+      if (this.cdp.isAttached()) {
+        await this.cdp.dispatchTrustedKeyPress(key, {
+          modifiers: opts.modifiers,
+          signal: opts.signal,
+        });
+      } else {
+        this.host.webContents.sendInputEvent({ type: "keyDown", keyCode: key });
+        this.host.webContents.sendInputEvent({ type: "keyUp", keyCode: key });
+      }
+      return { success: true, message: `Pressed key ${key}` };
+    });
+  }
+
+  async resolveControlsAtPoint(
+    x: number,
+    y: number,
+    signal?: AbortSignal,
+  ): Promise<{ backendNodeId: number; controls: Array<{ role: string; name: string }> } | null> {
+    if (!this.cdp.isAttached()) {
+      await this.cdp.ensureAttached(signal);
+    }
+    const found = await this.cdp.resolveControlsAtPoint(x, y, signal);
+    if (!found) return null;
+    return {
+      backendNodeId: found.backendNodeId,
+      controls: found.controls.map((c) => ({
+        role: c.role,
+        name: redactBrowserText(c.name, this.secrets).slice(0, 300),
+      })),
+    };
+  }
+
+  /**
+   * Inspects target semantic control + identity + ancestor `<form>` submission target (`{ method, to }`)
+   * before committing actions so `ToolExecutor` can bind and verify HMAC `expectTarget` anti-TOCTOU tokens.
+   */
+  async inspectTarget(
+    query: {
+      selector?: string;
+      x?: number;
+      y?: number;
+      enter?: boolean;
+      focused?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    controls: Array<{ role: string; name: string }>;
+    identity: Record<string, unknown> | null;
+    submits?: { method: string; to: string } | null;
+    isSensitive?: boolean;
+  }> {
+    this.assertActive(signal);
+    const enter = Boolean(query.enter);
+
+    if (query.selector) {
+      const { ref } = this.parseRefToken(query.selector);
+      const entry = this.refs.get(ref);
+      if (entry) {
+        let submits: { method: string; to: string } | null | undefined;
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          submits = await this.cdp.inspectFormSubmits(entry.backendNodeId, {
+            enter,
+            sessionId: entry.sessionId,
+            signal,
+          });
+        }
+        return {
+          controls: [{ role: entry.role, name: redactBrowserText(entry.name, this.secrets).slice(0, 300) }],
+          identity: {
+            ref: entry.ref,
+            version: entry.version,
+            ...(entry.backendNodeId ? { backendNodeId: entry.backendNodeId } : {}),
+            ...(entry.loaderId ? { loaderId: entry.loaderId } : {}),
+          },
+          ...(submits ? { submits: { method: submits.method, to: redactBrowserUrl(submits.to, this.secrets) } } : {}),
+          ...(entry.isSensitive ? { isSensitive: true } : {}),
+        };
+      }
+      if (this.cdp.isAttached()) {
+        const backendNodeId = await this.cdp
+          .querySelectorBackendNode(query.selector, undefined, signal)
+          .catch(() => null);
+        if (backendNodeId) {
+          const submits = await this.cdp.inspectFormSubmits(backendNodeId, { enter, signal });
+          return {
+            controls: [],
+            identity: { selector: query.selector, backendNodeId },
+            ...(submits ? { submits: { method: submits.method, to: redactBrowserUrl(submits.to, this.secrets) } } : {}),
+          };
+        }
+      }
+      return { controls: [], identity: null };
+    }
+
+    if (typeof query.x === "number" && typeof query.y === "number" && Number.isFinite(query.x) && Number.isFinite(query.y)) {
+      const found = await this.resolveControlsAtPoint(query.x, query.y, signal).catch(() => null);
+      if (!found) return { controls: [], identity: null };
+      const submits = await this.cdp.inspectFormSubmits(found.backendNodeId, { enter, signal });
+      return {
+        controls: found.controls,
+        identity: { backendNodeId: found.backendNodeId, x: Math.round(query.x), y: Math.round(query.y) },
+        ...(submits ? { submits: { method: submits.method, to: redactBrowserUrl(submits.to, this.secrets) } } : {}),
+      };
+    }
+
+    return { controls: [], identity: { kind: "page" } };
+  }
+
+  /**
+   * Resolves a link or control `href` safely for `tab_download`, or returns `null` when non-link control.
+   */
+  async resolveLinkHref(selectorOrRef: string, signal?: AbortSignal): Promise<string | null> {
+    this.assertActive(signal);
+    const { ref } = this.parseRefToken(selectorOrRef);
+    const entry = this.refs.get(ref);
+    if (entry?.backendNodeId && this.cdp.isAttached()) {
+      const resolved = await this.cdp
+        .send<{ object?: { objectId?: string } }>(
+          "DOM.resolveNode",
+          { backendNodeId: entry.backendNodeId },
+          entry.sessionId,
+          3_000,
+          signal,
+        )
+        .catch(() => null);
+      const objectId = resolved?.object?.objectId;
+      if (objectId) {
+        const call = await this.cdp
+          .send<{ result?: { value?: unknown } }>(
+            "Runtime.callFunctionOn",
+            {
+              objectId,
+              returnByValue: true,
+              functionDeclaration: `function() { return this && this.href ? String(this.href) : (this && this.getAttribute ? this.getAttribute('href') : null); }`,
+            },
+            entry.sessionId,
+            3_000,
+            signal,
+          )
+          .catch(() => null);
+        return typeof call?.result?.value === "string" && call.result.value.trim()
+          ? call.result.value.trim()
+          : null;
+      }
+    }
+    const raw = (await this.host.webContents
+      .executeJavaScript(
+        `(() => {
+          const el = ${entry?.fallbackKey ? `globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)})` : `document.querySelector(${JSON.stringify(selectorOrRef)})`};
+          if (!el) return null;
+          return el.href || el.getAttribute?.('href') || null;
+        })()`,
+        true,
+      )
+      .catch(() => null)) as unknown;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  }
+
+  /**
+   * Attaches local file(s) onto a `<input type="file">` via CDP `DOM.setFileInputFiles`.
+   */
+  async uploadFile(
+    selectorOrRef: string,
+    filePaths: string[],
+    opts: { expectedVersion?: number; signal?: AbortSignal } = {},
+  ): Promise<{ success: boolean; message: string }> {
+    const rev = this.host.agentOperations.getGeneration();
+    return this.host.agentOperations.run(rev, async () => {
+      this.assertActive(opts.signal);
+      await this.cdp.ensureAttached(opts.signal);
+      let backendNodeId: number | undefined;
+      let sessionId: string | undefined;
+
+      const parsed = this.parseRefToken(selectorOrRef);
+      if (this.refs.has(parsed.ref)) {
+        const entry = await this.resolveAndValidateTarget(selectorOrRef, {
+          expectedVersion: opts.expectedVersion,
+          signal: opts.signal,
+        });
+        backendNodeId = entry.backendNodeId;
+        sessionId = entry.sessionId;
+      } else {
+        const found = await this.cdp.querySelectorBackendNode(selectorOrRef, undefined, opts.signal);
+        if (found) backendNodeId = found;
+      }
+
+      if (!backendNodeId) {
+        throw new BrowserTargetChangedError(`File upload target ${selectorOrRef} not found.`);
+      }
+      await this.cdp.setFileInputFiles(backendNodeId, filePaths, sessionId, opts.signal);
+      return {
+        success: true,
+        message: `Attached ${filePaths.length} file(s) to ${selectorOrRef}`,
+      };
+    });
+  }
+
+  async evaluateScript(
+    script: string,
+    opts: { readOnly?: boolean; signal?: AbortSignal } = {},
+  ): Promise<{ value: unknown; text: string }> {
+    const rev = this.host.agentOperations.getGeneration();
+    return this.host.agentOperations.run(rev, async () => {
+      this.assertActive(opts.signal);
+      const readOnly = opts.readOnly ?? true;
+      await this.cdp.ensureAttached(opts.signal);
+
+      const res = await this.cdp.send<{
+        result?: { subtype?: string; value?: unknown };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>(
+        "Runtime.evaluate",
+        readOnly
+          ? {
+              expression: script,
+              throwOnSideEffect: true,
+              returnByValue: true,
+              awaitPromise: false,
+              timeout: 5_000,
+            }
+          : {
+              expression: script,
+              returnByValue: true,
+              awaitPromise: true,
+              timeout: 15_000,
+            },
+        undefined,
+        readOnly ? 6_000 : 16_000,
+        opts.signal,
+      );
+
+      if (readOnly && (res?.exceptionDetails || res?.result?.subtype === "promise")) {
+        throw new BrowserScriptWritesError(
+          "Script modified DOM/state or requires async execution during read-only probe.",
+        );
+      }
+      if (res?.exceptionDetails) {
+        const msg =
+          res.exceptionDetails.exception?.description ??
+          res.exceptionDetails.text ??
+          "Script evaluation failed.";
+        throw new Error(redactBrowserText(msg, this.secrets));
+      }
+
+      const serialized = JSON.stringify(res?.result?.value ?? null) ?? "null";
+      const safe = redactBrowserText(serialized, this.secrets);
+      return {
+        value: res?.result?.value,
+        text: `Script result (JSON):\n${safe}`,
+      };
+    });
+  }
+
+  async checkCheckbox(
+    elementId: string,
+    checked: boolean,
+    opts: { expectedVersion?: number; signal?: AbortSignal } = {},
+  ): Promise<{ success: boolean; message: string }> {
+    const entry = await this.resolveAndValidateTarget(elementId, {
+      expectedVersion: opts.expectedVersion,
+      signal: opts.signal,
+    });
+    if (entry.checked === checked) {
+      return {
+        success: true,
+        message: `${entry.ref} is already ${checked ? "checked" : "unchecked"}`,
+      };
+    }
+    const clicked = await this.clickElement(entry.ref, {
+      expectedVersion: entry.version,
+      signal: opts.signal,
+    });
+    entry.checked = checked;
+    return {
+      success: clicked.success,
+      message: clicked.success
+        ? `${checked ? "Checked" : "Unchecked"} ${entry.ref}`
+        : clicked.message,
+    };
+  }
+
+  async dragElement(
+    source: string | { x: number; y: number },
+    destination: string | { x: number; y: number },
+    opts: { expectedVersion?: number; signal?: AbortSignal } = {},
+  ): Promise<{ success: boolean; message: string }> {
+    const rev = this.host.agentOperations.getGeneration();
+    return this.host.agentOperations.run(rev, async () => {
+      this.assertActive(opts.signal);
+      const resolvePoint = async (
+        target: string | { x: number; y: number },
+        ver?: number,
+      ): Promise<{ x: number; y: number; label: string }> => {
+        if (typeof target !== "string") {
+          return { x: target.x, y: target.y, label: `(${target.x}, ${target.y})` };
+        }
+        const entry = await this.resolveAndValidateTarget(target, {
+          expectedVersion: ver,
+          signal: opts.signal,
+        });
+        if (entry.backendNodeId && this.cdp.isAttached()) {
+          const box = await this.cdp.scrollIntoViewAndGetBox(entry.backendNodeId, {
+            sessionId: entry.sessionId,
+            frameId: entry.frameId,
+            signal: opts.signal,
+          });
+          if (!box) throw new BrowserTargetChangedError(`Drag target ${entry.ref} has no box.`);
+          return { x: box.centerX, y: box.centerY, label: entry.ref };
+        }
+        if (entry.controlBox && entry.controlBox.width > 0) {
+          return {
+            x: Math.round(entry.controlBox.x + entry.controlBox.width / 2),
+            y: Math.round(entry.controlBox.y + entry.controlBox.height / 2),
+            label: entry.ref,
+          };
+        }
+        throw new BrowserTargetChangedError(`Drag target ${entry.ref} has no coordinates.`);
+      };
+
+      const start = await resolvePoint(source, opts.expectedVersion);
+      const end = await resolvePoint(destination);
+      await this.cdp.ensureAttached(opts.signal).catch(() => {});
+
+      if (this.cdp.isAttached()) {
+        await this.cdp.dispatchTrustedMouseMove(start.x, start.y, opts.signal);
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mousePressed", x: start.x, y: start.y, button: "left", clickCount: 1, buttons: 1 },
+          undefined,
+          3_000,
+          opts.signal,
+        );
+        const steps = 6;
+        for (let i = 1; i <= steps; i += 1) {
+          const mx = Math.round(start.x + ((end.x - start.x) * i) / steps);
+          const my = Math.round(start.y + ((end.y - start.y) * i) / steps);
+          await this.cdp.dispatchTrustedMouseMove(mx, my, opts.signal);
+        }
+        await this.cdp.send(
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: end.x, y: end.y, button: "left", clickCount: 1, buttons: 0 },
+          undefined,
+          3_000,
+          opts.signal,
+        );
+      } else {
+        const wc = this.host.webContents;
+        wc.sendInputEvent({ type: "mouseMove", x: start.x, y: start.y });
+        wc.sendInputEvent({ type: "mouseDown", x: start.x, y: start.y, button: "left", clickCount: 1 });
+        wc.sendInputEvent({ type: "mouseMove", x: end.x, y: end.y });
+        wc.sendInputEvent({ type: "mouseUp", x: end.x, y: end.y, button: "left", clickCount: 1 });
+      }
+      return {
+        success: true,
+        message: `Dragged ${start.label} -> ${end.label}`,
+      };
+    });
+  }
+
+  async waitFor(options: TabWaitOptions, signal?: AbortSignal): Promise<TabWaitResult> {
+    this.assertActive(signal);
+    return await waitForPageCondition(this.host.webContents, this.cdp, options, signal);
+  }
+
+  getActiveDialog(): { type: string; message: string } | null {
+    const dlg = this.cdp.getActiveDialog();
+    if (!dlg) return null;
+    return {
+      type: dlg.type,
+      message: redactBrowserText(dlg.message, this.secrets),
+    };
+  }
+
+  async acceptDialog(
+    promptText?: string,
+    signal?: AbortSignal,
+  ): Promise<{ success: boolean; message: string }> {
+    this.assertActive(signal);
+    await this.cdp.handleJavaScriptDialog(true, promptText, signal);
+    return { success: true, message: "Accepted active browser dialog." };
+  }
+
+  async dismissDialog(signal?: AbortSignal): Promise<{ success: boolean; message: string }> {
+    this.assertActive(signal);
+    await this.cdp.handleJavaScriptDialog(false, undefined, signal);
+    return { success: true, message: "Dismissed active browser dialog." };
   }
 
   async enableFileChooserInterception(): Promise<void> {
     if (this.fileChooserInterceptEnabled) return;
     const wc = this.host.webContents;
     if (wc.isDestroyed()) return;
-    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-    await wc.debugger.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
+    await this.cdp.ensureAttached();
+    await this.cdp.send("Page.setInterceptFileChooserDialog", { enabled: true });
     this.fileChooserInterceptEnabled = true;
   }
 
@@ -727,8 +1850,10 @@ export class AgentDomService {
     if (!this.fileChooserInterceptEnabled) return;
     this.fileChooserInterceptEnabled = false;
     const wc = this.host.webContents;
-    if (!wc.isDestroyed() && wc.debugger.isAttached()) {
-      await wc.debugger.sendCommand("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => {});
+    if (!wc.isDestroyed() && this.cdp.isAttached()) {
+      await this.cdp
+        .send("Page.setInterceptFileChooserDialog", { enabled: false })
+        .catch(() => {});
     }
   }
 }

@@ -149,9 +149,9 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
       );
       store.flushSync();
 
-      const rawJson = fs.readFileSync(path.join(tmpDir, "browzzer-store.json"), "utf8");
-      expect(rawJson).not.toContain(INCOGNITO_WORKSPACE_ID);
-      expect(rawJson).not.toContain("private-bank.example");
+      const dbText = fs.readFileSync(path.join(tmpDir, "browzzer.db"), "utf8");
+      expect(dbText).not.toContain(INCOGNITO_WORKSPACE_ID);
+      expect(dbText).not.toContain("private-bank.example");
 
       const persisted = store.getPersistedTabs();
       expect(persisted.tabs).toHaveLength(1);

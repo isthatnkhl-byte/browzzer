@@ -394,3 +394,155 @@ window.addEventListener(
   },
   { passive: true },
 );
+
+// 4. Login & Google SSO auto-detection + Quick "Continue with <Google ID>" assistant
+function isVisibleElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if ((el as HTMLButtonElement).disabled) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 8 && r.height > 8;
+}
+
+function findGoogleSsoTrigger(): HTMLElement | null {
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'a[href*="accounts.google.com/o/oauth2"], a[href*="accounts.google.com/signin"], button, [role="button"], [data-provider="google"], [data-client_id]',
+    ),
+  );
+  for (const el of candidates) {
+    if (!isVisibleElement(el)) continue;
+    const href = (el.getAttribute("href") || "").toLowerCase();
+    if (
+      href.includes("accounts.google.com/o/oauth2") ||
+      href.includes("accounts.google.com/signin")
+    ) {
+      return el;
+    }
+    const label = `${el.innerText || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    if (
+      /(?:continue|sign\s*in|log\s*in|login|signup|sign\s*up|connect|auth)\s+with\s+google/.test(label) ||
+      label === "google" ||
+      (el.dataset?.provider || "").toLowerCase() === "google"
+    ) {
+      return el;
+    }
+  }
+  const gsiFrame = document.querySelector<HTMLElement>(
+    'iframe[src*="accounts.google.com/gsi"], [id*="g_id_onload"], .g_id_signin',
+  );
+  return gsiFrame && isVisibleElement(gsiFrame) ? gsiFrame : null;
+}
+
+let lastLoginSignalSig = "";
+function emitLoginDetection(): void {
+  try {
+    const origin = window.location.origin;
+    if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
+    const ssoEl = findGoogleSsoTrigger();
+    const { userInput, passInput } = findLoginInputs(document);
+    const hasEmailField = Boolean(userInput);
+    const hasPassField = Boolean(passInput);
+    const onAuthRoute = /login|signin|sign-in|auth|oauth|sso|account/i.test(
+      `${window.location.pathname} ${document.title}`,
+    );
+    const hasGoogleSso = Boolean(ssoEl);
+    const hasLoginForm = Boolean(hasPassField || (hasEmailField && onAuthRoute));
+    if (!hasGoogleSso && !hasLoginForm) return;
+    const sig = `${origin}|${hasGoogleSso}|${hasLoginForm}`;
+    if (sig === lastLoginSignalSig) return;
+    lastLoginSignalSig = sig;
+    ipcRenderer.send("browzzer:login-detected", {
+      origin,
+      title: document.title || origin,
+      hasGoogleSso,
+      hasLoginForm,
+    });
+  } catch {
+    // Ignore restricted DOM states
+  }
+}
+
+let loginDetectTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleLoginDetection(delayMs = 350): void {
+  if (loginDetectTimer) clearTimeout(loginDetectTimer);
+  loginDetectTimer = setTimeout(() => {
+    loginDetectTimer = null;
+    emitLoginDetection();
+  }, delayMs);
+}
+
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", () => scheduleLoginDetection(250), { once: true });
+} else {
+  scheduleLoginDetection(250);
+}
+window.addEventListener("load", () => scheduleLoginDetection(300), { once: true });
+window.addEventListener("focusin", () => scheduleLoginDetection(200), true);
+
+try {
+  if (document.documentElement) {
+    const loginObs = new MutationObserver(() => {
+      if (!lastLoginSignalSig) {
+        scheduleLoginDetection(450);
+      }
+    });
+    loginObs.observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(() => loginObs.disconnect(), 25_000);
+  }
+} catch {
+  // Ignore observer errors
+}
+
+ipcRenderer.on(
+  "browzzer:trigger-google-continue",
+  (_event, payload: { email: string; password?: string }) => {
+    const email = (payload?.email || "").trim();
+    if (!email) return;
+    const host = window.location.hostname.toLowerCase();
+
+    if (host === "accounts.google.com") {
+      const chip = document.querySelector<HTMLElement>(
+        `[data-identifier="${CSS.escape(email)}"], [data-email="${CSS.escape(email)}"]`,
+      );
+      if (chip) {
+        chip.click();
+        return;
+      }
+      const emailInput =
+        document.querySelector<HTMLInputElement>('input[type="email"], input#identifierId') ??
+        findLoginInputs(document).userInput;
+      if (emailInput) {
+        setNativeInputValue(emailInput, email);
+        const nextBtn =
+          document.querySelector<HTMLElement>("#identifierNext button, #identifierNext") ??
+          Array.from(document.querySelectorAll<HTMLElement>("button")).find((b) =>
+            /^next$/i.test((b.innerText || "").trim()),
+          );
+        nextBtn?.click();
+        return;
+      }
+    }
+
+    const ssoTrigger = findGoogleSsoTrigger();
+    if (ssoTrigger) {
+      if (ssoTrigger.tagName === "IFRAME") {
+        const wrapper = ssoTrigger.parentElement;
+        wrapper?.click();
+      } else {
+        ssoTrigger.click();
+      }
+      return;
+    }
+
+    const { userInput, passInput } = findLoginInputs(document);
+    if (userInput) {
+      setNativeInputValue(userInput, email);
+    }
+    if (passInput && payload.password) {
+      setNativeInputValue(passInput, payload.password);
+    }
+  },
+);

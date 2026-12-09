@@ -395,8 +395,8 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
 
     // Local-first tabs, previous search queries, and history ranking ahead of remote autocomplete
     expect(
-      extractSearchQueryFromUrl("https://www.google.com/search?q=dots+clone+n8n&mstk=abc#aof=1"),
-    ).toBe("dots clone n8n");
+      extractSearchQueryFromUrl("https://www.google.com/search?q=dots+clone+automation&mstk=abc#aof=1"),
+    ).toBe("dots clone automation");
     const ranked = buildCombinedSuggestions({
       query: "dots",
       tabs: [
@@ -424,27 +424,27 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
       history: [
         {
           id: "h1",
-          url: "https://www.google.com/search?q=dots+clone+n8n&mstk=123",
-          title: "dots clone n8n - Google Search",
+          url: "https://www.google.com/search?q=dots+clone+automation&mstk=123",
+          title: "dots clone automation - Google Search",
           visitedAt: Date.now(),
         },
         {
           id: "h2",
-          url: "https://github.com/n8n-io/dots-index",
-          title: "n8n dots index repo",
+          url: "https://github.com/browzzer-org/dots-index",
+          title: "automation dots index repo",
           visitedAt: Date.now() - 1000,
         },
       ],
       bookmarks: [],
-      remoteSuggestions: ["dots game", "dots clone n8n"],
+      remoteSuggestions: ["dots game", "dots clone automation"],
     });
     expect(ranked[0].kind).toBe("tab");
-    expect(ranked.some((s) => s.kind === "query" && s.label === "dots clone n8n")).toBe(true);
-    expect(ranked.some((s) => s.kind === "history" && s.targetUrl === "https://github.com/n8n-io/dots-index")).toBe(true);
-    // Remote duplicate ("dots clone n8n") is deduped and remote suggestions follow local matches
+    expect(ranked.some((s) => s.kind === "query" && s.label === "dots clone automation")).toBe(true);
+    expect(ranked.some((s) => s.kind === "history" && s.targetUrl === "https://github.com/browzzer-org/dots-index")).toBe(true);
+    // Remote duplicate ("dots clone automation") is deduped and remote suggestions follow local matches
     const lastKind = ranked[ranked.length - 1].kind;
     expect(lastKind).toBe("search");
-    expect(ranked.filter((s) => s.label === "dots clone n8n").length).toBe(1);
+    expect(ranked.filter((s) => s.label === "dots clone automation").length).toBe(1);
 
     expect(
       redactSensitiveUrlParams("https://app.example.com/cb?code=secret123&tab=home#access_token=xyz"),

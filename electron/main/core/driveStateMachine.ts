@@ -162,6 +162,7 @@ export function nextDrive(
 
 export class DriveController {
   private current: TabDrive | undefined;
+  private currentFenceToken: number | undefined;
   private readonly onChanged?: (drive: TabDrive | undefined) => void;
 
   constructor(onChanged?: (drive: TabDrive | undefined) => void) {
@@ -172,22 +173,47 @@ export class DriveController {
     return this.current;
   }
 
+  getFenceToken(): number | undefined {
+    return this.currentFenceToken;
+  }
+
+  bindFence(fenceToken: number | undefined): void {
+    this.currentFenceToken = fenceToken;
+  }
+
   getPageControl(): PageControl {
     return this.current?.control ?? { kind: "available" };
   }
 
-  move(event: DriveEvent): NextDriveResult {
+  move(event: DriveEvent, fenceToken?: number): NextDriveResult {
     const res = nextDrive(this.current, event);
     if (!res.ok) return res;
     this.current = res.drive;
+    if (fenceToken !== undefined) {
+      this.currentFenceToken = fenceToken;
+    }
     this.onChanged?.(this.current);
     return res;
   }
 
   release(): void {
-    if (!this.current) return;
+    if (!this.current && this.currentFenceToken === undefined) return;
     this.current = undefined;
+    this.currentFenceToken = undefined;
     this.onChanged?.(undefined);
+  }
+
+  /**
+   * Releases the active drive only if it belongs to `fenceToken`, preventing an aborted
+   * stale turn from accidentally releasing a newer turn's fresh tab hold.
+   */
+  releaseIfFence(fenceToken: number): boolean {
+    if (!this.current) return false;
+    if (this.currentFenceToken !== undefined && this.currentFenceToken !== fenceToken) {
+      return false;
+    }
+    this.release();
+    return true;
   }
 
   undoGrant(granted: TabDrive, previous: TabDrive | undefined): void {

@@ -1,0 +1,1473 @@
+import type { WebContents } from "electron";
+
+export const SNAPSHOT_MAX_CHARS = 40_000;
+export const ACTION_SNAPSHOT_MAX_CHARS = 10_000;
+
+export class BrowserTargetChangedError extends Error {
+  readonly code = "browser_target_changed";
+
+  constructor(detail?: string) {
+    super(
+      detail
+        ? `browser_target_changed: ${detail}`
+        : "browser_target_changed: Target element is stale or frame navigated.",
+    );
+    this.name = "BrowserTargetChangedError";
+  }
+}
+
+export interface CdpAXValue {
+  type?: string;
+  value?: unknown;
+}
+
+export interface CdpAXProperty {
+  name: string;
+  value?: CdpAXValue;
+}
+
+export interface CdpAXNode {
+  nodeId: string;
+  ignored?: boolean;
+  ignoredReasons?: Array<{ name?: string; value?: CdpAXValue }>;
+  role?: CdpAXValue;
+  name?: CdpAXValue;
+  description?: CdpAXValue;
+  value?: CdpAXValue;
+  properties?: CdpAXProperty[];
+  childIds?: string[];
+  parentId?: string;
+  backendDOMNodeId?: number;
+  frameId?: string;
+}
+
+export interface CdpDomNode {
+  backendNodeId: number;
+  frameId?: string;
+  shadowRootType?: string;
+  nodeName?: string;
+  children?: CdpDomNode[];
+  shadowRoots?: CdpDomNode[];
+  contentDocument?: CdpDomNode;
+}
+
+export interface CdpFrameNode {
+  frame: {
+    id: string;
+    parentId?: string;
+    loaderId?: string;
+    name?: string;
+    url?: string;
+    securityOrigin?: string;
+  };
+  childFrames?: CdpFrameNode[];
+}
+
+export interface CdpFrameSnapshot {
+  frameId: string;
+  parentId?: string;
+  loaderId: string;
+  securityOrigin: string;
+  url: string;
+  sessionId?: string;
+}
+
+export interface CdpChildSessionInfo {
+  sessionId: string;
+  targetId?: string;
+  type: string;
+  url?: string;
+}
+
+export interface CdpAccessibilityTreeBundle {
+  sessionId?: string;
+  frameId: string;
+  loaderId: string;
+  nodes: CdpAXNode[];
+  frameLoaderById?: Map<string, string>;
+}
+
+export interface CdpDebuggerLike {
+  attach(protocolVersion?: string): void;
+  detach(): void;
+  isAttached(): boolean;
+  sendCommand(
+    method: string,
+    commandParams?: Record<string, unknown>,
+    sessionId?: string,
+  ): Promise<unknown>;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export interface ElementBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+}
+
+/**
+ * Redacts raw, JSON-escaped, URI-encoded, URL-query-encoded, and separator-split
+ * sensitive strings/digit runs (12-19 digits) from browser output strings.
+ */
+export function redactBrowserText(text: string, secrets: Iterable<string>): string {
+  if (!text) return text;
+  const secretList: string[] = [];
+  const variants = new Set<string>();
+
+  for (const secret of secrets) {
+    if (!secret) continue;
+    secretList.push(secret);
+    variants.add(secret);
+    variants.add(JSON.stringify(secret).slice(1, -1));
+    try {
+      variants.add(encodeURIComponent(secret));
+      variants.add(encodeURI(secret));
+      variants.add(new URLSearchParams({ value: secret }).toString().slice(6));
+    } catch {
+      // Ignore unencodable strings
+    }
+  }
+
+  for (const val of [...variants]) {
+    variants.add(val.replace(/%[0-9A-F]{2}/g, (code) => code.toLowerCase()));
+  }
+
+  let redacted = text;
+  for (const secret of secretList) {
+    if (/^\d{12,19}$/.test(secret)) {
+      redacted = redacted.replace(
+        new RegExp(secret.split("").join("\\D{0,3}"), "g"),
+        secret,
+      );
+    }
+  }
+
+  if (variants.size === 0) return redacted;
+
+  let parts: Array<string | null> = [redacted];
+  for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
+    if (!variant) continue;
+    parts = parts.flatMap((part) => {
+      if (part === null) return [null];
+      return part
+        .split(variant)
+        .flatMap((section, index) => (index ? [null, section] : [section]));
+    });
+  }
+  return parts.map((part) => part ?? "[redacted]").join("");
+}
+
+/**
+ * Redacts secrets and sensitive URL fragment tokens before surfacing a URL to logs or LLMs.
+ */
+export function redactBrowserUrl(rawUrl: string, secrets: Iterable<string>): string {
+  if (!rawUrl) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.hash &&
+      /(token|secret|key|auth|code|password|session)=/i.test(parsed.hash)
+    ) {
+      parsed.hash = "[redacted]";
+    }
+    return redactBrowserText(parsed.href, secrets);
+  } catch {
+    return redactBrowserText(rawUrl, secrets);
+  }
+}
+
+/**
+ * Enforces deterministic snapshot character limits (40k full / 10k action).
+ */
+export function clipBrowserOutput(
+  text: string,
+  limitOrMode: "full" | "action" | number = "full",
+  offset = 0,
+): {
+  text: string;
+  truncated: boolean;
+  totalLength: number;
+  nextOffset?: number;
+} {
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new Error("Snapshot offset must be a non-negative integer");
+  }
+  const limit =
+    typeof limitOrMode === "number"
+      ? limitOrMode
+      : limitOrMode === "action"
+        ? ACTION_SNAPSHOT_MAX_CHARS
+        : SNAPSHOT_MAX_CHARS;
+  const safeOffset = Math.min(text.length, offset);
+  const end = Math.min(text.length, safeOffset + limit);
+  const slice = text.slice(safeOffset, end);
+  if (end >= text.length && safeOffset === 0) {
+    return { text: slice, truncated: false, totalLength: text.length };
+  }
+  if (end < text.length) {
+    return {
+      text: `${slice}\n... [truncated at offset ${end} of ${text.length} chars]`,
+      truncated: true,
+      totalLength: text.length,
+      nextOffset: end,
+    };
+  }
+  return {
+    text: slice,
+    truncated: safeOffset > 0,
+    totalLength: text.length,
+  };
+}
+
+/**
+ * Builds a zero-attribute reversible secret masking script evaluated inside an isolated
+ * CDP execution world (`browzzer-dom-private`), supporting both open AND pierced closed
+ * shadow roots without mutating any bwz-* attribute onto page DOM nodes.
+ */
+export function buildMaskSensitiveScript(
+  on: boolean,
+  secrets: string[],
+  allPasswordFields = true,
+  snapshotMode = true,
+): string {
+  return `(() => {
+    try {
+      globalThis.__bwzMaskObserver?.disconnect();
+      delete globalThis.__bwzMaskObserver;
+      const types = globalThis.__bwzMaskedTypes ??= new Map();
+      for (const [node, prevType] of types) {
+        if (!node || !node.isConnected) continue;
+        if (prevType === null) node.removeAttribute('type');
+        else node.setAttribute('type', prevType);
+      }
+      types.clear();
+      const styles = globalThis.__bwzMaskedStyles ??= new Map();
+      for (const [node, entry] of styles) {
+        if (!node || !node.isConnected) continue;
+        const [hadStyle, prevProps] = entry;
+        for (const [prop, val, prio] of prevProps.slice().reverse()) {
+          if (val) node.style.setProperty(prop, val, prio);
+          else node.style.removeProperty(prop);
+        }
+        if (!hadStyle && node.getAttribute('style') === '') {
+          node.removeAttribute('style');
+        }
+      }
+      styles.clear();
+      if (!${Boolean(on)}) return 'unmasked';
+
+      const hideNode = (node) => {
+        if (!node || !node.style) return;
+        const prop = ${Boolean(snapshotMode)} ? 'visibility' : 'opacity';
+        if (!styles.has(node)) {
+          styles.set(node, [
+            node.hasAttribute('style'),
+            ['transition-property', prop].map((p) => [
+              p,
+              node.style.getPropertyValue(p),
+              node.style.getPropertyPriority(p)
+            ])
+          ]);
+        }
+        node.style.setProperty('transition-property', 'none', 'important');
+        node.style.setProperty(prop, ${Boolean(snapshotMode)} ? 'hidden' : '0', 'important');
+      };
+
+      const secretList = ${JSON.stringify(secrets)};
+      const panSecrets = secretList.filter((s) => /^\\d{12,19}$/.test(s));
+      const matchesSecret = (val) => {
+        if (typeof val !== 'string' || !val) return false;
+        if (secretList.some((s) => s && val.includes(s))) return true;
+        if (panSecrets.length > 0) {
+          const digits = val.replace(/\\D/g, '');
+          if (panSecrets.some((p) => digits.includes(p))) return true;
+        }
+        return false;
+      };
+
+      const roots = [...new Set([document, ...(globalThis.__bwzClosedRoots ?? [])])];
+      for (let i = 0; i < roots.length; i++) {
+        const root = roots[i];
+        if (!root || !root.querySelectorAll) continue;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot && !roots.includes(el.shadowRoot)) {
+            roots.push(el.shadowRoot);
+          }
+        }
+      }
+
+      for (const root of roots) {
+        if (!root || !root.querySelectorAll) continue;
+        for (const field of root.querySelectorAll('input,textarea,select')) {
+          const inputType = (field.getAttribute('type') || '').toLowerCase();
+          const autoComp = (field.getAttribute('autocomplete') || '').toLowerCase();
+          const isPass = inputType === 'password' || autoComp.includes('one-time-code') || autoComp.includes('cc-');
+          const hasSecretValue = matchesSecret(field.value || '');
+          if (!((${Boolean(allPasswordFields)} && isPass) || hasSecretValue)) continue;
+          if (${Boolean(snapshotMode)} && field.tagName === 'INPUT') {
+            types.set(field, field.getAttribute('type'));
+            field.setAttribute('type', 'password');
+          }
+          if (hasSecretValue) {
+            hideNode(field);
+          }
+        }
+        if (secretList.length > 0 && typeof document.createTreeWalker === 'function') {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const textNode = walker.currentNode;
+            if (matchesSecret(textNode.textContent || '') && textNode.parentElement) {
+              hideNode(textNode.parentElement);
+            }
+          }
+        }
+      }
+      return 'masked';
+    } catch {
+      return 'error';
+    }
+  })()`;
+}
+
+async function withCdpTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new DOMException("CDP operation aborted", "AbortError");
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+        if (signal) {
+          onAbort = () => reject(new DOMException("CDP operation aborted", "AbortError"));
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+/**
+ * Auto-attaching CDP 1.3 controller for Browzzer agent tabs.
+ * Maintains root + OOP-iframe child session lifetimes (`Target.setAutoAttach`),
+ * isolated worlds with pierced closed shadow roots, multi-level frame coordinate
+ * translation, Accessibility trees, and native trusted `Input.*` dispatch.
+ */
+export class CdpSessionController {
+  private readonly dbg: CdpDebuggerLike;
+  private readonly childSessions = new Map<string, CdpChildSessionInfo>();
+  private readonly isolatedWorlds = new Map<string, number>();
+  private readonly eventSubscribers = new Set<
+    (method: string, params: Record<string, unknown>, sessionId?: string) => void
+  >();
+  private activeDialog: {
+    type: string;
+    message: string;
+    url?: string;
+    defaultPrompt?: string;
+  } | null = null;
+  private attachedBySelf = false;
+  private autoAttachEnabled = false;
+  private listenersBound = false;
+
+  private readonly messageListener = (...args: unknown[]) => {
+    this.handleDebuggerMessage(args);
+  };
+
+  private readonly detachListener = () => {
+    this.autoAttachEnabled = false;
+    this.activeDialog = null;
+    this.childSessions.clear();
+    this.isolatedWorlds.clear();
+  };
+
+  onEvent(
+    listener: (method: string, params: Record<string, unknown>, sessionId?: string) => void,
+  ): () => void {
+    this.eventSubscribers.add(listener);
+    return () => {
+      this.eventSubscribers.delete(listener);
+    };
+  }
+
+  getActiveDialog() {
+    return this.activeDialog;
+  }
+
+  async handleJavaScriptDialog(
+    accept: boolean,
+    promptText?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.ensureAttached(signal);
+    await this.send(
+      "Page.handleJavaScriptDialog",
+      {
+        accept,
+        ...(accept && promptText !== undefined ? { promptText } : {}),
+      },
+      undefined,
+      4_000,
+      signal,
+    );
+    this.activeDialog = null;
+  }
+
+  constructor(webContentsOrDebugger: Pick<WebContents, "debugger"> | CdpDebuggerLike) {
+    this.dbg =
+      "debugger" in webContentsOrDebugger
+        ? (webContentsOrDebugger.debugger as unknown as CdpDebuggerLike)
+        : webContentsOrDebugger;
+  }
+
+  getChildSessionIds(): string[] {
+    return [...this.childSessions.keys()];
+  }
+
+  getChildSession(sessionId: string): CdpChildSessionInfo | undefined {
+    return this.childSessions.get(sessionId);
+  }
+
+  isAttached(): boolean {
+    try {
+      return this.dbg.isAttached();
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureAttached(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new DOMException("CDP attach aborted", "AbortError");
+    }
+    if (!this.dbg.isAttached()) {
+      this.dbg.attach("1.3");
+      this.attachedBySelf = true;
+    }
+    if (!this.listenersBound) {
+      this.dbg.on("message", this.messageListener);
+      this.dbg.on("detach", this.detachListener);
+      this.listenersBound = true;
+    }
+    if (!this.autoAttachEnabled) {
+      await this.send("Page.enable", {}, undefined, 3_000, signal).catch(() => {});
+      await this.send(
+        "Target.setAutoAttach",
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        undefined,
+        5_000,
+        signal,
+      ).catch(() => {});
+      this.autoAttachEnabled = true;
+    }
+  }
+
+  async send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+    timeoutMs = 10_000,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const call = sessionId
+      ? this.dbg.sendCommand(method, params, sessionId)
+      : this.dbg.sendCommand(method, params);
+    return (await withCdpTimeout(call, timeoutMs, method, signal)) as T;
+  }
+
+  async getFrameTree(
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<CdpFrameSnapshot[]> {
+    const res = await this.send<{ frameTree?: CdpFrameNode }>(
+      "Page.getFrameTree",
+      {},
+      sessionId,
+      5_000,
+      signal,
+    );
+    const out: CdpFrameSnapshot[] = [];
+    const walk = (node?: CdpFrameNode) => {
+      if (!node?.frame?.id) return;
+      out.push({
+        frameId: node.frame.id,
+        parentId: node.frame.parentId,
+        loaderId: node.frame.loaderId ?? "",
+        securityOrigin: node.frame.securityOrigin ?? "",
+        url: node.frame.url ?? "",
+        sessionId,
+      });
+      for (const child of node.childFrames ?? []) {
+        walk(child);
+      }
+    };
+    walk(res?.frameTree);
+    return out;
+  }
+
+  async getAllFrames(signal?: AbortSignal): Promise<CdpFrameSnapshot[]> {
+    const all: CdpFrameSnapshot[] = [];
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    for (const sessionId of sessions) {
+      try {
+        const frames = await this.getFrameTree(sessionId, signal);
+        all.push(...frames);
+      } catch {
+        // Ignore frame tree failures on closing or restricted frames
+      }
+    }
+    return all;
+  }
+
+  async captureDocumentSignature(signal?: AbortSignal): Promise<string> {
+    const frames = await this.getAllFrames(signal);
+    return JSON.stringify(
+      frames.map((f) => ({
+        s: f.sessionId ?? "root",
+        f: f.frameId,
+        l: f.loaderId,
+      })),
+    );
+  }
+
+  async fetchAllAccessibilityTrees(
+    signal?: AbortSignal,
+  ): Promise<CdpAccessibilityTreeBundle[]> {
+    await this.ensureAttached(signal);
+    const bundles: CdpAccessibilityTreeBundle[] = [];
+    const seenFrames = new Set<string>();
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    const sessionFrames = new Map<string | undefined, CdpFrameSnapshot[]>();
+    const childOwnedRootFrames = new Set<string>();
+
+    for (const sessionId of sessions) {
+      const frames = await this.getFrameTree(sessionId, signal).catch(() => []);
+      sessionFrames.set(sessionId, frames);
+      if (sessionId && frames[0]?.frameId) {
+        childOwnedRootFrames.add(frames[0].frameId);
+      }
+    }
+
+    for (const sessionId of sessions) {
+      try {
+        await this.send("Accessibility.enable", {}, sessionId, 3_000, signal).catch(
+          () => {},
+        );
+        const frames = sessionFrames.get(sessionId) ?? [];
+        const rootFrame = frames[0];
+        const frameLoaderById = new Map<string, string>();
+        for (const f of frames) {
+          if (f.frameId && f.loaderId) {
+            frameLoaderById.set(f.frameId, f.loaderId);
+          }
+        }
+        const rootFrameId = rootFrame?.frameId ?? (sessionId ? `session:${sessionId}` : "main");
+        if (!seenFrames.has(rootFrameId)) {
+          const treeRes = await this.send<{ nodes?: CdpAXNode[] }>(
+            "Accessibility.getFullAXTree",
+            {},
+            sessionId,
+            10_000,
+            signal,
+          );
+          if (Array.isArray(treeRes?.nodes)) {
+            seenFrames.add(rootFrameId);
+            bundles.push({
+              sessionId,
+              frameId: rootFrameId,
+              loaderId: rootFrame?.loaderId ?? "",
+              nodes: treeRes.nodes,
+              frameLoaderById,
+            });
+          }
+        }
+
+        // Also fetch AX trees for same-process child frames (e.g. same-origin / srcdoc iframes)
+        // skipping frames already owned by a dedicated OOPIF child session.
+        for (const childFrame of frames.slice(1)) {
+          if (
+            !childFrame.frameId ||
+            seenFrames.has(childFrame.frameId) ||
+            (!sessionId && childOwnedRootFrames.has(childFrame.frameId))
+          ) {
+            continue;
+          }
+          const childTree = await this.send<{ nodes?: CdpAXNode[] }>(
+            "Accessibility.getFullAXTree",
+            { frameId: childFrame.frameId },
+            sessionId,
+            5_000,
+            signal,
+          ).catch(() => null);
+          if (Array.isArray(childTree?.nodes) && childTree.nodes.length > 0) {
+            seenFrames.add(childFrame.frameId);
+            bundles.push({
+              sessionId,
+              frameId: childFrame.frameId,
+              loaderId: childFrame.loaderId ?? "",
+              nodes: childTree.nodes,
+              frameLoaderById,
+            });
+          }
+        }
+      } catch {
+        // Detached child OOPIF or restricted session
+      }
+    }
+    return bundles;
+  }
+
+  async getOrCreateIsolatedWorld(
+    frameId: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const key = `${sessionId ?? "root"}:${frameId}`;
+    const existing = this.isolatedWorlds.get(key);
+    if (existing !== undefined) return existing;
+    const res = await this.send<{ executionContextId: number }>(
+      "Page.createIsolatedWorld",
+      { frameId, worldName: "browzzer-dom-private" },
+      sessionId,
+      4_000,
+      signal,
+    );
+    this.isolatedWorlds.set(key, res.executionContextId);
+    return res.executionContextId;
+  }
+
+  private collectClosedShadowRoots(
+    rootNode: CdpDomNode | undefined,
+    defaultFrameId: string,
+  ): Map<string, number[]> {
+    const map = new Map<string, number[]>();
+    if (!rootNode) return map;
+    const walk = (node: CdpDomNode, frameId: string) => {
+      if (node.shadowRootType === "closed" && node.backendNodeId) {
+        const list = map.get(frameId) ?? [];
+        list.push(node.backendNodeId);
+        map.set(frameId, list);
+      }
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+        walk(child, frameId);
+      }
+      if (node.contentDocument) {
+        walk(node.contentDocument, node.frameId ?? frameId);
+      }
+    };
+    walk(rootNode, defaultFrameId);
+    return map;
+  }
+
+  private async evaluateInFrame(
+    frameId: string,
+    expression: string,
+    sessionId?: string,
+    closedBackendNodeIds: number[] = [],
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    let contextId: number | undefined;
+    if (frameId) {
+      contextId = await this.getOrCreateIsolatedWorld(frameId, sessionId, signal).catch(
+        () => undefined,
+      );
+    }
+
+    if (contextId !== undefined && closedBackendNodeIds.length > 0) {
+      const args: Array<{ objectId: string }> = [];
+      for (const backendNodeId of closedBackendNodeIds) {
+        const resolved = await this.send<{ object?: { objectId?: string } }>(
+          "DOM.resolveNode",
+          {
+            backendNodeId,
+            executionContextId: contextId,
+            objectGroup: "bwz-closed-roots",
+          },
+          sessionId,
+          2_000,
+          signal,
+        ).catch(() => null);
+        if (resolved?.object?.objectId) {
+          args.push({ objectId: resolved.object.objectId });
+        }
+      }
+      if (args.length > 0) {
+        await this.send(
+          "Runtime.callFunctionOn",
+          {
+            executionContextId: contextId,
+            functionDeclaration: "function(...roots) { globalThis.__bwzClosedRoots = roots; }",
+            arguments: args,
+          },
+          sessionId,
+          2_000,
+          signal,
+        ).catch(() => {});
+      }
+    }
+
+    try {
+      const res = await this.send<{ result?: { value?: unknown } }>(
+        "Runtime.evaluate",
+        {
+          ...(contextId !== undefined ? { contextId } : {}),
+          expression,
+          returnByValue: true,
+        },
+        sessionId,
+        2_000,
+        signal,
+      );
+      return res?.result?.value;
+    } finally {
+      if (closedBackendNodeIds.length > 0) {
+        await this.send(
+          "Runtime.releaseObjectGroup",
+          { objectGroup: "bwz-closed-roots" },
+          sessionId,
+          1_500,
+          signal,
+        ).catch(() => {});
+      }
+    }
+  }
+
+  async maskSensitiveDom(
+    secrets: Iterable<string>,
+    opts: { allPasswordFields?: boolean; snapshotMode?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.isAttached()) return;
+    const secretArray = [...secrets].filter(Boolean);
+    const expr = buildMaskSensitiveScript(
+      true,
+      secretArray,
+      opts.allPasswordFields ?? true,
+      opts.snapshotMode ?? true,
+    );
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    for (const sessionId of sessions) {
+      const frames = await this.getFrameTree(sessionId, signal).catch(() => []);
+      if (frames.length === 0) {
+        await this.send(
+          "Runtime.evaluate",
+          { expression: expr, returnByValue: true },
+          sessionId,
+          2_000,
+          signal,
+        ).catch(() => {});
+        continue;
+      }
+
+      const docRes = await this.send<{ root?: CdpDomNode }>(
+        "DOM.getDocument",
+        { depth: -1, pierce: true },
+        sessionId,
+        3_000,
+        signal,
+      ).catch(() => null);
+      const closedByFrame = this.collectClosedShadowRoots(
+        docRes?.root,
+        frames[0].frameId,
+      );
+
+      for (const frame of frames) {
+        await this.evaluateInFrame(
+          frame.frameId,
+          expr,
+          sessionId,
+          closedByFrame.get(frame.frameId) ?? [],
+          signal,
+        ).catch(() => {});
+      }
+    }
+  }
+
+  async restoreSensitiveDom(signal?: AbortSignal): Promise<void> {
+    if (!this.isAttached()) return;
+    const expr = buildMaskSensitiveScript(false, [], false, false);
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    for (const sessionId of sessions) {
+      const frames = await this.getFrameTree(sessionId, signal).catch(() => []);
+      if (frames.length === 0) {
+        await this.send(
+          "Runtime.evaluate",
+          { expression: expr, returnByValue: true },
+          sessionId,
+          2_000,
+          signal,
+        ).catch(() => {});
+        continue;
+      }
+      for (const frame of frames) {
+        await this.evaluateInFrame(frame.frameId, expr, sessionId, [], signal).catch(
+          () => {},
+        );
+      }
+    }
+  }
+
+  async verifyBackendNodeLive(
+    backendNodeId: number,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const res = await this.send<{ node?: { backendNodeId?: number } }>(
+        "DOM.describeNode",
+        { backendNodeId },
+        sessionId,
+        3_000,
+        signal,
+      );
+      return Boolean(res?.node?.backendNodeId || res?.node);
+    } catch {
+      return false;
+    }
+  }
+
+  async getFrameOwnerOffset(
+    frameId: string,
+    parentSessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number }> {
+    try {
+      const owner = await this.send<{ backendNodeId?: number }>(
+        "DOM.getFrameOwner",
+        { frameId },
+        parentSessionId,
+        3_000,
+        signal,
+      );
+      if (!owner?.backendNodeId) return { x: 0, y: 0 };
+      const box = await this.send<{ model?: { content?: number[] } }>(
+        "DOM.getBoxModel",
+        { backendNodeId: owner.backendNodeId },
+        parentSessionId,
+        3_000,
+        signal,
+      );
+      const content = box?.model?.content;
+      if (Array.isArray(content) && content.length >= 2) {
+        return { x: content[0], y: content[1] };
+      }
+    } catch {
+      // Main frame or unavailable owner frame
+    }
+    return { x: 0, y: 0 };
+  }
+
+  /**
+   * Walks nested frame hierarchy (`frameId -> parentId -> root`) accumulating `DOM.getFrameOwner`
+   * + `DOM.getBoxModel` offsets across arbitrarily nested OOPIF and same-process iframes.
+   */
+  async getAccumulatedFrameOffset(
+    frameId: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number }> {
+    const frames = await this.getAllFrames(signal).catch(() => []);
+    if (frames.length === 0) {
+      return sessionId ? await this.getFrameOwnerOffset(frameId, undefined, signal) : { x: 0, y: 0 };
+    }
+    const byId = new Map(frames.map((f) => [f.frameId, f]));
+    let totalX = 0;
+    let totalY = 0;
+    let cursor = byId.get(frameId);
+    const visited = new Set<string>();
+
+    while (cursor && !visited.has(cursor.frameId)) {
+      visited.add(cursor.frameId);
+      if (!cursor.parentId && !cursor.sessionId) break;
+      const parent = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+      const parentSessionId = parent?.sessionId;
+      // Only cross-target OOPIFs use target-local coordinates; same-session child frames
+      // already report DOM.getBoxModel relative to their owning session's viewport.
+      if (cursor.sessionId !== parentSessionId) {
+        const delta = await this.getFrameOwnerOffset(cursor.frameId, parentSessionId, signal);
+        totalX += delta.x;
+        totalY += delta.y;
+      }
+      cursor = parent;
+    }
+
+    if (totalX === 0 && totalY === 0 && sessionId) {
+      return await this.getFrameOwnerOffset(frameId, undefined, signal);
+    }
+    return { x: totalX, y: totalY };
+  }
+
+  async clampPointToViewport(
+    x: number,
+    y: number,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number }> {
+    try {
+      const metrics = await this.send<{
+        cssVisualViewport?: { clientWidth?: number; clientHeight?: number };
+      }>("Page.getLayoutMetrics", {}, undefined, 2_000, signal);
+      const vw = metrics?.cssVisualViewport?.clientWidth;
+      const vh = metrics?.cssVisualViewport?.clientHeight;
+      if (vw && vh && vw > 0 && vh > 0) {
+        return {
+          x: Math.max(0, Math.min(Math.ceil(vw) - 1, Math.round(x))),
+          y: Math.max(0, Math.min(Math.ceil(vh) - 1, Math.round(y))),
+        };
+      }
+    } catch {
+      // Fallback to raw rounded point
+    }
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  async scrollIntoViewAndGetBox(
+    backendNodeId: number,
+    opts: { sessionId?: string; frameId?: string; signal?: AbortSignal } = {},
+  ): Promise<ElementBox | null> {
+    const { sessionId, frameId, signal } = opts;
+
+    await this.send(
+      "DOM.scrollIntoViewIfNeeded",
+      { backendNodeId },
+      sessionId,
+      4_000,
+      signal,
+    ).catch(() => {});
+
+    let box: ElementBox | null = null;
+    try {
+      const modelRes = await this.send<{
+        model?: { content?: number[]; width?: number; height?: number };
+      }>("DOM.getBoxModel", { backendNodeId }, sessionId, 4_000, signal);
+      const quad = modelRes?.model?.content;
+      if (Array.isArray(quad) && quad.length >= 8) {
+        const xs = [quad[0], quad[2], quad[4], quad[6]];
+        const ys = [quad[1], quad[3], quad[5], quad[7]];
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        const minY = Math.min(...ys);
+        const maxY = Math.max(...ys);
+        const width = Math.max(0, maxX - minX);
+        const height = Math.max(0, maxY - minY);
+        if (width > 0 && height > 0) {
+          box = {
+            x: Math.round(minX),
+            y: Math.round(minY),
+            width: Math.round(width),
+            height: Math.round(height),
+            centerX: Math.round(minX + width / 2),
+            centerY: Math.round(minY + height / 2),
+          };
+        }
+      }
+    } catch {
+      // Fall back to DOM.getContentQuads below
+    }
+
+    if (!box) {
+      try {
+        const quadsRes = await this.send<{ quads?: number[][] }>(
+          "DOM.getContentQuads",
+          { backendNodeId },
+          sessionId,
+          3_000,
+          signal,
+        );
+        const q = quadsRes?.quads?.[0];
+        if (Array.isArray(q) && q.length >= 8) {
+          const xs = [q[0], q[2], q[4], q[6]];
+          const ys = [q[1], q[3], q[5], q[7]];
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          box = {
+            x: Math.round(minX),
+            y: Math.round(minY),
+            width: Math.round(maxX - minX),
+            height: Math.round(maxY - minY),
+            centerX: Math.round((minX + maxX) / 2),
+            centerY: Math.round((minY + maxY) / 2),
+          };
+        }
+      } catch {
+        // Unavailable quad
+      }
+    }
+
+    if (!box) return null;
+
+    if (frameId && (sessionId || frameId !== "main")) {
+      const offset = await this.getAccumulatedFrameOffset(frameId, sessionId, signal);
+      box = {
+        x: box.x + offset.x,
+        y: box.y + offset.y,
+        width: box.width,
+        height: box.height,
+        centerX: box.centerX + offset.x,
+        centerY: box.centerY + offset.y,
+      };
+    }
+
+    return box;
+  }
+
+  async resolveControlsAtPoint(
+    x: number,
+    y: number,
+    signal?: AbortSignal,
+  ): Promise<{
+    backendNodeId: number;
+    sessionId?: string;
+    controls: Array<{ role: string; name: string }>;
+  } | null> {
+    const pt = await this.clampPointToViewport(x, y, signal);
+    const located = await this.send<{ backendNodeId?: number }>(
+      "DOM.getNodeForLocation",
+      { x: pt.x, y: pt.y, includeUserAgentShadowDOM: false },
+      undefined,
+      3_000,
+      signal,
+    ).catch(() => null);
+    if (!located?.backendNodeId) return null;
+    const axRes = await this.send<{ nodes?: CdpAXNode[] }>(
+      "Accessibility.getPartialAXTree",
+      { backendNodeId: located.backendNodeId, fetchRelatives: true },
+      undefined,
+      3_000,
+      signal,
+    ).catch(() => null);
+    const nodes = axRes?.nodes ?? [];
+    const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+    const target = nodes.find((n) => n.backendDOMNodeId === located.backendNodeId);
+    const controls: Array<{ role: string; name: string }> = [];
+    for (
+      let cursor = target;
+      cursor && controls.length < 3;
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+    ) {
+      const name = cursor.ignored ? "" : String(cursor.name?.value ?? "").trim();
+      if (cursor === target || name) {
+        controls.push({
+          role: String(cursor.role?.value ?? ""),
+          name,
+        });
+      }
+    }
+    return { backendNodeId: located.backendNodeId, controls };
+  }
+
+  async dispatchTrustedMouseClick(
+    x: number,
+    y: number,
+    opts: { button?: "left" | "right" | "middle"; clickCount?: number; holdMs?: number; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    const button = opts.button ?? "left";
+    const clickCount = opts.clickCount ?? 1;
+    const clamped = await this.clampPointToViewport(x, y, opts.signal);
+    const buttonsMask = button === "right" ? 2 : button === "middle" ? 4 : 1;
+
+    await this.send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: clamped.x, y: clamped.y, button: "none", buttons: 0 },
+      undefined,
+      3_000,
+      opts.signal,
+    );
+    await this.send(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: clamped.x, y: clamped.y, button, clickCount, buttons: buttonsMask },
+      undefined,
+      3_000,
+      opts.signal,
+    );
+    if ((opts.holdMs ?? 45) > 0) {
+      await new Promise((r) => setTimeout(r, opts.holdMs ?? 45));
+    }
+    await this.send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: clamped.x, y: clamped.y, button, clickCount, buttons: 0 },
+      undefined,
+      3_000,
+      opts.signal,
+    );
+  }
+
+  async dispatchTrustedMouseMove(x: number, y: number, signal?: AbortSignal): Promise<void> {
+    const clamped = await this.clampPointToViewport(x, y, signal);
+    await this.send(
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: clamped.x, y: clamped.y, button: "none", buttons: 0 },
+      undefined,
+      3_000,
+      signal,
+    );
+  }
+
+  async dispatchTrustedKeyPress(
+    key: string,
+    opts: { code?: string; windowsVirtualKeyCode?: number; modifiers?: number; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    await this.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyDown",
+        key,
+        code: opts.code ?? key,
+        windowsVirtualKeyCode: opts.windowsVirtualKeyCode,
+        modifiers: opts.modifiers ?? 0,
+      },
+      undefined,
+      3_000,
+      opts.signal,
+    );
+    await this.send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyUp",
+        key,
+        code: opts.code ?? key,
+        windowsVirtualKeyCode: opts.windowsVirtualKeyCode,
+        modifiers: opts.modifiers ?? 0,
+      },
+      undefined,
+      3_000,
+      opts.signal,
+    );
+  }
+
+  async focusAndTypeBackendNode(
+    backendNodeId: number,
+    text: string,
+    opts: { replace?: boolean; sessionId?: string; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    const { sessionId, signal } = opts;
+    await this.send("DOM.focus", { backendNodeId }, sessionId, 3_000, signal);
+    if (opts.replace) {
+      const mod = process.platform === "darwin" ? 4 : 2;
+      await this.dispatchTrustedKeyPress("a", {
+        code: "KeyA",
+        windowsVirtualKeyCode: 65,
+        modifiers: mod,
+        signal,
+      });
+      await this.dispatchTrustedKeyPress("Backspace", {
+        code: "Backspace",
+        windowsVirtualKeyCode: 8,
+        signal,
+      });
+    }
+    if (text.length > 0) {
+      await this.send("Input.insertText", { text }, undefined, 5_000, signal);
+    }
+  }
+
+  async selectOptionBackendNode(
+    backendNodeId: number,
+    option: string | number,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; selected?: string; error?: string }> {
+    const resolved = await this.send<{ object?: { objectId?: string } }>(
+      "DOM.resolveNode",
+      { backendNodeId },
+      sessionId,
+      3_000,
+      signal,
+    );
+    const objectId = resolved?.object?.objectId;
+    if (!objectId) {
+      return { ok: false, error: "Could not resolve select element" };
+    }
+    const callRes = await this.send<{
+      result?: { value?: { ok: boolean; selected?: string; error?: string } };
+      exceptionDetails?: unknown;
+    }>(
+      "Runtime.callFunctionOn",
+      {
+        objectId,
+        returnByValue: true,
+        functionDeclaration: `function(wanted) {
+          if (!this || this.tagName?.toLowerCase() !== 'select') {
+            return { ok: false, error: 'Not a select element' };
+          }
+          const opts = Array.from(this.options || []);
+          let idx = -1;
+          if (typeof wanted === 'number') idx = wanted;
+          else {
+            idx = opts.findIndex((o) => o.value === wanted || o.text.trim() === wanted);
+            if (idx < 0) {
+              const lower = String(wanted).toLocaleLowerCase();
+              idx = opts.findIndex((o) => o.value.toLocaleLowerCase() === lower || o.text.trim().toLocaleLowerCase() === lower);
+            }
+          }
+          if (idx < 0 || idx >= opts.length) return { ok: false, error: 'Option not found' };
+          this.selectedIndex = idx;
+          this.dispatchEvent(new Event('input', { bubbles: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+          return { ok: true, selected: opts[idx].text };
+        }`,
+        arguments: [{ value: option }],
+      },
+      sessionId,
+      4_000,
+      signal,
+    );
+    return callRes?.result?.value ?? { ok: false, error: "Select invocation failed" };
+  }
+
+  /**
+   * Resolves an ancestor `<form>` target (`{ method, to }`) for a button, input, label, or focused field
+   * cleanly in-place via `Runtime.callFunctionOn` (porting Nod's `submitsScript`).
+   */
+  async inspectFormSubmits(
+    backendNodeId: number,
+    opts: { enter?: boolean; sessionId?: string; signal?: AbortSignal } = {},
+  ): Promise<{ method: string; to: string } | null> {
+    const resolved = await this.send<{ object?: { objectId?: string } }>(
+      "DOM.resolveNode",
+      { backendNodeId },
+      opts.sessionId,
+      3_000,
+      opts.signal,
+    ).catch(() => null);
+    const objectId = resolved?.object?.objectId;
+    if (!objectId) return null;
+
+    const callRes = await this.send<{
+      result?: { value?: { method?: unknown; to?: unknown } | null };
+      exceptionDetails?: unknown;
+    }>(
+      "Runtime.callFunctionOn",
+      {
+        objectId,
+        returnByValue: true,
+        functionDeclaration: `function(enter) {
+          const node = this && this.nodeType === 1 ? this : this && this.parentElement;
+          const labelCtrl = node && node.closest ? node.closest('label') : null;
+          const control = enter
+            ? node
+            : (node && node.closest ? node.closest('button, input') : null) || (labelCtrl && labelCtrl.control);
+          const form = control && control.form;
+          const isSubmitBtn = Boolean(control && (control.type === 'submit' || control.type === 'image'));
+          if (!form || !(isSubmitBtn || (enter && control && control.tagName === 'INPUT'))) return null;
+          const own = (name) => {
+            const desc = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name);
+            return desc && desc.get ? desc.get.call(form) : form[name];
+          };
+          const submitter = isSubmitBtn
+            ? control
+            : Array.from(own('elements') || []).find((el) => el && (el.type === 'submit' || el.type === 'image'));
+          const rawMethod = (submitter && submitter.hasAttribute && submitter.hasAttribute('formmethod')
+            ? submitter.formMethod
+            : own('method')) || 'get';
+          const method = String(rawMethod).toLowerCase();
+          if (method === 'dialog') return null;
+          const rawAction = submitter && submitter.hasAttribute && submitter.hasAttribute('formaction')
+            ? submitter.formAction
+            : own('action');
+          return { method: method.toUpperCase(), to: String(rawAction || '') };
+        }`,
+        arguments: [{ value: Boolean(opts.enter) }],
+      },
+      opts.sessionId,
+      3_000,
+      opts.signal,
+    ).catch(() => null);
+
+    const val = callRes?.result?.value;
+    return val && typeof val.method === "string" && typeof val.to === "string"
+      ? { method: val.method, to: val.to }
+      : null;
+  }
+
+  /**
+   * Resolves a CSS selector via `DOM.getDocument` + `DOM.querySelector` to its `backendNodeId`.
+   */
+  async querySelectorBackendNode(
+    selector: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<number | null> {
+    const doc = await this.send<{ root?: { nodeId?: number } }>(
+      "DOM.getDocument",
+      { depth: 0 },
+      sessionId,
+      3_000,
+      signal,
+    ).catch(() => null);
+    const rootId = doc?.root?.nodeId;
+    if (!rootId) return null;
+
+    const q = await this.send<{ nodeId?: number }>(
+      "DOM.querySelector",
+      { nodeId: rootId, selector },
+      sessionId,
+      3_000,
+      signal,
+    );
+    if (!q?.nodeId) return null;
+
+    const described = await this.send<{ node?: { backendNodeId?: number } }>(
+      "DOM.describeNode",
+      { nodeId: q.nodeId },
+      sessionId,
+      3_000,
+      signal,
+    ).catch(() => null);
+    return described?.node?.backendNodeId ?? null;
+  }
+
+  /**
+   * Sets `<input type="file">` files cleanly via native CDP `DOM.setFileInputFiles`.
+   */
+  async setFileInputFiles(
+    backendNodeId: number,
+    files: string[],
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.send(
+      "DOM.setFileInputFiles",
+      { backendNodeId, files },
+      sessionId,
+      4_000,
+      signal,
+    );
+  }
+
+  dispose(): void {
+    if (this.listenersBound) {
+      if (this.dbg.removeListener) {
+        this.dbg.removeListener("message", this.messageListener);
+        this.dbg.removeListener("detach", this.detachListener);
+      } else if (this.dbg.off) {
+        this.dbg.off("message", this.messageListener);
+        this.dbg.off("detach", this.detachListener);
+      }
+      this.listenersBound = false;
+    }
+    if (this.attachedBySelf && this.isAttached()) {
+      try {
+        this.dbg.detach();
+      } catch {
+        // Ignore on already closing targets
+      }
+    }
+    this.attachedBySelf = false;
+    this.autoAttachEnabled = false;
+    this.activeDialog = null;
+    this.childSessions.clear();
+    this.isolatedWorlds.clear();
+    this.eventSubscribers.clear();
+  }
+
+  private handleDebuggerMessage(args: unknown[]): void {
+    let method: string | undefined;
+    let params: Record<string, unknown> | undefined;
+    let sessionId: string | undefined;
+
+    if (typeof args[1] === "string") {
+      method = args[1];
+      params = (args[2] as Record<string, unknown>) ?? {};
+      sessionId = typeof args[3] === "string" ? args[3] : undefined;
+    } else if (args[0] && typeof args[0] === "object" && "method" in args[0]) {
+      const msg = args[0] as {
+        method?: string;
+        params?: Record<string, unknown>;
+        sessionId?: string;
+      };
+      method = msg.method;
+      params = msg.params ?? {};
+      sessionId = msg.sessionId;
+    }
+
+    if (!method || !params) return;
+
+    for (const sub of [...this.eventSubscribers]) {
+      try {
+        sub(method, params, sessionId);
+      } catch {
+        // Ignore subscriber error
+      }
+    }
+
+    if (method === "Page.javascriptDialogOpening") {
+      this.activeDialog = {
+        type: String(params.type ?? "alert"),
+        message: String(params.message ?? ""),
+        url: typeof params.url === "string" ? params.url : undefined,
+        defaultPrompt:
+          typeof params.defaultPrompt === "string" ? params.defaultPrompt : undefined,
+      };
+      return;
+    }
+
+    if (method === "Page.javascriptDialogClosed") {
+      this.activeDialog = null;
+      return;
+    }
+
+    if (method === "Target.attachedToTarget") {
+      const childSessionId =
+        typeof params.sessionId === "string" ? params.sessionId : undefined;
+      const targetInfo =
+        (params.targetInfo as { targetId?: string; type?: string; url?: string }) ?? {};
+      if (childSessionId && targetInfo.type === "iframe") {
+        this.childSessions.set(childSessionId, {
+          sessionId: childSessionId,
+          targetId: targetInfo.targetId,
+          type: targetInfo.type,
+          url: targetInfo.url,
+        });
+        void this.send(
+          "Target.setAutoAttach",
+          { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+          childSessionId,
+          3_000,
+        ).catch(() => {});
+      }
+      return;
+    }
+
+    if (method === "Target.detachedFromTarget") {
+      const detachedId =
+        typeof params.sessionId === "string" ? params.sessionId : undefined;
+      if (detachedId) {
+        this.childSessions.delete(detachedId);
+        for (const key of [...this.isolatedWorlds.keys()]) {
+          if (key.startsWith(`${detachedId}:`)) {
+            this.isolatedWorlds.delete(key);
+          }
+        }
+      }
+      return;
+    }
+
+    if (method === "Page.frameNavigated" || method === "Page.frameDetached") {
+      const frame = params.frame as { id?: string } | undefined;
+      const frameId = frame?.id ?? (typeof params.frameId === "string" ? params.frameId : undefined);
+      if (frameId) {
+        const prefix = `${sessionId ?? "root"}:${frameId}`;
+        this.isolatedWorlds.delete(prefix);
+      }
+    }
+  }
+}

@@ -398,7 +398,6 @@ export const AUTO_ALLOWED_PERMISSIONS = new Set([
   "speaker-selection",          // Audio output device switching in calls (Discord, Meet)
   "window-management",          // Multi-screen popout placement
   "screen-wake-lock",           // Prevent sleep during calls/screen share
-  "idle-detection",
 ]);
 
 export function mapSitePermissionKind(raw: string): SitePermissionKind | null {
@@ -407,6 +406,7 @@ export function mapSitePermissionKind(raw: string): SitePermissionKind | null {
   if (raw === "notifications") return "notifications";
   if (raw === "clipboard-read") return "clipboard-read";
   if (raw === "display-capture") return "display-capture";
+  if (raw === "idle-detection") return "idle-detection";
   if (raw === "midi" || raw === "midiSysex") return "midi";
   return null;
 }
@@ -422,6 +422,7 @@ export const ALLOWED_PERMISSIONS = new Set([
   "midiSysex",
   "clipboard-read",
   "display-capture",
+  "idle-detection",
 ]);
 
 export interface SessionHookOptions {

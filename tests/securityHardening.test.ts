@@ -74,7 +74,7 @@ describe("Public distribution security hardening", () => {
       });
       store.flushSync();
 
-      const diskText = fs.readFileSync(path.join(tmpDir, "browzzer-store.json"), "utf8");
+      const diskText = fs.readFileSync(path.join(tmpDir, "browzzer.db"), "utf8");
       expect(diskText).toContain("enc:dpapi:");
       expect(diskText).not.toContain("sk-test-secret-key-12345");
       expect(diskText).not.toContain("sp-access-999");

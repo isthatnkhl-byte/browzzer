@@ -1,6 +1,6 @@
 {
   "name": "browzzer-v2",
-  "version": "1.4.2",
+  "version": "1.4.6",
   "description": "Browzzer — AI Browser built on Electron, WebContentsView, CDP AgentDOM, and local multi-provider AI control.",
   "main": "dist-electron/electron/main/index.js",
   "scripts": {

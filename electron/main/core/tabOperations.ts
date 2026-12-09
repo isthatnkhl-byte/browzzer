@@ -1,12 +1,13 @@
 /**
  * Browzzer `TabOperationsGuard` (`agentOperations`):
  * Generation-fenced concurrency barrier preventing in-flight CDP/DOM actions
- * from mutating a tab after control has transitioned to user takeover.
+ * from mutating a tab after control has transitioned to user takeover or app shutdown.
  */
 export class TabOperationsGuard {
   private admission: "open" | "held" = "open";
   private generation = 0;
   private activeCount = 0;
+  private disposed = false;
   private preparation: Promise<void> | null = null;
   private readonly idleListeners = new Set<() => void>();
 
@@ -22,6 +23,10 @@ export class TabOperationsGuard {
     return this.activeCount;
   }
 
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
   hold(): number {
     if (this.admission !== "held") {
       this.admission = "held";
@@ -31,6 +36,9 @@ export class TabOperationsGuard {
   }
 
   resume(): void {
+    if (this.disposed) {
+      throw new Error("Tab operations guard has been disposed.");
+    }
     if (this.admission !== "open") {
       if (this.activeCount !== 0) {
         throw new Error("Tab still has an active browser operation.");
@@ -41,6 +49,7 @@ export class TabOperationsGuard {
   }
 
   prepare(task: Promise<unknown>): void {
+    if (this.disposed) return;
     const wrapped: Promise<void> = task
       .then(() => undefined, () => undefined)
       .finally(() => {
@@ -54,6 +63,9 @@ export class TabOperationsGuard {
   async run<T>(expectedRevision: number, fn: () => Promise<T>): Promise<T> {
     if (this.preparation) {
       await this.preparation;
+    }
+    if (this.disposed) {
+      throw new Error("Tab operations guard has been disposed.");
     }
     if (this.admission !== "open" || expectedRevision !== this.generation) {
       throw new Error("Tab control changed. Read the page again before continuing.");
@@ -116,10 +128,16 @@ export class TabOperationsGuard {
       // Fall through to deferred resume watcher
     }
     void this.waitUntilIdle().then(() => {
-      if (shouldResumeOnStall()) {
+      if (!this.disposed && shouldResumeOnStall()) {
         this.resume();
       }
     });
     return false;
+  }
+
+  async dispose(timeoutMs = 5_000): Promise<boolean> {
+    this.disposed = true;
+    this.hold();
+    return this.waitForIdle(timeoutMs);
   }
 }

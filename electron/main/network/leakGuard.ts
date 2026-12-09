@@ -245,6 +245,19 @@ export function shouldUseStrictWebRtc(
     networkConfig?.vpnWebRtcStrict !== false;
 }
 
+const REALTIME_CALL_HOST_RE =
+  /(?:^|\.)(?:discord\.com|ptb\.discord\.com|canary\.discord\.com|discord\.media|discord\.gg|meet\.google\.com|zoom\.us|teams\.microsoft\.com|whereby\.com)$/i;
+
+export function isRealtimeCallUrl(rawUrl: string | undefined | null): boolean {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return REALTIME_CALL_HOST_RE.test(host);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Prevents STUN/TURN UDP IP leaks when a VPN tunnel, Incognito, or strict privacy mode is active.
  */
@@ -260,6 +273,43 @@ export function enforceWebRtcPrivacyPolicy(
   } catch {
     // Ignore unsupported WebContents state during teardown
   }
+}
+
+/**
+ * Applies WebRTC IP policy tailored for real-time DTLS/UDP voice & video calls (e.g. Discord):
+ * - On non-Incognito, non-Tor workspaces without an active Kill Switch, voice/call origins can use
+ *   `default_public_interface_only` instead of `disable_non_proxied_udp` so UDP DTLS handshakes
+ *   do not hang behind TCP-only SOCKS5 tunnels while still shielding private LAN interface IPs.
+ */
+export function applyTabWebRtcPolicy(
+  wc: Pick<WebContents, "isDestroyed" | "setWebRTCIPHandlingPolicy"> | null | undefined,
+  opts: {
+    workspaceId: string;
+    networkConfig?: WorkspaceNetworkConfig;
+    url?: string;
+  },
+): void {
+  if (!wc) return;
+  const strict = shouldUseStrictWebRtc(opts.workspaceId, opts.networkConfig);
+  if (!strict) {
+    enforceWebRtcPrivacyPolicy(wc, false);
+    return;
+  }
+  const net = opts.networkConfig;
+  const isPrivateOrOnion =
+    isIncognitoWorkspace(opts.workspaceId) ||
+    net?.vpnMode === "tor" ||
+    net?.vpnKillSwitch === true;
+  if (!isPrivateOrOnion && isRealtimeCallUrl(opts.url)) {
+    try {
+      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) return;
+      wc.setWebRTCIPHandlingPolicy?.("default_public_interface_only");
+      return;
+    } catch {
+      // Fall back to strict enforcement
+    }
+  }
+  enforceWebRtcPrivacyPolicy(wc, true);
 }
 
 /**

@@ -18,6 +18,7 @@ import {
   type PendingPermissionPrompt,
   type PendingVaultSavePrompt,
   type PermissionDecision,
+  type ProfileStateSnapshot,
   type SavedSessionCollection,
   type SitePermissionKind,
   type TabGroupRecord,
@@ -49,7 +50,6 @@ import {
   BrowzzerEmblem,
   IconAppWindow,
   IconBack,
-  IconBarChart,
   IconBot,
   IconChevronDown,
   IconChevronLeft,
@@ -60,7 +60,7 @@ import {
   IconExpand,
   IconExternal,
   IconForward,
-  IconHistory,
+  IconGoogle,
   IconHome,
   IconIncognito,
   IconKey,
@@ -87,10 +87,10 @@ import {
   IconSettings,
   IconShield,
   IconSidebar,
-  IconSliders,
   IconStar,
   IconSwap,
   IconTerminal,
+  IconUser,
   IconVolume,
   IconVpnTunnel,
   IconWinMaximize,
@@ -160,7 +160,26 @@ export const App: React.FC = () => {
     entries: VaultEntryView[];
     pendingSave: PendingVaultSavePrompt | null;
     encryptionAvailable: boolean;
-  }>({ entries: [], pendingSave: null, encryptionAvailable: true });
+  }>({ entries: [], pendingSave: null, encryptionAvailable: false });
+  const [profileState, setProfileState] = useState<ProfileStateSnapshot>({
+    accounts: [],
+    activeAccountId: null,
+    quickLoginPrompt: null,
+  });
+  const [quickLoginAccountId, setQuickLoginAccountId] = useState<string>("");
+  const activeGoogleAccount = useMemo(
+    () =>
+      profileState.accounts.find((a) => a.id === profileState.activeAccountId) ??
+      profileState.accounts[0] ??
+      null,
+    [profileState.accounts, profileState.activeAccountId],
+  );
+  const selectedQuickLoginAccount = useMemo(
+    () =>
+      profileState.accounts.find((a) => a.id === quickLoginAccountId) ??
+      activeGoogleAccount,
+    [profileState.accounts, quickLoginAccountId, activeGoogleAccount],
+  );
   const [permissionsState, setPermissionsState] = useState<{
     originPermissions: Record<string, Partial<Record<SitePermissionKind, PermissionDecision>>>;
     pendingPrompt: PendingPermissionPrompt | null;
@@ -406,6 +425,7 @@ export const App: React.FC = () => {
     void api.getStateSnapshot("window.state").then((d) => d && applyWindowState(d));
     void api.getStateSnapshot("browsetime.state").then((d) => d && setBrowseTime(d));
     void api.getStateSnapshot("update.state").then((d) => d && setUpdateState(d));
+    void api.getStateSnapshot("profile.state").then((d) => d && setProfileState(d));
 
     const applyUiCommand = (cmd: {
       seq: number;
@@ -478,6 +498,16 @@ export const App: React.FC = () => {
       api.subscribeState("ytmusic.state", (d) => setYtMusicOpen(d.isOpen)),
       api.subscribeState("peek.state", setPeekState),
       api.subscribeState("vault.state", setVaultState),
+      api.subscribeState("profile.state", (d) => {
+        setProfileState(d);
+        if (d.activeAccountId) {
+          setQuickLoginAccountId((prev) =>
+            prev && d.accounts.some((a) => a.id === prev) ? prev : d.activeAccountId!,
+          );
+        } else {
+          setQuickLoginAccountId("");
+        }
+      }),
       api.subscribeState("permissions.state", (d) => {
         setPermissionsState(d);
         setRememberPermission(true);
@@ -832,6 +862,16 @@ export const App: React.FC = () => {
     };
 
     pushBounds();
+    const settleTimers = [
+      window.setTimeout(() => {
+        lastSentViewportKeyRef.current = "";
+        pushBounds();
+      }, 90),
+      window.setTimeout(() => {
+        lastSentViewportKeyRef.current = "";
+        pushBounds();
+      }, 220),
+    ];
     const obs = new ResizeObserver(pushBounds);
     if (viewportStageRef.current) obs.observe(viewportStageRef.current);
     if (primaryViewportRef.current) obs.observe(primaryViewportRef.current);
@@ -842,6 +882,7 @@ export const App: React.FC = () => {
     window.addEventListener("resize", pushBounds);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
+      for (const timer of settleTimers) window.clearTimeout(timer);
       obs.disconnect();
       window.removeEventListener("resize", pushBounds);
     };
@@ -864,12 +905,17 @@ export const App: React.FC = () => {
     settings.showBookmarksBar,
     settings.tabLayout,
     updateBannerVisible,
+    windowState.isFullscreen,
+    windowState.isMaximized,
     windowState.isHtmlFullscreen,
     focusMode,
     // Re-push bounds when setup modal closes — ResizeObserver won't fire
     // because viewport div size doesn't change, leaving new tab at 0x0.
     pendingWorkspaceSetup,
     vaultState.pendingSave?.id,
+    profileState.quickLoginPrompt?.tabId,
+    profileState.quickLoginPrompt?.origin,
+    activeGoogleAccount?.id,
     permissionsState.pendingPrompt?.id,
     completedDownloadToast?.id,
     activeTab?.isInPip,
@@ -1342,7 +1388,8 @@ export const App: React.FC = () => {
     navigateActive(item.targetUrl || item.queryText);
   };
 
-  const hideChromeForFocus = windowState.isHtmlFullscreen || focusMode;
+  const isHtmlFullscreenActive = windowState.isHtmlFullscreen && windowState.isFullscreen;
+  const hideChromeForFocus = isHtmlFullscreenActive || focusMode;
   const isIncognito = isIncognitoWorkspace(activeWorkspaceId);
 
   return (
@@ -1351,7 +1398,7 @@ export const App: React.FC = () => {
       data-incognito={isIncognito ? "true" : "false"}
     >
       {/* Chrome-inspired Unified Top Tab Strip + Draggable Window Header (when tabLayout === "top") */}
-      {!windowState.isHtmlFullscreen && isTopTabs && (
+      {!isHtmlFullscreenActive && isTopTabs && (
         <header className="top-tabstrip-header">
           <div className="top-tabstrip-left">
             {!focusMode && (
@@ -1409,7 +1456,8 @@ export const App: React.FC = () => {
 
           <div
             className="top-tabs-scroll"
-            role="tablist"
+            role="toolbar"
+            aria-orientation="horizontal"
             aria-label="Open Browser Tabs"
             onWheel={(e) => {
               if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -1425,10 +1473,11 @@ export const App: React.FC = () => {
                 return (
                   <div
                     key={group.id}
-                    role="tab"
+                    role="group"
                     tabIndex={isActiveGroup ? 0 : -1}
-                    aria-selected={isActiveGroup}
+                    aria-current={isActiveGroup ? "page" : undefined}
                     aria-label={`Tab group: ${titleSummary}`}
+                    data-top-tab-key
                     className={`top-tab-item group-bundle ${isActiveGroup ? "active" : ""}`}
                     onMouseEnter={(e) =>
                       scheduleTabHoverPreview({ groupId: group.id }, e.currentTarget, "bottom")
@@ -1439,7 +1488,24 @@ export const App: React.FC = () => {
                       void api.invoke("tabs:group-focus", { groupId: group.id });
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
+                      const strip = e.currentTarget.parentElement;
+                      const tabEls = strip
+                        ? Array.from(strip.querySelectorAll<HTMLElement>("[data-top-tab-key]"))
+                        : [];
+                      const idx = tabEls.indexOf(e.currentTarget);
+                      if (e.key === "ArrowRight" && tabEls.length > 1) {
+                        e.preventDefault();
+                        tabEls[(idx + 1) % tabEls.length]?.focus();
+                      } else if (e.key === "ArrowLeft" && tabEls.length > 1) {
+                        e.preventDefault();
+                        tabEls[(idx - 1 + tabEls.length) % tabEls.length]?.focus();
+                      } else if (e.key === "Home" && tabEls.length > 0) {
+                        e.preventDefault();
+                        tabEls[0]?.focus();
+                      } else if (e.key === "End" && tabEls.length > 0) {
+                        e.preventDefault();
+                        tabEls[tabEls.length - 1]?.focus();
+                      } else if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         void api.invoke("tabs:group-focus", { groupId: group.id });
                       }
@@ -1486,10 +1552,11 @@ export const App: React.FC = () => {
               return (
                 <div
                   key={t.id}
-                  role="tab"
+                  role="group"
                   tabIndex={isTabActive ? 0 : -1}
-                  aria-selected={isTabActive}
+                  aria-current={isTabActive ? "page" : undefined}
                   aria-label={t.title || t.url}
+                  data-top-tab-key
                   data-reorder-tab-id={t.id}
                   className={`top-tab-item ${isTabActive ? "active" : ""} ${
                     isAgent ? "agent-owned" : ""
@@ -1506,7 +1573,7 @@ export const App: React.FC = () => {
                   onKeyDown={(e) => {
                     const strip = e.currentTarget.parentElement;
                     if (!strip) return;
-                    const tabEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+                    const tabEls = Array.from(strip.querySelectorAll<HTMLElement>("[data-top-tab-key]"));
                     const idx = tabEls.indexOf(e.currentTarget);
                     if (e.key === "ArrowRight" && tabEls.length > 1) {
                       e.preventDefault();
@@ -1885,7 +1952,7 @@ export const App: React.FC = () => {
 
       <div className="workspace-body">
         {/* Left Vertical Rail (always keeps Workspaces & Favorites on left; hides tabs when tabLayout === "top") */}
-        {!windowState.isHtmlFullscreen && (
+        {!isHtmlFullscreenActive && (
         <nav className={`left-rail ${sidebarCompact ? "compact" : ""}`}>
           {sidebarCompact ? (
             <>
@@ -2096,36 +2163,31 @@ export const App: React.FC = () => {
               </button>
 
               <button
-                className={`rail-util-btn ${smtcState.status === "Playing" ? "active" : ""}`}
-                title="Windows Media Controller"
-                style={{ color: smtcState.status === "Playing" ? "#0a84ff" : undefined }}
-                onClick={() => setShowSmtc((v) => !v)}
+                className={`rail-util-btn rail-profile-compact-btn ${
+                  activeTab?.url.startsWith("browzzer://profile") ||
+                  activeTab?.url.startsWith("browzzer://settings")
+                    ? "active"
+                    : ""
+                }`}
+                title={
+                  activeGoogleAccount
+                    ? `${activeGoogleAccount.email} — Profile & Settings`
+                    : "Profile & Settings"
+                }
+                onClick={() => navigateActive("browzzer://profile")}
               >
-                <IconMediaGrid size={15} />
-              </button>
-
-              <button
-                className={`rail-util-btn ${ytMusicOpen ? "active" : ""}`}
-                title="YouTube Music Panel"
-                style={{ color: ytMusicOpen ? "#ff4444" : undefined }}
-                onClick={() => void api.invoke("ytmusic:toggle", {})}
-              >
-                <IconMusic size={15} />
-              </button>
-
-              <button
-                className="rail-util-btn"
-                title="Downloads"
-                onClick={() => navigateActive("browzzer://downloads")}
-              >
-                <IconDownload size={16} />
-              </button>
-              <button
-                className={`rail-util-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
-                title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
-                onClick={toggleFocusMode}
-              >
-                <IconLeaf size={16} />
+                {activeGoogleAccount ? (
+                  <span
+                    className="rail-profile-avatar small"
+                    style={{ background: activeGoogleAccount.avatarColor }}
+                  >
+                    {(activeGoogleAccount.displayName || activeGoogleAccount.email)
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </span>
+                ) : (
+                  <IconUser size={15} />
+                )}
               </button>
             </>
           ) : (
@@ -2445,71 +2507,43 @@ export const App: React.FC = () => {
                 <div style={{ flex: 1 }} />
               )}
 
-              <div className="rail-footer">
+              <div className="rail-footer rail-footer-clean">
                 <button
-                  className="icon-btn"
-                  title="History & Data Usage"
-                  onClick={() => navigateActive("browzzer://history")}
+                  className={`rail-profile-card ${
+                    activeTab?.url.startsWith("browzzer://profile") ||
+                    activeTab?.url.startsWith("browzzer://settings")
+                      ? "active"
+                      : ""
+                  }`}
+                  title="Profile, Google Accounts & All Browzzer Settings"
+                  onClick={() => navigateActive("browzzer://profile")}
                 >
-                  <IconHistory size={15} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Bookmarks"
-                  onClick={() => navigateActive("browzzer://bookmarks")}
-                >
-                  <IconStar size={15} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Downloads"
-                  onClick={() => navigateActive("browzzer://downloads")}
-                >
-                  <IconDownload size={15} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Document Studio (PDF, PPTX, MD, DOCX)"
-                  onClick={() => navigateActive("browzzer://tools")}
-                >
-                  <IconSliders size={14} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Browse Time & Stats"
-                  onClick={() => navigateActive("browzzer://browsetime")}
-                >
-                  <IconBarChart size={15} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Windows Media Controller"
-                  style={{ color: smtcState.status === "Playing" ? "#0a84ff" : undefined }}
-                  onClick={() => setShowSmtc((v) => !v)}
-                >
-                  <IconMediaGrid size={14} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="YouTube Music Panel"
-                  style={{ color: ytMusicOpen ? "#ff4444" : undefined }}
-                  onClick={() => void api.invoke("ytmusic:toggle", {})}
-                >
-                  <IconMusic size={14} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title="Settings"
-                  onClick={() => navigateActive("browzzer://settings")}
-                >
-                  <IconSettings size={15} />
-                </button>
-                <button
-                  className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
-                  title={focusMode ? "Exit Focus Mode (Ctrl+Shift+F)" : "Focus Mode (Ctrl+Shift+F)"}
-                  onClick={toggleFocusMode}
-                >
-                  <IconLeaf size={15} />
+                  <span
+                    className="rail-profile-avatar"
+                    style={{
+                      background: activeGoogleAccount?.avatarColor ?? "var(--accent-soft)",
+                      color: activeGoogleAccount ? "#ffffff" : "var(--text-primary)",
+                    }}
+                  >
+                    {activeGoogleAccount ? (
+                      (activeGoogleAccount.displayName || activeGoogleAccount.email)
+                        .slice(0, 1)
+                        .toUpperCase()
+                    ) : (
+                      <IconUser size={14} />
+                    )}
+                  </span>
+                  <span className="rail-profile-meta">
+                    <span className="rail-profile-name">
+                      {activeGoogleAccount?.displayName || "Browzzer Profile"}
+                    </span>
+                    <span className="rail-profile-sub">
+                      {activeGoogleAccount?.email || "Profile & Settings"}
+                    </span>
+                  </span>
+                  <span className="rail-profile-gear">
+                    <IconSettings size={14} />
+                  </span>
                 </button>
               </div>
             </>
@@ -4246,6 +4280,7 @@ export const App: React.FC = () => {
               notifications: "Notifications",
               "clipboard-read": "Clipboard",
               "display-capture": "Screen Sharing",
+              "idle-detection": "Activity Status",
               midi: "MIDI Devices",
             };
             return (
@@ -4295,6 +4330,75 @@ export const App: React.FC = () => {
             );
           })()}
 
+          {profileState.quickLoginPrompt && selectedQuickLoginAccount && !isIncognito && (
+            <div className="quick-login-banner">
+              <div className="quick-login-banner-left">
+                <span className="quick-login-google-badge">
+                  <IconGoogle size={16} />
+                </span>
+                <div className="quick-login-copy">
+                  <span className="quick-login-title">
+                    Sign in to{" "}
+                    <strong>
+                      {(() => {
+                        try {
+                          return new URL(profileState.quickLoginPrompt.origin).hostname;
+                        } catch {
+                          return profileState.quickLoginPrompt.origin;
+                        }
+                      })()}
+                    </strong>{" "}
+                    with Google
+                  </span>
+                  <span className="quick-login-sub">
+                    {profileState.quickLoginPrompt.hasGoogleSso
+                      ? "Google Sign-In detected on this page"
+                      : "Login form detected — quick-continue with your saved Google ID"}
+                  </span>
+                </div>
+              </div>
+              <div className="quick-login-actions">
+                {profileState.accounts.length > 1 && (
+                  <select
+                    className="quick-login-select"
+                    value={selectedQuickLoginAccount.id}
+                    aria-label="Choose saved Google account"
+                    onChange={(e) => setQuickLoginAccountId(e.target.value)}
+                  >
+                    {profileState.accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.email}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  className="pill-btn primary quick-continue-btn"
+                  onClick={() =>
+                    void api.invoke("profile:continue-with-google", {
+                      tabId: profileState.quickLoginPrompt?.tabId,
+                      accountId: selectedQuickLoginAccount.id,
+                    })
+                  }
+                >
+                  Continue with {selectedQuickLoginAccount.email}
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Dismiss for this site"
+                  aria-label="Dismiss quick Google sign-in"
+                  onClick={() =>
+                    void api.invoke("profile:dismiss-quick-login", {
+                      origin: profileState.quickLoginPrompt?.origin,
+                    })
+                  }
+                >
+                  <IconClose size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {vaultState.pendingSave && (
             <div className="vault-save-banner">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
@@ -4307,13 +4411,15 @@ export const App: React.FC = () => {
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   className="pill-btn primary"
+                  disabled={!vaultState.encryptionAvailable}
+                  title={vaultState.encryptionAvailable ? "Save using OS encryption" : "OS encryption is unavailable; password saving is disabled"}
                   onClick={() =>
                     void api.invoke("vault:save-pending", {
                       promptId: vaultState.pendingSave!.id,
                     })
                   }
                 >
-                  Save
+                  {vaultState.encryptionAvailable ? "Save" : "Encryption unavailable"}
                 </button>
                 <button
                   className="pill-btn"
@@ -4704,11 +4810,38 @@ export const App: React.FC = () => {
                                 extensions={extensions}
                                 installedApps={installedApps}
                                 workspaces={workspaces}
+                                updateState={updateState}
                                 browseTime={browseTime}
                                 vpnStatus={activeVpnStatus}
                                 isIncognito={isIncognito}
                                 onOpenDrawer={(d) => setActiveDrawer(d)}
                                 onExitIncognito={() => void api.invoke("incognito:close", {})}
+                                profileState={profileState}
+                                onAddGoogleAccount={(input) =>
+                                  api.invoke("profile:add-google", input)
+                                }
+                                onConnectGoogleInteractive={() =>
+                                  void api.invoke("profile:connect-google-interactive", {})
+                                }
+                                onSetActiveGoogleAccount={(accountId) =>
+                                  void api.invoke("profile:set-active", { accountId })
+                                }
+                                onRemoveGoogleAccount={(accountId) =>
+                                  void api.invoke("profile:remove", { accountId })
+                                }
+                                vaultEntries={vaultState.entries}
+                                vaultEncryptionAvailable={vaultState.encryptionAvailable}
+                                onDeleteVaultEntry={(entryId) =>
+                                  void api.invoke("vault:delete", { entryId })
+                                }
+                                onCopyVaultPassword={(entryId) =>
+                                  void api.invoke("vault:copy-password", { entryId })
+                                }
+                                onOpenMediaController={() => setShowSmtc((v) => !v)}
+                                smtcStatus={smtcState.status}
+                                ytMusicOpen={ytMusicOpen}
+                                onToggleYtMusic={() => void api.invoke("ytmusic:toggle", {})}
+                                onToggleFocusMode={toggleFocusMode}
                                 onNavigate={(u) =>
                                   void api.invoke("tabs:navigate", { tabId: paneTab.id, input: u })
                                 }
@@ -4815,6 +4948,22 @@ export const App: React.FC = () => {
                     isIncognito={isIncognito}
                     onOpenDrawer={(d) => setActiveDrawer(d)}
                     onExitIncognito={() => void api.invoke("incognito:close", {})}
+                    profileState={profileState}
+                    onAddGoogleAccount={(input) => api.invoke("profile:add-google", input)}
+                    onConnectGoogleInteractive={() =>
+                      void api.invoke("profile:connect-google-interactive", {})
+                    }
+                    onSetActiveGoogleAccount={(accountId) =>
+                      void api.invoke("profile:set-active", { accountId })
+                    }
+                    onRemoveGoogleAccount={(accountId) =>
+                      void api.invoke("profile:remove", { accountId })
+                    }
+                    onOpenMediaController={() => setShowSmtc((v) => !v)}
+                    smtcStatus={smtcState.status}
+                    ytMusicOpen={ytMusicOpen}
+                    onToggleYtMusic={() => void api.invoke("ytmusic:toggle", {})}
+                    onToggleFocusMode={toggleFocusMode}
                     onNavigate={navigateActive}
                     onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}
                     onSuggestSearch={async (q) => {

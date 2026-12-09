@@ -3,15 +3,26 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import type { BrowserSettings } from "../../../shared/types";
+import { streamWithFallback } from "../agent/fallback";
+import { ModelCooldownTracker } from "../agent/failureTaxonomy";
+import {
+  lighterEffort,
+  probeOllamaCapabilities,
+  resolveModelSpec,
+} from "../agent/modelCatalog";
+import {
+  collectStreamedTurn,
+  estimateConversationTokens,
+  streamProviderTurn,
+  type ConversationTurn,
+} from "../agent/models";
+import type {
+  StudioAnnotationMark,
+  StudioDocKind,
+  StudioDocumentState,
+} from "../ports";
 
-export type StudioDocKind =
-  | "pdf"
-  | "pptx"
-  | "docx"
-  | "markdown"
-  | "csv"
-  | "json"
-  | "text";
+export type { StudioAnnotationMark, StudioDocKind, StudioDocumentState };
 
 export interface StudioSlide {
   index: number;
@@ -37,29 +48,6 @@ export interface StudioDocumentPayload {
   slides?: StudioSlide[];
   docxBlocks?: StudioDocxBlock[];
   csvData?: { headers: string[]; rows: string[][] };
-}
-
-export interface StudioAnnotationMark {
-  id: string;
-  page: number; // 1-based page or slide index
-  tool: "highlight" | "pen" | "underline" | "rect" | "note";
-  color: string;
-  strokeWidth: number;
-  // Normalized 0..1 coordinates so annotations scale cleanly across zoom levels
-  points?: Array<{ x: number; y: number }>;
-  rect?: { x: number; y: number; w: number; h: number };
-  text?: string;
-  createdAt: number;
-}
-
-export interface StudioDocumentState {
-  source: string;
-  fileName: string;
-  kind: StudioDocKind;
-  lastOpenedAt: number;
-  bookmarkedPages: number[];
-  notes: string;
-  marks: StudioAnnotationMark[];
 }
 
 export const ALL_STUDIO_EXTENSIONS = new Set([
@@ -526,12 +514,16 @@ export interface StudioPageImage {
   base64: string;
 }
 
+const studioCooldowns = new ModelCooldownTracker();
+const studioOllamaContextCache = new Map<string, number>();
+
 export async function summarizeDocumentWithAi(
   ai: BrowserSettings["ai"],
   fileName: string,
   content: string,
   question?: string,
   pageImages?: StudioPageImage[],
+  signal?: AbortSignal,
 ): Promise<string> {
   const clipped = content.slice(0, 32000);
   const imgs = Array.isArray(pageImages) ? pageImages.slice(0, 4) : [];
@@ -543,84 +535,79 @@ export async function summarizeDocumentWithAi(
     ? `Document: "${fileName}"${visualNote}\n\nQuestion: ${question.trim()}\n\nExtracted Text:\n${clipped}`
     : `Summarize "${fileName}" cleanly in structured Markdown:${visualNote}\n1. **TL;DR** (2-3 sentences)\n2. **Key Takeaways** (bullet points)\n3. **Action Items / Notable Details** (if any)\n\nExtracted Text:\n${clipped}`;
 
-  if (ai.provider !== "ollama" && !ai.apiKey?.trim()) {
+  const hasBackupCredential = Boolean(
+    ai.backups?.some((b) => Boolean(b.apiKey?.trim()) || b.provider === "ollama"),
+  );
+  const localEndpointWithoutKey =
+    ai.provider === "ollama" || (ai.provider === "compatible" && Boolean(ai.baseUrl?.trim()));
+  if (!localEndpointWithoutKey && !ai.apiKey?.trim() && !hasBackupCredential) {
     throw new Error(
       `No API key configured for "${ai.provider}". Configure AI in browzzer://settings or use the instant Offline Summary.`,
     );
   }
 
-  if (ai.provider === "gemini") {
-    const model = ai.model?.trim() || "gemini-2.5-flash";
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey.trim())}`;
-    const parts: Array<Record<string, unknown>> = [{ text: userPrompt }];
-    for (const img of imgs) {
-      parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
-    }
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-      }),
-    });
-    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${await res.text()}`);
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    return data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") || "";
-  }
-
-  if (ai.provider === "anthropic") {
-    const endpoint = `${(ai.baseUrl || "https://api.anthropic.com").replace(/\/$/, "")}/v1/messages`;
-    const contentBlocks: Array<Record<string, unknown>> = imgs.map((img) => ({
-      type: "image",
-      source: { type: "base64", media_type: img.mimeType, data: img.base64 },
-    }));
-    contentBlocks.push({ type: "text", text: userPrompt });
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": ai.apiKey.trim(),
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: ai.model?.trim() || "claude-sonnet-4-20250514",
-        max_tokens: 1200,
-        messages: [{ role: "user", content: contentBlocks }],
-      }),
-    });
-    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}: ${await res.text()}`);
-    const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
-    return data.content?.map((c) => c.text ?? "").join("") || "";
-  }
-
-  const defaultBase =
-    ai.provider === "ollama" ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1";
-  const endpoint = `${(ai.baseUrl || defaultBase).replace(/\/$/, "")}/chat/completions`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (ai.apiKey?.trim()) headers.Authorization = `Bearer ${ai.apiKey.trim()}`;
-  const messageContent: unknown =
-    imgs.length > 0
-      ? [
-          { type: "text", text: userPrompt },
-          ...imgs.map((img) => ({
-            type: "image_url",
-            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
-          })),
-        ]
-      : userPrompt;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: ai.model?.trim() || (ai.provider === "ollama" ? "qwen2.5:7b" : "gpt-4o-mini"),
-      messages: [{ role: "user", content: messageContent }],
-    }),
-  });
-  if (!res.ok) throw new Error(`AI API HTTP ${res.status}: ${await res.text()}`);
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+  const primarySpec = resolveModelSpec(ai);
+  const routedAi: BrowserSettings["ai"] = {
+    ...ai,
+    effort: lighterEffort(primarySpec.efforts, ai.effort ?? "medium", "background"),
   };
-  return data.choices?.[0]?.message?.content || "";
+  const systemText =
+    "You are Browzzer Document Studio's concise technical summarizer. Extract key facts, structure answers in Markdown, and inspect any attached page snapshots accurately.";
+  const turns: ConversationTurn[] = [
+    {
+      role: "user",
+      text: userPrompt,
+      ...(imgs.length > 0
+        ? { images: imgs.map((img) => ({ mimeType: img.mimeType, data: img.base64 })) }
+        : {}),
+    },
+  ];
+  const estimatedTokens = estimateConversationTokens(systemText, turns);
+
+  const stream = streamWithFallback({
+    ai: routedAi,
+    needsImages: imgs.length > 0,
+    estimatedTokens,
+    cooldowns: studioCooldowns,
+    signal,
+    streamCandidate: async function* (candidate, attemptSignal) {
+      let effectiveSpec = candidate.spec;
+      if (candidate.config.provider === "ollama") {
+        const base =
+          candidate.config.baseUrl || candidate.spec.baseUrl || "http://127.0.0.1:11434";
+        const cacheKey = `${base}:${candidate.spec.id}`;
+        let cachedCtx = studioOllamaContextCache.get(cacheKey);
+        if (cachedCtx === undefined) {
+          const caps = await probeOllamaCapabilities(base, candidate.spec.id, attemptSignal);
+          if (caps.contextWindow) {
+            studioOllamaContextCache.set(cacheKey, caps.contextWindow);
+            cachedCtx = caps.contextWindow;
+          }
+          if (caps.images !== undefined) {
+            effectiveSpec = { ...effectiveSpec, images: caps.images };
+          }
+          if (caps.thinkingLevelMap) {
+            effectiveSpec = {
+              ...effectiveSpec,
+              compat: { ...effectiveSpec.compat, thinkingLevelMap: caps.thinkingLevelMap },
+            };
+          }
+        }
+        if (cachedCtx) {
+          effectiveSpec = { ...effectiveSpec, contextWindow: cachedCtx };
+        }
+      }
+      yield* streamProviderTurn({
+        ai: candidate.config,
+        spec: effectiveSpec,
+        systemText,
+        turns,
+        tools: [],
+        signal: attemptSignal,
+      });
+    },
+  });
+
+  const reply = await collectStreamedTurn(stream);
+  return reply.text;
 }

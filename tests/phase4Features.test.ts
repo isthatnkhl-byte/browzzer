@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   auditVaultPasswords,
@@ -9,7 +10,30 @@ import {
   generateTotpCode,
   parseTotpInput,
 } from "../electron/main/storage/vaultSecurity";
-import { VaultStore } from "../electron/main/storage/vaultStore";
+import { VaultStore, type VaultCipherAdapter } from "../electron/main/storage/vaultStore";
+
+function createTestVaultCipher(): VaultCipherAdapter {
+  const key = crypto.randomBytes(32);
+  return {
+    isAvailable: () => true,
+    encrypt(plain: string): string {
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+      const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      return Buffer.concat([iv, tag, enc]).toString("base64");
+    },
+    decrypt(blob: string): string {
+      const raw = Buffer.from(blob, "base64");
+      const iv = raw.subarray(0, 12);
+      const tag = raw.subarray(12, 28);
+      const body = raw.subarray(28);
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
+    },
+  };
+}
 import {
   extractDeepLinkTargetFromArgv,
   normalizeNeverSleepHost,
@@ -60,7 +84,15 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-v4-"));
     try {
-      const storeA = new VaultStore(tmpDir);
+      const failClosedStore = new VaultStore(tmpDir);
+      if (!failClosedStore.isEncryptionAvailable()) {
+        expect(() =>
+          failClosedStore.upsertEntry("ws-default", "https://github.com", "alice", "secret"),
+        ).toThrow(/OS encryption is unavailable/i);
+      }
+
+      const cipher = createTestVaultCipher();
+      const storeA = new VaultStore(tmpDir, { cipher });
       const entry = storeA.upsertEntry("ws-default", "https://github.com", "alice", "S3cur3!Github#2026");
       expect(storeA.setTotpSecret(entry.id, "JBSWY3DPEHPK3PXP")).toBe(true);
       const list = storeA.listEntries("ws-default");
@@ -72,7 +104,7 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
 
       const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-v4b-"));
       try {
-        const storeB = new VaultStore(tmpDirB);
+        const storeB = new VaultStore(tmpDirB, { cipher });
         const restored = storeB.importEncryptedBackup(backup, "top-secret-phrase", "ws-default");
         expect(restored.added).toBe(1);
         const entriesB = storeB.findForOrigin("ws-default", "https://github.com");
