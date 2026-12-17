@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Companion3D } from "./Companion3D";
 import {
   COMPANION_ANIMATION_SETS,
@@ -36,6 +37,8 @@ export const CompanionProfileModal: React.FC<CompanionProfileModalProps> = ({
 }) => {
   const [selectedVariant, setSelectedVariant] = useState<CompanionVariant>(activeVariant);
   const [previewAnim, setPreviewAnim] = useState<CompanionActivity>("idle");
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (open) {
@@ -48,28 +51,28 @@ export const CompanionProfileModal: React.FC<CompanionProfileModalProps> = ({
     if (!open) return;
     window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: true } }));
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: false } }));
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   const currentMeta =
     COMPANION_PRESETS.find((p) => p.id === selectedVariant) ?? COMPANION_PRESETS[0];
 
-  return (
+  const modalNode = (
     <div
       className="companion-profile-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Companion character profile"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) onCloseRef.current();
       }}
     >
       <div className="companion-profile-modal">
@@ -177,4 +180,9 @@ export const CompanionProfileModal: React.FC<CompanionProfileModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

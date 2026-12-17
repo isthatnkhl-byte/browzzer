@@ -975,26 +975,38 @@ export const App: React.FC = () => {
   }, [peekState.isOpen]);
 
   useEffect(() => {
+    let previewSeq = 0;
     const onModalOverlay = (ev: Event) => {
       const open = Boolean((ev as CustomEvent<{ open?: boolean }>).detail?.open);
       const prev = modalOverlayCountRef.current;
       const next = Math.max(0, prev + (open ? 1 : -1));
       modalOverlayCountRef.current = next;
       if (prev === 0 && next > 0) {
-        void api?.invoke("tabs:drag-preview-start", {}).then((res) => {
-          const thumbs = (res as { thumbnails?: Record<string, string> })?.thumbnails ?? {};
-          if (modalOverlayCountRef.current > 0) {
-            setModalBackdropThumbs(thumbs);
-          }
-        });
+        const seq = ++previewSeq;
+        void api
+          ?.invoke("tabs:drag-preview-start", {})
+          .then((res) => {
+            const thumbs = (res as { thumbnails?: Record<string, string> })?.thumbnails ?? {};
+            if (seq === previewSeq && modalOverlayCountRef.current > 0) {
+              setModalBackdropThumbs(thumbs);
+            }
+          })
+          .catch(() => {});
       } else if (prev > 0 && next === 0) {
+        previewSeq++;
         setModalBackdropThumbs(null);
-        void api?.invoke("tabs:drag-preview-end", {});
+        void api?.invoke("tabs:drag-preview-end", {}).catch(() => {});
       }
     };
     window.addEventListener("browzzer:modal-overlay", onModalOverlay);
     return () => {
+      previewSeq++;
       window.removeEventListener("browzzer:modal-overlay", onModalOverlay);
+      if (modalOverlayCountRef.current > 0) {
+        modalOverlayCountRef.current = 0;
+        setModalBackdropThumbs(null);
+        void api?.invoke("tabs:drag-preview-end", {}).catch(() => {});
+      }
     };
   }, []);
 

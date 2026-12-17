@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 
-// 0. Per-session Anti-Fingerprinting Shield injected synchronously into Main World before page scripts parse.
+// 0. Per-session Anti-Fingerprinting Shield & W3C WebMCP bridge injected synchronously into Main World before page scripts parse.
 try {
   const fpScript = ipcRenderer.sendSync("browzzer:get-fingerprint-script") as string;
   if (typeof fpScript === "string" && fpScript.length > 0) {
@@ -10,10 +10,30 @@ try {
   // Ignore if main handler is unavailable
 }
 
+try {
+  const webMcpScript = ipcRenderer.sendSync("browzzer:get-webmcp-script") as string;
+  if (typeof webMcpScript === "string" && webMcpScript.length > 0) {
+    void webFrame.executeJavaScript(webMcpScript, false).catch(() => {});
+  }
+} catch {
+  // Ignore if main handler is unavailable
+}
+
 // Web-tab preload: intentionally exposes zero main-process privileges or raw IPC.
 contextBridge.exposeInMainWorld("__browzzerWebTab", {
   isManagedWebTab: true,
 });
+
+// Top-frame-only vault / peek / autofill hooks below (subframes only receive fingerprint + WebMCP bridge above)
+const isTopFrame = (() => {
+  try {
+    return typeof window !== "undefined" && window === window.top;
+  } catch {
+    return false;
+  }
+})();
+
+function initTopFrameWebTabHooks(): void {
 
 // 1. Shift+Click Link Peek
 window.addEventListener(
@@ -546,3 +566,8 @@ ipcRenderer.on(
     }
   },
 );
+}
+
+if (isTopFrame) {
+  initTopFrameWebTabHooks();
+}

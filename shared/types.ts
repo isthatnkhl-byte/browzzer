@@ -620,6 +620,116 @@ export type AiEffortLevel =
   | "xhigh"
   | "max";
 
+export interface AiEffortOption {
+  value: AiEffortLevel;
+  label: string;
+  shortLabel: string;
+}
+
+export const AI_EFFORT_OPTIONS: readonly AiEffortOption[] = [
+  { value: "off", label: "Off", shortLabel: "Off" },
+  { value: "minimal", label: "Minimal", shortLabel: "Minimal" },
+  { value: "low", label: "Low", shortLabel: "Low" },
+  { value: "medium", label: "Medium", shortLabel: "Medium" },
+  { value: "high", label: "High", shortLabel: "High" },
+  { value: "xhigh", label: "Extra High", shortLabel: "XHigh" },
+  { value: "max", label: "Max", shortLabel: "Max" },
+];
+
+export interface AiModelPreset {
+  id: string;
+  label: string;
+}
+
+export const PROVIDER_MODEL_PRESETS: Record<AiProviderKind, readonly AiModelPreset[]> = {
+  gemini: [
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
+  ],
+  anthropic: [
+    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5" },
+    { id: "claude-opus-4-1", label: "Claude Opus 4.1" },
+    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+    { id: "claude-sonnet-4-0", label: "Claude Sonnet 4.0" },
+  ],
+  openai: [
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "gpt-4o", label: "GPT-4o" },
+    { id: "gpt-4o-mini", label: "GPT-4o Mini" },
+    { id: "o3-mini", label: "o3-mini" },
+  ],
+  openrouter: [
+    { id: "anthropic/claude-sonnet-4.5", label: "Claude Sonnet 4.5 (OpenRouter)" },
+    { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (OpenRouter)" },
+    { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro (OpenRouter)" },
+    { id: "openai/gpt-5", label: "GPT-5 (OpenRouter)" },
+    { id: "openai/gpt-4o-mini", label: "GPT-4o Mini (OpenRouter)" },
+    { id: "deepseek/deepseek-chat", label: "DeepSeek Chat (OpenRouter)" },
+  ],
+  groq: [
+    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile" },
+    { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant" },
+    { id: "mixtral-8x7b-32768", label: "Mixtral 8x7B" },
+  ],
+  ollama: [
+    { id: "llama3.2", label: "Llama 3.2" },
+    { id: "qwen2.5:14b", label: "Qwen 2.5 14B" },
+    { id: "qwen3:8b", label: "Qwen 3 8B" },
+    { id: "gemma3:12b", label: "Gemma 3 12B" },
+    { id: "mistral", label: "Mistral" },
+    { id: "deepseek-r1:8b", label: "DeepSeek R1 8B" },
+  ],
+  compatible: [
+    { id: "gpt-4o", label: "GPT-4o Compatible" },
+    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5 Compatible" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+  ],
+  "antigravity-cli": [
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5" },
+  ],
+  "claude-acp": [
+    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5" },
+    { id: "claude-opus-4-1", label: "Claude Opus 4.1" },
+    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+  ],
+  "codex-cli": [
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "gpt-4o", label: "GPT-4o" },
+    { id: "o3-mini", label: "o3-mini" },
+  ],
+  "gemini-cli": [
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+  ],
+  "opencode-cli": [
+    { id: "anthropic/claude-sonnet-4-5", label: "Claude Sonnet 4.5" },
+    { id: "openai/gpt-5", label: "GPT-5" },
+    { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  ],
+  "custom-cli": [
+    { id: "default", label: "CLI Default Model" },
+  ],
+};
+
+export function getModelPresetsForProvider(provider: AiProviderKind): readonly AiModelPreset[] {
+  return PROVIDER_MODEL_PRESETS[provider] ?? PROVIDER_MODEL_PRESETS.gemini;
+}
+
+export function getDefaultModelForProvider(provider: AiProviderKind): string {
+  const presets = PROVIDER_MODEL_PRESETS[provider];
+  if (presets && presets.length > 0) return presets[0]!.id;
+  return getCliAgentBotMeta(provider)?.defaultModel || "claude-sonnet-4-5";
+}
+
 export interface AiBackupModelConfig {
   provider: AiProviderKind;
   model: string;

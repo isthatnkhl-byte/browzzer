@@ -229,6 +229,12 @@ export function classifyStepCategory(name: string): ActionCategory | null {
     return "script";
   }
   if (
+    n === "tab_webmcp_list" ||
+    n === "tab_webmcp_call"
+  ) {
+    return "use_tab";
+  }
+  if (
     n === "external_mcp_call" ||
     n === "external_mcp_tools" ||
     n === "external_mcp_servers" ||
@@ -808,6 +814,19 @@ export function formatToolActionDisplay(
     const cmd = typeof tc.input?.command === "string" ? `/${tc.input.command.replace(/^\/+/, "")}` : "";
     return { label: cmd ? `Saved skill ${cmd}` : "Saved agent skill" };
   }
+  if (n === "tab_webmcp_list") {
+    return {
+      label: running ? "Discovering page WebMCP tools" : "Discovered WebMCP tools",
+      ...(host ? { targetPill: host } : {}),
+    };
+  }
+  if (n === "tab_webmcp_call") {
+    const tName = typeof tc.input?.toolName === "string" ? tc.input.toolName : "tool";
+    return {
+      label: `${running ? "Running" : "Ran"} WebMCP ${humanizeToolSlug(tName)}`,
+      ...(host ? { targetPill: host } : {}),
+    };
+  }
   if (n === "external_mcp_call") {
     const srv = typeof tc.input?.serverId === "string" ? tc.input.serverId.trim() : "External app";
     const toolName =
@@ -1108,6 +1127,8 @@ export function summarizePerformedTasks(
     "tab_scroll",
     "tab_press_key",
     "tab_run",
+    "tab_webmcp_list",
+    "tab_webmcp_call",
     "tab_evaluate",
     "tab_focus",
     "tab_download",

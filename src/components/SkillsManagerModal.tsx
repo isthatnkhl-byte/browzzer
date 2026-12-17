@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AgentSkillCategory, AgentSkillItem } from "../../shared/agentSkills";
 import { IconClose, IconPlus, IconTerminal } from "./Icons";
 
@@ -72,7 +73,7 @@ export const SkillsManagerModal: React.FC<{
     }
   };
 
-  return (
+  const modalNode = (
     <div
       className="skills-modal-backdrop"
       role="dialog"
@@ -230,4 +231,9 @@ export const SkillsManagerModal: React.FC<{
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

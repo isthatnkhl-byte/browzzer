@@ -76,9 +76,9 @@ export function extractTransportCause(error: unknown): string | undefined {
  * - Strips unsupported `$schema` / `$id` / `$defs` / `definitions` / `additionalProperties`
  */
 export function sanitizeGeminiParametersSchema(schema: unknown): Record<string, unknown> {
-  const walk = (node: unknown): unknown => {
+  const walk = (node: unknown, isRoot = false): unknown => {
     if (Array.isArray(node)) {
-      return node.map((item) => walk(item));
+      return node.map((item) => walk(item, false));
     }
     if (!node || typeof node !== "object") {
       return node;
@@ -105,13 +105,13 @@ export function sanitizeGeminiParametersSchema(schema: unknown): Record<string, 
       if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
         const propsOut: Record<string, unknown> = {};
         for (const [propKey, propVal] of Object.entries(v as Record<string, unknown>)) {
-          propsOut[propKey] = walk(propVal);
+          propsOut[propKey] = walk(propVal, false);
         }
         out.properties = propsOut;
         continue;
       }
       if (k === "items") {
-        const sanitizedItem = walk(v);
+        const sanitizedItem = walk(v, false);
         out.items =
           sanitizedItem &&
           typeof sanitizedItem === "object" &&
@@ -122,7 +122,7 @@ export function sanitizeGeminiParametersSchema(schema: unknown): Record<string, 
         continue;
       }
       if (k === "anyOf" || k === "oneOf" || k === "allOf") {
-        out[k] = walk(v);
+        out[k] = walk(v, false);
         continue;
       }
       if (k === "enum" && Array.isArray(v)) {
@@ -159,12 +159,29 @@ export function sanitizeGeminiParametersSchema(schema: unknown): Record<string, 
         out.items = { ...(itemsObj ?? {}), type: "string" };
       }
     }
+    if (out.type === "object" && !isRoot) {
+      const propsObj =
+        out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)
+          ? (out.properties as Record<string, unknown>)
+          : null;
+      if (!propsObj || Object.keys(propsObj).length === 0) {
+        out.properties = {
+          _: {
+            type: "string",
+            description:
+              typeof out.description === "string" && out.description.trim()
+                ? out.description.trim()
+                : "Optional structured field value.",
+          },
+        };
+      }
+    }
     if (!out.type && !out.anyOf && !out.oneOf && !out.allOf && Object.keys(out).length === 0) {
       out.type = "string";
     }
     return out;
   };
-  const sanitized = walk(schema);
+  const sanitized = walk(schema, true);
   return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
     ? (sanitized as Record<string, unknown>)
     : { type: "object", properties: {} };
@@ -326,12 +343,14 @@ export function estimateConversationTokens(
 export function buildGeminiContents(
   turns: ConversationTurn[],
 ): Array<{ role: "user" | "model"; parts: unknown[] }> {
-  return turns.map((t) => {
+  const mapped: Array<{ role: "user" | "model"; parts: unknown[] }> = [];
+  for (const t of turns) {
     if (t.role === "assistant" && t.rawGeminiParts?.length) {
-      return {
+      mapped.push({
         role: "model",
         parts: t.rawGeminiParts,
-      };
+      });
+      continue;
     }
 
     const parts: unknown[] = [];
@@ -352,7 +371,7 @@ export function buildGeminiContents(
           ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
         });
       }
-    } else {
+    } else if (t.text) {
       parts.push({ text: t.text });
     }
     if (t.screenshotBase64) {
@@ -367,11 +386,15 @@ export function buildGeminiContents(
         });
       }
     }
-    return {
+    if (parts.length === 0) {
+      parts.push({ text: " " });
+    }
+    mapped.push({
       role: t.role === "assistant" ? "model" : "user",
       parts,
-    };
-  });
+    });
+  }
+  return mapped;
 }
 
 /**
@@ -1122,6 +1145,39 @@ export async function* streamOpenAiChatTurn(opts: {
   }
 }
 
+export function buildGeminiThinkingConfig(
+  modelId: string,
+  effort: AiProviderConfig["effort"],
+): { thinkingBudget: number; includeThoughts: boolean } | undefined {
+  const lower = modelId.toLowerCase();
+  // Older Gemini 1.x / 2.0 Flash (non-thinking-preview) reject thinkingConfig with 400 INVALID_ARGUMENT.
+  if (/^gemini-(?:1\.|2\.0-)/.test(lower) && !lower.includes("thinking")) {
+    return undefined;
+  }
+
+  const normalizedEffort = effort ?? "medium";
+  const thinkingBudgets: Record<string, number> = {
+    off: 0,
+    minimal: 0,
+    low: 1024,
+    medium: -1,
+    high: 8192,
+    xhigh: 16384,
+    max: 24576,
+  };
+  let budget = thinkingBudgets[normalizedEffort] ?? -1;
+
+  // Gemini 2.5 Pro requires thinking mode (minimum budget 128; 0 triggers 400 INVALID_ARGUMENT).
+  if (lower.includes("2.5-pro") && budget === 0) {
+    budget = 128;
+  }
+
+  return {
+    thinkingBudget: budget,
+    includeThoughts: normalizedEffort !== "off",
+  };
+}
+
 /**
  * Streams Google Gemini `:streamGenerateContent?alt=sse` chunks while preserving
  * every `thought` flag and `thoughtSignature` verbatim in `rawGeminiParts`.
@@ -1142,83 +1198,96 @@ export async function* streamGeminiTurn(opts: {
   const watchdog = createStreamWatchdog(false, opts.signal, opts.timeouts);
   const baseOrigin = (opts.ai.baseUrl || opts.spec.baseUrl || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
   const endpoint = `${baseOrigin}/v1beta/models/${encodeURIComponent(opts.spec.id)}:streamGenerateContent?alt=sse`;
-  const combinedSystem = [opts.systemText, opts.ownerContextText, opts.systemDynamicSuffix]
-    .filter(Boolean)
-    .join("\n");
+  const combinedSystem =
+    [opts.systemText, opts.ownerContextText, opts.systemDynamicSuffix]
+      .filter(Boolean)
+      .join("\n")
+      .trim() || "Follow instructions and use declared tools accurately.";
   const contents = buildGeminiContents(portableToolCallIds(opts.turns, opts.spec.id));
   const secrets = opts.ai.apiKey ? [opts.ai.apiKey, encodeURIComponent(opts.ai.apiKey)] : [];
   let phase: "request" | "response" | "stream" = "request";
   let responseStatus: number | undefined;
   let transportCause: string | undefined;
 
-  // Leave lightweight turns on native dynamic thinking (-1) so the model does not waste
-  // seconds generating forced thought tokens on straightforward tool calls.
-  const thinkingBudgets: Record<string, number> = {
-    off: 0,
-    minimal: 0,
-    low: 1024,
-    medium: -1,
-    high: 8192,
-    xhigh: 16384,
-    max: 24576,
+  const functionDeclarations = opts.tools.map((d) => {
+    const sanitized = sanitizeGeminiParametersSchema(d.parameters);
+    const props =
+      sanitized.properties && typeof sanitized.properties === "object"
+        ? (sanitized.properties as Record<string, unknown>)
+        : {};
+    const hasProps = Object.keys(props).length > 0;
+    return {
+      name: d.name,
+      description: d.description,
+      ...(hasProps ? { parameters: sanitized } : {}),
+    };
+  });
+
+  const buildPayload = (includeThinking: boolean): Record<string, unknown> => {
+    const thinkingCfg = includeThinking
+      ? buildGeminiThinkingConfig(opts.spec.id, opts.ai.effort)
+      : undefined;
+    return {
+      systemInstruction: { parts: [{ text: combinedSystem }] },
+      contents,
+      ...(thinkingCfg
+        ? {
+            generationConfig: {
+              thinkingConfig: thinkingCfg,
+            },
+          }
+        : {}),
+      ...(functionDeclarations.length > 0
+        ? {
+            tools: [{ functionDeclarations }],
+          }
+        : {}),
+    };
   };
 
-  try {
-    watchdog.arm(false);
-    const res = await fetchImpl(endpoint, {
+  const sendGeminiRequest = async (includeThinking: boolean) =>
+    fetchImpl(endpoint, {
       method: "POST",
       redirect: "error",
       headers: {
         "Content-Type": "application/json",
         ...(opts.ai.apiKey ? { "x-goog-api-key": opts.ai.apiKey } : {}),
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: combinedSystem }] },
-        contents,
-        ...(opts.ai.effort === "off"
-          ? {
-              generationConfig: {
-                thinkingConfig: {
-                  thinkingBudget: 0,
-                  includeThoughts: false,
-                },
-              },
-            }
-          : (() => {
-              const budget = thinkingBudgets[opts.ai.effort ?? "medium"] ?? -1;
-              return {
-                generationConfig: {
-                  thinkingConfig: {
-                    thinkingBudget: budget,
-                    includeThoughts: true,
-                  },
-                },
-              };
-            })()),
-        tools: [
-          {
-            functionDeclarations: opts.tools.map((d) => ({
-              name: d.name,
-              description: d.description,
-              parameters: sanitizeGeminiParametersSchema(d.parameters),
-            })),
-          },
-        ],
-      }),
+      body: JSON.stringify(buildPayload(includeThinking)),
       signal: watchdog.signal,
     }).catch((err: unknown) => {
       transportCause = extractTransportCause(err);
       throw err;
     });
+
+  try {
+    watchdog.arm(false);
+    const sentThinking = Boolean(buildGeminiThinkingConfig(opts.spec.id, opts.ai.effort));
+    let res = await sendGeminiRequest(true);
     phase = "response";
     responseStatus = res.status;
 
     if (!res.ok) {
-      throw toModelRequestError(
-        `Gemini API HTTP ${res.status}: ${await res.text()} [request phase: ${phase}]`,
-        false,
-        secrets,
-      );
+      let errText = await res.text();
+      if (
+        res.status === 400 &&
+        sentThinking &&
+        /INVALID_ARGUMENT|thinking|invalid argument/i.test(errText)
+      ) {
+        // Retry once cleanly without generationConfig.thinkingConfig for newer/strict Gemini endpoints
+        res = await sendGeminiRequest(false);
+        responseStatus = res.status;
+        if (!res.ok) {
+          errText = await res.text();
+        }
+      }
+      if (!res.ok) {
+        throw toModelRequestError(
+          `Gemini API HTTP ${res.status}: ${errText} [request phase: ${phase}]`,
+          false,
+          secrets,
+        );
+      }
     }
     if (!res.body) {
       throw toModelRequestError(

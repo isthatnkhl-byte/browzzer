@@ -475,6 +475,21 @@ export function ensureSessionHooks(
   initializedSessions.add(targetSession);
   if (partitionKey) initializedPartitions.add(partitionKey);
 
+  // Register WebMCP frame-level preload across main frames & nested iframes on HTTP(S) pages
+  try {
+    const framePreloadPath = path.join(__dirname, "../../preload/webMcpFramePreload.js");
+    if (typeof targetSession.registerPreloadScript === "function" && fs.existsSync(framePreloadPath)) {
+      targetSession.registerPreloadScript({
+        id: "browzzer-webmcp-frame",
+        type: "frame",
+        filePath: framePreloadPath,
+        matches: ["http://*/*", "https://*/*"],
+      });
+    }
+  } catch {
+    // Ignore duplicate registration or test-mock session without registerPreloadScript
+  }
+
   // Attach adblocker
   opts.adblock.attachToSession(targetSession, opts.uiShellWcId);
 

@@ -21,6 +21,29 @@ function readIsDarkTheme(): boolean {
   return document.documentElement.getAttribute('data-theme') !== 'light';
 }
 
+class Companion3DBoundary extends React.Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { fallback: React.ReactNode; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  override componentDidCatch(): void {
+    // Graceful degrade to 2D fallback instead of crashing host view
+  }
+
+  override render(): React.ReactNode {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
 export const Companion3D: React.FC<Companion3DProps> = React.memo(
   ({
     variant,
@@ -124,43 +147,47 @@ export const Companion3D: React.FC<Companion3DProps> = React.memo(
       handleRef.current?.setDrag(dragState.current.curYaw, dragState.current.curPitch, false);
     };
 
+    const fallbackNode = (
+      <div
+        className={`companion-3d-fallback ${className}`.trim()}
+        aria-label={label || 'Browzzer 3D Companion'}
+        onClick={onAvatarClick}
+      >
+        <span className="companion-3d-fallback-mark" />
+      </div>
+    );
+
     if (fallback) {
-      return (
-        <div
-          className={`companion-3d-fallback ${className}`.trim()}
-          aria-label={label || 'Browzzer 3D Companion'}
-          onClick={onAvatarClick}
-        >
-          <span className="companion-3d-fallback-mark" />
-        </div>
-      );
+      return fallbackNode;
     }
 
     return (
-      <canvas
-        ref={canvasRef}
-        className={`companion-3d-canvas ${interactive ? 'is-interactive' : ''} ${className}`.trim()}
-        aria-label={label || 'Browzzer 3D Companion'}
-        onPointerEnter={interactive ? () => handleRef.current?.setHover(true) : undefined}
-        onPointerLeave={
-          interactive
-            ? () => {
-                handleRef.current?.setHover(false);
-                if (dragState.current.dragging) {
-                  dragState.current.dragging = false;
-                  handleRef.current?.setDrag(
-                    dragState.current.curYaw,
-                    dragState.current.curPitch,
-                    false
-                  );
+      <Companion3DBoundary fallback={fallbackNode}>
+        <canvas
+          ref={canvasRef}
+          className={`companion-3d-canvas ${interactive ? 'is-interactive' : ''} ${className}`.trim()}
+          aria-label={label || 'Browzzer 3D Companion'}
+          onPointerEnter={interactive ? () => handleRef.current?.setHover(true) : undefined}
+          onPointerLeave={
+            interactive
+              ? () => {
+                  handleRef.current?.setHover(false);
+                  if (dragState.current.dragging) {
+                    dragState.current.dragging = false;
+                    handleRef.current?.setDrag(
+                      dragState.current.curYaw,
+                      dragState.current.curPitch,
+                      false
+                    );
+                  }
                 }
-              }
-            : undefined
-        }
-        onPointerDown={interactive ? handlePointerDown : undefined}
-        onPointerMove={interactive ? handlePointerMove : undefined}
-        onPointerUp={interactive ? handlePointerUp : undefined}
-      />
+              : undefined
+          }
+          onPointerDown={interactive ? handlePointerDown : undefined}
+          onPointerMove={interactive ? handlePointerMove : undefined}
+          onPointerUp={interactive ? handlePointerUp : undefined}
+        />
+      </Companion3DBoundary>
     );
   }
 );

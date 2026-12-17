@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CLI_AGENT_BOT_PRESETS,
-  getCliAgentBotMeta,
+  getDefaultModelForProvider,
+  getModelPresetsForProvider,
   type BrowserSettings,
   type ChatAttachmentSummary,
   type ChatLoopState,
@@ -35,14 +36,8 @@ import {
   AttachmentBadgeList,
   useChatAttachments,
 } from "./ChatAttachmentBar";
-import {
-  AppMentionComposerPopup,
-  applyAtMention,
-  detectAtMention,
-  useConnectedMcpApps,
-  type AtMentionMatch,
-  type ConnectedAppSummary,
-} from "./AppMentionComposerPopup";
+import { AppMentionComposerPopup, applyAtMention, detectAtMention, useConnectedMcpApps, type AtMentionMatch, type ConnectedAppSummary } from "./AppMentionComposerPopup";
+import { EffortSelectPill, ModelPresetSelect } from "./AiModelControls";
 import { CompanionProfileModal } from "./CompanionProfileModal";
 import { CompanionSlot } from "./CompanionSlot";
 import { COMPANION_PRESETS, type CompanionVariant } from "../three/companionModels";
@@ -404,6 +399,8 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
     }
   };
 
+  const closeProfileModal = useCallback(() => setProfileOpen(false), []);
+
   const renderModelSelector = () => (
     <div className="studio-model-pill">
       <IconBot size={13} />
@@ -413,12 +410,13 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
         value={settings.ai.provider}
         onChange={(e) => {
           const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
-          const cliMeta = getCliAgentBotMeta(nextProvider);
+          const presets = getModelPresetsForProvider(nextProvider);
+          const keepModel = presets.some((p) => p.id === settings.ai.model.trim());
           onUpdateSettings({
             ai: {
               ...settings.ai,
               provider: nextProvider,
-              ...(cliMeta ? { model: cliMeta.defaultModel } : {}),
+              model: keepModel ? settings.ai.model : getDefaultModelForProvider(nextProvider),
             },
           });
         }}
@@ -428,6 +426,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
           <option value="openai">OpenAI</option>
           <option value="gemini">Google Gemini</option>
           <option value="openrouter">OpenRouter</option>
+          <option value="groq">Groq</option>
           <option value="ollama">Ollama Local</option>
           <option value="compatible">OpenAI-Compatible</option>
         </optgroup>
@@ -440,9 +439,19 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
         </optgroup>
       </select>
       <span className="studio-model-sep">/</span>
-      <span className="studio-model-name" title={settings.ai.model}>
-        {settings.ai.model || "default"}
-      </span>
+      <ModelPresetSelect
+        provider={settings.ai.provider}
+        value={settings.ai.model}
+        bare
+        className="studio-select-bare"
+        selectStyle={{ maxWidth: 185 }}
+        ariaLabel="Active AI model preset"
+        onChange={(model) =>
+          onUpdateSettings({
+            ai: { ...settings.ai, model },
+          })
+        }
+      />
     </div>
   );
 
@@ -671,6 +680,14 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                     })
                   }
                 />
+                <EffortSelectPill
+                  value={settings.ai.effort}
+                  onChange={(effort) =>
+                    onUpdateSettings({
+                      ai: { ...settings.ai, effort },
+                    })
+                  }
+                />
               </div>
 
               <button
@@ -878,6 +895,15 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                     })
                   }
                 />
+                <EffortSelectPill
+                  compact
+                  value={settings.ai.effort}
+                  onChange={(effort) =>
+                    onUpdateSettings({
+                      ai: { ...settings.ai, effort },
+                    })
+                  }
+                />
                 {webTabs.length > 0 && (
                   <span className="studio-dock-target">
                     Page: {(targetTab?.title || targetTab?.url || "None").slice(0, 28)}
@@ -931,7 +957,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
       <CompanionProfileModal
         open={profileOpen}
         activeVariant={companionVariant}
-        onClose={() => setProfileOpen(false)}
+        onClose={closeProfileModal}
       />
 
       <SkillsManagerModal

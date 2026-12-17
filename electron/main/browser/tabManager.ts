@@ -43,6 +43,7 @@ import {
   samePageControl,
 } from "../core/driveStateMachine";
 import { TabOperationsGuard } from "../core/tabOperations";
+import { installWebMcpOnWebContents } from "./webMcp";
 import { TabListenerService, type TabListener } from "../core/tabListenerService";
 import { WITHOUT_PASSKEYS_SCRIPT } from "../network/ssrfGuard";
 import { extractSiteExceptionKey, type AdblockEngine } from "./adblockEngine";
@@ -416,6 +417,7 @@ export class TabRuntime {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: true,
         sandbox: true,
         spellcheck: true,
         preload: this.preloadPath,
@@ -1868,6 +1870,7 @@ export class TabRuntime {
 
     wc.on("did-finish-load", () => {
       if (!this.isInternalPage() && !this.errorInfo) {
+        void installWebMcpOnWebContents(wc);
         probeDomFavicons();
         this.applyMobileEmulation();
         if (resolveEffectiveControlMode(this.pageControl) !== "human") {
@@ -2081,6 +2084,7 @@ export class TabPoolManager {
   private tabGroups: TabGroupRecord[] = [];
   private activeGroupId: string | null = null;
   private dragPreviewHidden = false;
+  private dragPreviewSeq = 0;
   private activeCompanionVariant = "mira";
   private companionFramesByVariant = new Map<string, Record<string, string[]>>();
   private overlayCallbacks?: {
@@ -2790,6 +2794,7 @@ export class TabPoolManager {
   }
 
   async startDragPreview(): Promise<{ thumbnails: Record<string, string> }> {
+    const seq = ++this.dragPreviewSeq;
     const thumbnails: Record<string, string> = {};
     const visibleIds = new Set<string>();
     if (this.groupedTabIds.length >= 2) {
@@ -2802,12 +2807,17 @@ export class TabPoolManager {
       [...visibleIds].map(async (id) => {
         const tab = this.tabs.get(id);
         if (!tab || tab.isInternalPage()) return;
-        const dataUrl = await tab.capturePreview({ force: true });
+        const dataUrl = await tab.capturePreview({ force: true }).catch(() => null);
         if (dataUrl) {
           thumbnails[id] = dataUrl;
         }
       }),
     );
+
+    // Abort hiding views if endDragPreview() (or another start) superseded this request.
+    if (seq !== this.dragPreviewSeq) {
+      return { thumbnails: {} };
+    }
 
     this.dragPreviewHidden = true;
     this.relayout();
@@ -2815,6 +2825,7 @@ export class TabPoolManager {
   }
 
   endDragPreview(): void {
+    this.dragPreviewSeq++;
     if (!this.dragPreviewHidden) return;
     this.dragPreviewHidden = false;
     this.relayout();

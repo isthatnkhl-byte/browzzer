@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { MUTATING_TAB_STEPS, planToolCallExecutionLanes } from "../electron/main/agent/aiLoop";
 import { systemPrompt } from "../electron/main/agent/prompt";
+import {
+  AI_EFFORT_OPTIONS,
+  getDefaultModelForProvider,
+  getModelPresetsForProvider,
+} from "../shared/types";
 
 describe("Ordered same-tab UI batching & speed optimizations", () => {
   it("groups ordered UI actions on the same tab into one sequential lane and skips intermediate preview refreshes", () => {
@@ -66,5 +71,26 @@ describe("Ordered same-tab UI batching & speed optimizations", () => {
     expect(full1).toBe(full2);
     expect(full1).toContain("chain multiple ordered tool calls in a single turn array");
     expect(compact).toContain("Chain multiple already-visible same-page UI steps in exact order");
+  });
+
+  it("exposes preset model catalogs (including gemini-3.5-flash-lite & gemini-4-hydrogen) and effort levels", () => {
+    const geminiIds = getModelPresetsForProvider("gemini").map((m) => m.id);
+    expect(geminiIds).toContain("gemini-3.5-flash-lite");
+    expect(geminiIds).toContain("gemini-4-hydrogen");
+
+    const agyIds = getModelPresetsForProvider("antigravity-cli").map((m) => m.id);
+    expect(agyIds).toContain("gemini-4-hydrogen");
+    expect(agyIds).toContain("gemini-3.5-flash-lite");
+
+    expect(getDefaultModelForProvider("gemini")).toBe("gemini-3.5-flash-lite");
+    expect(AI_EFFORT_OPTIONS.map((o) => o.value)).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
   });
 });

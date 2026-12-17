@@ -482,9 +482,13 @@ class SharedCompanionRendererPool {
         vp.camera = null;
         vp.keyLight = null;
         vp.ambientLight = null;
-        if (vp.visible) {
-          this.ensureViewportScene(vp);
-          this.wakeLoop();
+        if (vp.visible && vp.cssWidth >= 4 && vp.cssHeight >= 4) {
+          try {
+            this.ensureViewportScene(vp);
+            this.wakeLoop();
+          } catch {
+            vp.visible = false;
+          }
         }
       },
       dispose: () => {
@@ -606,69 +610,72 @@ class SharedCompanionRendererPool {
     this.viewports.forEach((vp) => {
       if (!vp.visible) return;
       if (vp.cssWidth < 4 || vp.cssHeight < 4) return;
+      try {
+        this.ensureViewportScene(vp);
+        if (!vp.built || !vp.scene || !vp.camera || !vp.ambientLight || !vp.keyLight) return;
 
-      this.ensureViewportScene(vp);
-      if (!vp.built || !vp.scene || !vp.camera || !vp.ambientLight || !vp.keyLight) return;
+        renderedAny = true;
 
-      renderedAny = true;
+        const targetW = Math.min(Math.max(Math.round(vp.cssWidth * maxDpr), 4), MAX_BUFFER_DIM);
+        const targetH = Math.min(Math.max(Math.round(vp.cssHeight * maxDpr), 4), MAX_BUFFER_DIM);
 
-      const targetW = Math.min(Math.max(Math.round(vp.cssWidth * maxDpr), 4), MAX_BUFFER_DIM);
-      const targetH = Math.min(Math.max(Math.round(vp.cssHeight * maxDpr), 4), MAX_BUFFER_DIM);
+        if (vp.canvas.width !== targetW || vp.canvas.height !== targetH) {
+          vp.canvas.width = targetW;
+          vp.canvas.height = targetH;
+          vp.width = targetW;
+          vp.height = targetH;
+          vp.camera.aspect = targetW / targetH;
+          vp.camera.updateProjectionMatrix();
+        }
 
-      if (vp.canvas.width !== targetW || vp.canvas.height !== targetH) {
-        vp.canvas.width = targetW;
-        vp.canvas.height = targetH;
-        vp.width = targetW;
-        vp.height = targetH;
-        vp.camera.aspect = targetW / targetH;
-        vp.camera.updateProjectionMatrix();
+        if (targetW > this.currentBufferW || targetH > this.currentBufferH) {
+          this.currentBufferW = Math.min(Math.max(this.currentBufferW, targetW), MAX_BUFFER_DIM);
+          this.currentBufferH = Math.min(Math.max(this.currentBufferH, targetH), MAX_BUFFER_DIM);
+          this.renderer!.setSize(this.currentBufferW, this.currentBufferH, false);
+        }
+
+        const localX = THREE.MathUtils.clamp((mousePxX - vp.centerX) / Math.max(w * 0.35, 220), -1, 1);
+        const localY = THREE.MathUtils.clamp(-(mousePxY - vp.centerY) / Math.max(h * 0.35, 220), -1, 1);
+
+        updateCompanionAnimation(
+          vp.built.rig,
+          elapsed,
+          delta,
+          localX,
+          localY,
+          vp.targetYaw,
+          vp.targetPitch,
+          vp.isHovered,
+          this.reducedMotion
+        );
+
+        const hGlow = vp.built.rig.hoverAmount;
+        const baseAmbient = vp.isDark ? 0.58 : 0.62;
+        const baseKey = vp.isDark ? 0.92 : 0.88;
+        vp.ambientLight.intensity = baseAmbient + hGlow * 0.15;
+        vp.keyLight.intensity = baseKey + hGlow * 0.16;
+
+        this.renderer!.setViewport(0, 0, targetW, targetH);
+        this.renderer!.setScissor(0, 0, targetW, targetH);
+        this.renderer!.clear();
+        this.renderer!.render(vp.scene, vp.camera);
+
+        const srcY = this.currentBufferH - targetH;
+        vp.ctx2d.clearRect(0, 0, targetW, targetH);
+        vp.ctx2d.drawImage(
+          this.renderer!.domElement,
+          0,
+          srcY,
+          targetW,
+          targetH,
+          0,
+          0,
+          targetW,
+          targetH
+        );
+      } catch {
+        vp.visible = false;
       }
-
-      if (targetW > this.currentBufferW || targetH > this.currentBufferH) {
-        this.currentBufferW = Math.min(Math.max(this.currentBufferW, targetW), MAX_BUFFER_DIM);
-        this.currentBufferH = Math.min(Math.max(this.currentBufferH, targetH), MAX_BUFFER_DIM);
-        this.renderer!.setSize(this.currentBufferW, this.currentBufferH, false);
-      }
-
-      const localX = THREE.MathUtils.clamp((mousePxX - vp.centerX) / Math.max(w * 0.35, 220), -1, 1);
-      const localY = THREE.MathUtils.clamp(-(mousePxY - vp.centerY) / Math.max(h * 0.35, 220), -1, 1);
-
-      updateCompanionAnimation(
-        vp.built.rig,
-        elapsed,
-        delta,
-        localX,
-        localY,
-        vp.targetYaw,
-        vp.targetPitch,
-        vp.isHovered,
-        this.reducedMotion
-      );
-
-      const hGlow = vp.built.rig.hoverAmount;
-      const baseAmbient = vp.isDark ? 0.58 : 0.62;
-      const baseKey = vp.isDark ? 0.92 : 0.88;
-      vp.ambientLight.intensity = baseAmbient + hGlow * 0.15;
-      vp.keyLight.intensity = baseKey + hGlow * 0.16;
-
-      this.renderer!.setViewport(0, 0, targetW, targetH);
-      this.renderer!.setScissor(0, 0, targetW, targetH);
-      this.renderer!.clear();
-      this.renderer!.render(vp.scene, vp.camera);
-
-      const srcY = this.currentBufferH - targetH;
-      vp.ctx2d.clearRect(0, 0, targetW, targetH);
-      vp.ctx2d.drawImage(
-        this.renderer!.domElement,
-        0,
-        srcY,
-        targetW,
-        targetH,
-        0,
-        0,
-        targetW,
-        targetH
-      );
     });
 
     if (renderedAny || this.hasAnyVisibleViewport()) {

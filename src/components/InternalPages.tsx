@@ -4,8 +4,11 @@ import {
   type SearchSuggestionItem,
 } from "../../shared/searchSuggestions";
 import {
+  AI_EFFORT_OPTIONS,
   CLI_AGENT_BOT_PRESETS,
   getCliAgentBotMeta,
+  getDefaultModelForProvider,
+  getModelPresetsForProvider,
   isCliAgentProviderId,
   type AdblockStats,
   type BookmarkRecord,
@@ -32,6 +35,7 @@ import {
   type Workspace,
 } from "../../shared/types";
 import type { SavableLoginSummary } from "../../shared/browserHandoff";
+import { ModelPresetSelect } from "./AiModelControls";
 import {
   IconAppWindow,
   IconArrowRight,
@@ -1699,12 +1703,18 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     value={settings.ai.provider}
                     onChange={(e) => {
                       const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
-                      const cliMeta = getCliAgentBotMeta(nextProvider);
+                      const providerPresets = getModelPresetsForProvider(nextProvider);
+                      const keepCurrent = providerPresets.some(
+                        (p) => p.id === settings.ai.model.trim(),
+                      );
+                      const nextModel = keepCurrent
+                        ? settings.ai.model
+                        : getDefaultModelForProvider(nextProvider);
                       onUpdateSettings({
                         ai: {
                           ...settings.ai,
                           provider: nextProvider,
-                          ...(cliMeta ? { model: cliMeta.defaultModel } : {}),
+                          model: nextModel,
                         },
                       });
                     }}
@@ -1727,26 +1737,39 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     </optgroup>
                   </select>
                 </SettingsRow>
-                <SettingsRow title="Model Identifier">
-                  <input
-                    className="field-input settings-control-field"
+                <SettingsRow
+                  title="Model Preset"
+                  description="Choose a preconfigured model or switch to custom model ID."
+                >
+                  <ModelPresetSelect
+                    provider={settings.ai.provider}
                     value={settings.ai.model}
-                    onChange={(e) =>
-                      onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })
+                    onChange={(model) =>
+                      onUpdateSettings({ ai: { ...settings.ai, model } })
                     }
+                    className="field-select settings-control-field"
+                    ariaLabel="Primary model preset"
                   />
                 </SettingsRow>
                 <SettingsRow
                   title="Fast Background Model"
                   description="Optional lightweight model for memory & compaction steps."
                 >
-                  <input
-                    className="field-input settings-control-field"
-                    placeholder="e.g. claude-haiku-4-5 or gpt-4o-mini"
+                  <ModelPresetSelect
+                    provider={settings.ai.provider}
                     value={settings.ai.fastModel ?? ""}
-                    onChange={(e) =>
-                      onUpdateSettings({ ai: { ...settings.ai, fastModel: e.target.value } })
+                    onChange={(fastModel) =>
+                      onUpdateSettings({ ai: { ...settings.ai, fastModel } })
                     }
+                    includeEmptyOption
+                    emptyOptionLabel="Use primary model (default)"
+                    extraPresets={[
+                      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+                      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+                      { id: "gpt-4o-mini", label: "GPT-4o Mini" },
+                    ]}
+                    className="field-select settings-control-field"
+                    ariaLabel="Fast background model preset"
                   />
                 </SettingsRow>
                 <SettingsRow
@@ -1765,13 +1788,11 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                       })
                     }
                   >
-                    <option value="off">Off</option>
-                    <option value="minimal">Minimal</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">Extra High</option>
-                    <option value="max">Max</option>
+                    {AI_EFFORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </SettingsRow>
                 <SettingsRow title="Custom Base URL (Optional)">
@@ -1844,10 +1865,16 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                               style={{ width: 130 }}
                               value={backup.provider}
                               onChange={(e) => {
+                                const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
                                 const next = [...(settings.ai.backups ?? [])];
+                                const presets = getModelPresetsForProvider(nextProvider);
+                                const keepModel = presets.some((p) => p.id === backup.model.trim());
                                 next[idx] = {
                                   ...backup,
-                                  provider: e.target.value as BrowserSettings["ai"]["provider"],
+                                  provider: nextProvider,
+                                  model: keepModel
+                                    ? backup.model
+                                    : getDefaultModelForProvider(nextProvider),
                                 };
                                 onUpdateSettings({ ai: { ...settings.ai, backups: next } });
                               }}
@@ -1865,16 +1892,15 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                                 </option>
                               ))}
                             </select>
-                            <input
-                              className="field-input"
-                              style={{ flex: 1 }}
-                              placeholder="Backup model"
+                            <ModelPresetSelect
+                              provider={backup.provider}
                               value={backup.model}
-                              onChange={(e) => {
+                              onChange={(model) => {
                                 const next = [...(settings.ai.backups ?? [])];
-                                next[idx] = { ...backup, model: e.target.value };
+                                next[idx] = { ...backup, model };
                                 onUpdateSettings({ ai: { ...settings.ai, backups: next } });
                               }}
+                              ariaLabel={`Fallback model ${idx + 1}`}
                             />
                             <button
                               type="button"
@@ -4375,7 +4401,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
         <footer className="uxp-footer">
           <span>
-            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.5.0"}
+            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.5.1"}
           </span>
           <button
             type="button"

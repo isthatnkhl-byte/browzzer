@@ -37,6 +37,7 @@ import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine
 import { AppUpdater } from "./browser/appUpdater";
 import { AutofillPopoverController, generateStrongPassword } from "./browser/autofillPopover";
 import { CommandPaletteController, type PaletteItem } from "./browser/commandPalette";
+import { WEBMCP_PAGE_BRIDGE_SCRIPT } from "./browser/webMcp";
 import { DisplayMediaPickerController } from "./browser/displayMediaPicker";
 import {
   downloadWebStoreCrx,
@@ -3209,7 +3210,21 @@ function createAppWindow(shellState: DesktopShellState): void {
     publishProfileState();
   };
 
+  const onGetWebMcpScriptFromTab = (event: Electron.IpcMainEvent) => {
+    try {
+      const topUrl = event.sender?.getURL?.() || "";
+      const frameUrl = event.senderFrame?.url || topUrl;
+      event.returnValue =
+        topUrl.startsWith("browzzer://") || frameUrl.startsWith("browzzer://")
+          ? ""
+          : WEBMCP_PAGE_BRIDGE_SCRIPT;
+    } catch {
+      event.returnValue = "";
+    }
+  };
+
   ipcMain.on("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
+  ipcMain.on("browzzer:get-webmcp-script", onGetWebMcpScriptFromTab);
   ipcMain.on("browzzer:peek-open", onPeekOpenFromTab);
   ipcMain.on("browzzer:username-observed", onUsernameObservedFromTab);
   ipcMain.on("browzzer:vault-capture", onVaultCaptureFromTab);
@@ -3221,6 +3236,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipcMain.on("browzzer:login-detected", onLoginDetectedFromTab);
   mainWindow.once("closed", () => {
     ipcMain.removeListener("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
+    ipcMain.removeListener("browzzer:get-webmcp-script", onGetWebMcpScriptFromTab);
     ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
     ipcMain.removeListener("browzzer:username-observed", onUsernameObservedFromTab);
     ipcMain.removeListener("browzzer:vault-capture", onVaultCaptureFromTab);

@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CLI_AGENT_BOT_PRESETS,
   getCliAgentBotMeta,
+  getDefaultModelForProvider,
+  getModelPresetsForProvider,
   isCliAgentProviderId,
   type BrowserSettings,
   type ChatAttachmentSummary,
@@ -45,6 +47,7 @@ import {
 } from "./AppMentionComposerPopup";
 import { CompanionProfileModal } from "./CompanionProfileModal";
 import { CompanionSlot } from "./CompanionSlot";
+import { EffortSelectPill, ModelPresetSelect } from "./AiModelControls";
 import { COMPANION_PRESETS, type CompanionVariant } from "../three/companionModels";
 import {
   deriveCompanionActivity,
@@ -115,6 +118,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
     getStoredCompanionVariant()
   );
   const [profileOpen, setProfileOpen] = useState(false);
+  const closeProfileModal = useCallback(() => setProfileOpen(false), []);
   const [dragOver, setDragOver] = useState(false);
   const [mentionMatch, setMentionMatch] = useState<AtMentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -377,12 +381,13 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
               value={settings.ai.provider}
               onChange={(e) => {
                 const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
-                const cliMeta = getCliAgentBotMeta(nextProvider);
+                const presets = getModelPresetsForProvider(nextProvider);
+                const keepModel = presets.some((p) => p.id === settings.ai.model.trim());
                 onUpdateSettings({
                   ai: {
                     ...settings.ai,
                     provider: nextProvider,
-                    ...(cliMeta ? { model: cliMeta.defaultModel } : {}),
+                    model: keepModel ? settings.ai.model : getDefaultModelForProvider(nextProvider),
                   },
                 });
               }}
@@ -392,6 +397,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
                 <option value="openai">OpenAI</option>
                 <option value="gemini">Google Gemini</option>
                 <option value="openrouter">OpenRouter</option>
+                <option value="groq">Groq</option>
                 <option value="ollama">Ollama Local</option>
                 <option value="compatible">OpenAI-Compatible</option>
               </optgroup>
@@ -404,13 +410,13 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
               </optgroup>
             </select>
           </div>
-          <input
-            className="field-input"
-            placeholder="Model name"
+          <ModelPresetSelect
+            provider={settings.ai.provider}
             value={settings.ai.model}
-            onChange={(e) =>
-              onUpdateSettings({ ai: { ...settings.ai, model: e.target.value } })
+            onChange={(model) =>
+              onUpdateSettings({ ai: { ...settings.ai, model } })
             }
+            ariaLabel="Sidebar model preset"
           />
           {isCliAgentProviderId(settings.ai.provider) && (
             <input
@@ -637,7 +643,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
             }
           />
           <div className="ai-composer-bar">
-            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <div className="ai-composer-tools">
               <AttachPickerButton busy={attaching} onPick={pickAttachments} />
               <button
                 type="button"
@@ -658,17 +664,17 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
                   })
                 }
               />
-              <button
-                type="button"
-                className="studio-inline-profile-trigger"
-                onClick={() => setProfileOpen(true)}
-                title="Open character profile"
-              >
-                <span>{activePresetMeta.name}</span>
-                <IconChevronDown size={11} />
-              </button>
+              <EffortSelectPill
+                compact
+                value={settings.ai.effort}
+                onChange={(effort) =>
+                  onUpdateSettings({
+                    ai: { ...settings.ai, effort },
+                  })
+                }
+              />
             </div>
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <div className="ai-composer-submit">
               {isRunning ? (
                 <button type="button" className="studio-stop-btn" onClick={onStop} title="Stop">
                   <IconStopSquare size={12} />
@@ -691,7 +697,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
       <CompanionProfileModal
         open={profileOpen}
         activeVariant={companionVariant}
-        onClose={() => setProfileOpen(false)}
+        onClose={closeProfileModal}
       />
 
       <SkillsManagerModal

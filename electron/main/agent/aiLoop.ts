@@ -124,6 +124,7 @@ export const MUTATING_TAB_STEPS = new Set([
   "tab_forward",
   "tab_reload",
   "tab_run",
+  "tab_webmcp_call",
   "run_workflow_script",
   "tab_accept_dialog",
   "tab_dismiss_dialog",
@@ -204,6 +205,7 @@ const READ_ONLY_TURN_TOOLS = new Set([
   "tab_wait",
   "tab_read_markdown",
   "tab_find_by_text",
+  "tab_webmcp_list",
   "web_search",
   "fetch_content",
   "external_mcp_servers",
@@ -816,6 +818,7 @@ export class AiAgentLoop {
       case "tab_scroll":
         return "Scrolling page";
       case "tab_run":
+      case "tab_webmcp_call":
       case "run_workflow_script":
         return "Running page actions";
       default:
@@ -2048,6 +2051,7 @@ export class AiAgentLoop {
             "tab_snapshot",
             "tab_diff",
             "tab_run",
+            "tab_webmcp_call",
             "run_workflow_script",
           ].includes(tc.name)
         ) {

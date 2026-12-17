@@ -23,6 +23,11 @@ import {
   redactSensitiveUrlParams,
   wrapUntrusted,
 } from "../browser/urlUtils";
+import {
+  discoverTabWebMcpTools,
+  formatWebMcpPromptSummary,
+  invokeTabWebMcpTool,
+} from "../browser/webMcp";
 import { fetchPublicContent, searchPublicWeb } from "../network/publicWeb";
 import {
   assertPublicAgentUrl,
@@ -262,6 +267,42 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
         ignoreCase: { type: "boolean" },
       },
       required: ["tabId", "text"],
+    },
+  },
+  {
+    name: "tab_webmcp_list",
+    description:
+      "Discover native WebMCP tools exposed by the page (`document.modelContext` / `navigator.modelContext` and declarative `<form toolname=...>` HTML tools) across frames so you can execute multi-field actions in 1 fast call.",
+    parameters: {
+      type: "object",
+      properties: {
+        tabId: { type: "string" },
+      },
+      required: ["tabId"],
+    },
+  },
+  {
+    name: "tab_webmcp_call",
+    description:
+      "Invoke a WebMCP tool advertised by the page (from tab_read or tab_webmcp_list) directly via its structured schema in 1 fast round-trip instead of manual multi-step clicking/typing.",
+    parameters: {
+      type: "object",
+      properties: {
+        tabId: { type: "string" },
+        toolName: { type: "string", description: "Exact WebMCP tool name returned by tab_webmcp_list or tab_read." },
+        arguments: {
+          type: "object",
+          description: "Key-value JSON arguments matching the WebMCP tool's inputSchema.",
+          properties: {
+            _: { type: "string", description: "Tool-specific JSON arguments matching the tool inputSchema." },
+          },
+        },
+        allowSubmit: {
+          type: "boolean",
+          description: "For declarative <form toolname> tools without toolautosubmit, set true to submit the form immediately after populating fields.",
+        },
+      },
+      required: ["tabId", "toolName"],
     },
   },
   {
@@ -611,9 +652,29 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
         brief: { type: "string" },
         steps: { type: "array", items: { type: "string" } },
         stepIndex: { type: "number" },
-        waitingFor: { type: "array", items: { type: "object" } },
+        waitingFor: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              kind: { type: "string" },
+              nextCheck: { type: "string" },
+            },
+          },
+        },
         nextCheck: { type: "string" },
-        wakeCheck: { type: "object" },
+        wakeCheck: {
+          type: "object",
+          properties: {
+            kind: { type: "string" },
+            url: { type: "string" },
+            selector: { type: "string" },
+            text: { type: "string" },
+            timeoutMs: { type: "integer" },
+          },
+        },
         status: { type: "string", enum: ["done", "cancelled"] },
         result: { type: "string" },
         verified: { type: "string" },
@@ -633,7 +694,18 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
         text: { type: "string" },
         intent: { type: "string", enum: ["update", "final", "handoff"] },
         replyToMessageId: { type: "string" },
-        presentation: { type: "object" },
+        presentation: {
+          type: "object",
+          description: "Optional structured rich visual card payload (version=1, type, title, plus type-specific data).",
+          properties: {
+            version: { type: "integer", minimum: 1, maximum: 1 },
+            type: { type: "string", enum: ["items", "compare", "schedule", "facts", "chart", "draft", "flights"] },
+            title: { type: "string" },
+            subtitle: { type: "string" },
+            columns: { type: "array", items: { type: "string" } },
+            rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+          },
+        },
       },
     },
   },
@@ -729,7 +801,13 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
       properties: {
         name: { type: "string", description: "Saved script name or slug." },
         tabId: { type: "string" },
-        params: { type: "object", description: "Optional key-value parameters injected read-only as `params`." },
+        params: {
+          type: "object",
+          description: "Optional key-value parameters injected read-only as `params`.",
+          properties: {
+            _: { type: "string", description: "Optional parameter keys passed to the workflow script." },
+          },
+        },
       },
       required: ["name", "tabId"],
     },
@@ -909,6 +987,9 @@ export const EXTERNAL_MCP_TOOL_DEFINITIONS: AgentToolDefinition[] = [
         arguments: {
           type: "object",
           description: "JSON arguments object expected by the remote MCP tool.",
+          properties: {
+            _: { type: "string", description: "Tool-specific arguments matching the remote MCP tool schema." },
+          },
         },
       },
       required: ["serverId", "toolName"],
@@ -992,6 +1073,7 @@ const TOOL_ADMISSION_MODES: Record<string, ToolAdmissionMode> = {
   tab_wait: "read",
   tab_read_markdown: "read",
   tab_find_by_text: "read",
+  tab_webmcp_list: "read",
   web_search: "read",
   fetch_content: "read",
   external_mcp_servers: "read",
@@ -1983,10 +2065,22 @@ export class ToolExecutor {
           };
         }
 
+        const webMcpTools = resolved.tab.view?.webContents
+          ? await discoverTabWebMcpTools(resolved.tab.view.webContents).catch(() => [])
+          : [];
+        const webMcpSection =
+          webMcpTools.length > 0
+            ? [
+                `WebMCP Tools Available (${webMcpTools.length}) — prefer tab_webmcp_call for fast 1-step execution:`,
+                wrapUntrusted("webmcp_tools", formatWebMcpPromptSummary(webMcpTools)),
+              ]
+            : [];
+
         const body = [
           `URL: ${safeUrl}`,
           `Title: ${read.title}`,
           `Viewport: ${read.viewport.width}x${read.viewport.height}`,
+          ...webMcpSection,
           `Interactive elements (${read.elements.length}):`,
           wrapUntrusted("interactive_elements", snapshotText),
           `Visible page text excerpt:`,
@@ -1994,6 +2088,114 @@ export class ToolExecutor {
           ...(challengeHook.notice ? [challengeHook.notice.trim()] : []),
         ].join("\n\n");
         return { output: body, screenshotBase64: read.screenshotBase64 };
+      }
+
+      if (name === "tab_webmcp_list") {
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
+        if (!resolved.ok) return { output: resolved.error, isError: true };
+        if (resolved.tab.isInternalPage() || !resolved.tab.view?.webContents) {
+          return {
+            output: wrapUntrusted("webmcp_tools", JSON.stringify([])),
+          };
+        }
+        const tools = await discoverTabWebMcpTools(resolved.tab.view.webContents);
+        return {
+          output: wrapUntrusted("webmcp_tools", JSON.stringify(tools)),
+        };
+      }
+
+      if (name === "tab_webmcp_call") {
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
+        if (!resolved.ok) return { output: resolved.error, isError: true };
+        if (resolved.tab.isInternalPage() || !resolved.tab.view?.webContents) {
+          return { output: "WebMCP tools are only available on live web pages.", isError: true };
+        }
+        const toolName = String(input.toolName ?? "").trim();
+        if (!toolName) {
+          return { output: "toolName is required.", isError: true };
+        }
+        const args =
+          input.arguments && typeof input.arguments === "object" && !Array.isArray(input.arguments)
+            ? (input.arguments as Record<string, unknown>)
+            : {};
+        const allowSubmit = input.allowSubmit === true;
+
+        const tools = await discoverTabWebMcpTools(resolved.tab.view.webContents);
+        const selected = tools.find((t) => t.name === toolName);
+        if (!selected) {
+          return {
+            output: `WebMCP tool "${toolName}" is not currently registered on this page.`,
+            isError: true,
+          };
+        }
+
+        const isReadOnlyTool =
+          selected.annotations?.readOnlyHint === true ||
+          (selected.source === "declarative" &&
+            !allowSubmit &&
+            !selected.autoSubmit) ||
+          (selected.source === "declarative" &&
+            selected.autoSubmit === true &&
+            (selected.method || "get").toLowerCase() === "get");
+
+        if (!isReadOnlyTool) {
+          const permMode = this.getSettings()?.ai?.permissionMode ?? "ask_necessary";
+          if (permMode !== "autopilot") {
+            let approved = false;
+            if (permMode !== "ask_before_action" && this.trustGate && opts.turnId) {
+              const trustVerdict = await this.trustGate
+                .check(opts.turnId, `webmcp_${toolName}`, {
+                  url: redactSensitiveUrlParams(resolved.tab.currentUrl),
+                  toolName,
+                  arguments: args,
+                }, signal)
+                .catch(() => ({ run: false }));
+              approved = trustVerdict.run;
+            }
+            if (!approved) {
+              const argPreview = JSON.stringify(args).slice(0, 300);
+              const res = await this.userRequests.requestQuestion({
+                sessionId,
+                toolCallId: opts.toolCallId,
+                reason: `Page WebMCP tool "${toolName}" on ${resolved.tab.currentUrl} wants to run${argPreview && argPreview !== "{}" ? ` with ${argPreview}` : ""}.`,
+                questions: [
+                  {
+                    id: "webmcp_approval",
+                    prompt: `Allow page WebMCP action "${toolName}"?`,
+                    options: ["Allow once", "Deny"],
+                  },
+                ],
+                signal,
+              });
+              approved = res.status === "answered" && res.reply === "Allow once";
+            }
+            if (!approved) {
+              return {
+                output: `WebMCP action "${toolName}" was declined by the user.`,
+                isError: true,
+              };
+            }
+          }
+        }
+
+        const rate = await this.rateLimiter.waitForTurn(
+          resolved.tab.currentUrl,
+          this.getSettings().ai.rateLimiterEnabled,
+          signal,
+        );
+        void rate;
+        const result = await invokeTabWebMcpTool(
+          resolved.tab.view.webContents,
+          selected,
+          args,
+          { allowSubmit: allowSubmit || selected.autoSubmit === true },
+        );
+        if (result.isError) {
+          return { output: result.output, isError: true };
+        }
+        return {
+          output: wrapUntrusted(`webmcp_${toolName}`, result.output),
+        };
       }
 
       if (name === "tab_screenshot") {

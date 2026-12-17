@@ -568,6 +568,17 @@ export class BrowserControlMcpServer {
       async (args) => execute("tab_wait", args, args.tabId, true),
     );
 
+    server.registerTool(
+      "browser_webmcp_list",
+      {
+        title: "List page WebMCP tools",
+        description: "Discover structured WebMCP tools (document.modelContext / navigator.modelContext / form[toolname]) exposed by the active page.",
+        inputSchema: { tabId: tabIdSchema },
+        annotations: readAnnotations,
+      },
+      async (args) => execute("tab_webmcp_list", args, args.tabId, true),
+    );
+
     this.registerExternalTools(server, scope);
     if (!scope.allowActions) return;
 
@@ -820,6 +831,22 @@ export class BrowserControlMcpServer {
         annotations: actionAnnotations,
       },
       async (args) => execute("tab_download", args, args.tabId),
+    );
+
+    server.registerTool(
+      "browser_webmcp_call",
+      {
+        title: "Call a page WebMCP tool",
+        description: "Execute a WebMCP tool registered by the active web page in 1 fast call.",
+        inputSchema: {
+          tabId: tabIdSchema,
+          toolName: z.string().min(1).max(128),
+          arguments: z.record(z.string(), z.unknown()).default({}),
+          allowSubmit: z.boolean().optional(),
+        },
+        annotations: actionAnnotations,
+      },
+      async (args) => execute("tab_webmcp_call", args, args.tabId),
     );
 
   }
