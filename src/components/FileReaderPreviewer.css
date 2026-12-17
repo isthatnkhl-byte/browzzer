@@ -1,0 +1,682 @@
+.reader-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.reader-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  min-height: 46px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.reader-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.reader-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.reader-sidebar {
+  width: 230px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 12px 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reader-sidebar-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 2px 6px;
+}
+
+.reader-outline-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-outline-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.reader-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.reader-stage > * {
+  flex-shrink: 0;
+  margin-inline: auto;
+}
+
+/* ── Markdown Preview Paper + Themes + Rich Typography ───────────────── */
+.reader-md-container {
+  width: 100%;
+  flex-shrink: 0;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: visible;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.22);
+}
+
+.reader-md-container.is-dark {
+  background: #14171f;
+  color: #e6ebf5;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.reader-md-container.is-paper {
+  background: #ffffff;
+  color: #161b26;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.reader-md-container.is-sepia {
+  background: #f8f1e3;
+  color: #2f261b;
+  border-color: rgba(102, 76, 40, 0.16);
+}
+
+.reader-md-container.font-sans {
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+}
+
+.reader-md-container.font-serif {
+  font-family: Georgia, "Cambria", "Times New Roman", serif;
+}
+
+.reader-md-container.font-mono {
+  font-family: "JetBrains Mono", Consolas, ui-monospace, monospace;
+}
+
+.reader-md-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 70vh;
+}
+
+.reader-md-editor {
+  width: 100%;
+  min-height: 70vh;
+  padding: 24px;
+  border: none;
+  border-right: 1px solid rgba(128, 138, 158, 0.25);
+  background: rgba(0, 0, 0, 0.16);
+  color: inherit;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+}
+
+.reader-md-scroll {
+  padding: 32px 40px;
+}
+
+.md-rich-root {
+  line-height: 1.72;
+  font-size: 14.5px;
+  user-select: text;
+}
+
+.md-heading {
+  margin: 1.25em 0 0.5em;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+}
+
+.md-heading:first-child {
+  margin-top: 0;
+}
+
+.md-h1 {
+  font-size: 1.9em;
+  padding-bottom: 0.32em;
+  border-bottom: 1px solid rgba(128, 140, 160, 0.24);
+}
+
+.md-h2 {
+  font-size: 1.45em;
+  color: #60a5fa;
+}
+
+.reader-md-container.is-paper .md-h2,
+.reader-md-container.is-sepia .md-h2 {
+  color: #1d4ed8;
+}
+
+.md-h3 {
+  font-size: 1.18em;
+}
+
+.md-rich-p {
+  margin: 0.65em 0;
+}
+
+.md-rich-ul,
+.md-rich-ol {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-task-li {
+  list-style: none;
+  margin-left: -1.1em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.md-task-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid rgba(148, 163, 184, 0.55);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.md-task-li.is-checked .md-task-box {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.md-inline-code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #f472b6;
+}
+
+.reader-md-container.is-paper .md-inline-code,
+.reader-md-container.is-sepia .md-inline-code {
+  color: #be185d;
+  background: rgba(15, 23, 42, 0.07);
+}
+
+.md-highlight-mark {
+  background: rgba(250, 204, 21, 0.32);
+  color: inherit;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.md-color-swatch-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.md-color-swatch-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.md-math-pill {
+  font-family: "Cambria Math", Georgia, serif;
+  font-style: italic;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(99, 102, 241, 0.15);
+}
+
+.md-rich-link {
+  color: #38bdf8;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.md-code-card {
+  margin: 12px 0;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #0d1017;
+  color: #e2e8f0;
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+}
+
+.md-code-lang {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.md-code-copy {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #cbd5e1;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.md-code-pre {
+  margin: 0;
+  padding: 13px 14px;
+  overflow-x: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.md-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  margin: 14px 0;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+}
+
+.md-rich-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.md-rich-table th {
+  padding: 9px 12px;
+  background: rgba(59, 130, 246, 0.14);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.28);
+  font-weight: 700;
+}
+
+.md-rich-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.md-rich-table tbody tr:nth-child(even) {
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.md-blockquote {
+  margin: 12px 0;
+  padding: 6px 14px;
+  border-left: 3.5px solid #8b5cf6;
+  background: rgba(139, 92, 246, 0.08);
+  border-radius: 0 8px 8px 0;
+}
+
+.md-callout {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  border-left: 4px solid #3b82f6;
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.md-callout.is-tip {
+  border-left-color: #10b981;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.md-callout.is-warning,
+.md-callout.is-caution {
+  border-left-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.md-callout-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  margin-bottom: 4px;
+}
+
+.md-rich-hr {
+  border: none;
+  border-top: 1px solid rgba(148, 163, 184, 0.24);
+  margin: 18px 0;
+}
+
+/* ── DOCX Paper Previewer ────────────────────────────────────────────── */
+.reader-docx-paper {
+  width: 100%;
+  max-width: 820px;
+  flex-shrink: 0;
+  padding: 44px 54px;
+  background: #ffffff;
+  color: #111827;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+  font-family: "Calibri", "Inter", system-ui, sans-serif;
+  line-height: 1.68;
+  user-select: text;
+}
+
+.reader-docx-paper h1 {
+  font-size: 26px;
+  margin: 0 0 12px;
+  color: #0f172a;
+}
+
+.reader-docx-paper h2 {
+  font-size: 19px;
+  margin: 22px 0 8px;
+  color: #1d4ed8;
+}
+
+.reader-docx-paper h3 {
+  font-size: 15.5px;
+  margin: 16px 0 6px;
+}
+
+/* ── PPTX 16:9 Slide Deck Previewer ───────────────────────────────────── */
+.reader-ppt-layout {
+  width: 100%;
+  max-width: 1120px;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.reader-ppt-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+}
+
+.reader-ppt-thumb {
+  border-radius: 8px;
+  padding: 10px;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--border-subtle);
+  background: #0f172a;
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.reader-ppt-thumb.active {
+  border: 2px solid var(--accent);
+}
+
+.reader-ppt-thumb-num {
+  font-size: 10px;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.reader-ppt-thumb-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+}
+
+.reader-ppt-stage {
+  border-radius: 14px;
+  aspect-ratio: 16 / 9;
+  padding: 42px 52px;
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  user-select: text;
+  overflow: auto;
+}
+
+.reader-ppt-accent {
+  width: 56px;
+  height: 5px;
+  border-radius: 999px;
+}
+
+.reader-ppt-title {
+  font-size: 30px;
+  font-weight: 750;
+  line-height: 1.2;
+  color: #ffffff;
+}
+
+.reader-ppt-bullets {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 17px;
+  line-height: 1.5;
+  color: #e2e8f0;
+}
+
+.reader-ppt-notes {
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12.5px;
+}
+
+/* ── Google Sheets / XLSX Workbook Grid ──────────────────────────────── */
+.reader-sheet-shell {
+  width: 100%;
+  max-width: 1180px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-sheet-formulabar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.reader-sheet-fx {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  color: var(--accent);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.reader-sheet-grid-wrap {
+  overflow: auto;
+  max-height: 62vh;
+}
+
+.reader-sheet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-sheet-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-elevated, #1c202a);
+  color: var(--text-secondary);
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.reader-sheet-table td {
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  white-space: nowrap;
+  cursor: cell;
+}
+
+.reader-sheet-table td.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: rgba(var(--accent-rgb), 0.12);
+}
+
+.reader-sheet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.reader-sheet-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.reader-sheet-tab {
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reader-sheet-tab.active {
+  background: rgba(var(--accent-rgb), 0.18);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.reader-sheet-formula-input {
+  flex: 1;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.reader-sheet-cell-input {
+  width: 100%;
+  min-width: 72px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.reader-docx-editor,
+.reader-ppt-editor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reader-docx-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reader-ppt-editor-card {
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}

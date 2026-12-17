@@ -14,6 +14,7 @@ import type {
   IPCStateSnapshotMap,
   IPCStateTopic,
 } from "../../../shared/types";
+import { browserHandoffInputs } from "../../../shared/browserHandoff";
 import { afterCommit, isInsideTransaction } from "../storage/transaction";
 
 export const MAX_CHAT_TEXT_CHARS = 32_000;
@@ -301,17 +302,151 @@ export function validateIpcPayload(
   const maxChatChars = options?.maxChatTextChars ?? MAX_CHAT_TEXT_CHARS;
 
   switch (channel) {
+    case "keep-out:list": {
+      assertPlainRecord(payload, channel);
+      return;
+    }
+    case "keep-out:add": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.pattern, { fieldName: "pattern", maxLength: 200 });
+      if (obj.note !== undefined) {
+        validateRequestText(obj.note, { fieldName: "note", maxLength: 200, allowEmpty: true });
+      }
+      if (obj.strict !== undefined && typeof obj.strict !== "boolean") {
+        throw new Error("Validation failed: strict must be a boolean");
+      }
+      return;
+    }
+    case "keep-out:remove": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.pattern, { fieldName: "pattern", maxLength: 200 });
+      return;
+    }
+    case "mcp:browser-status":
+    case "mcp:browser-stop":
+    case "mcp:connections-cancel":
+    case "mcp:probe-local-n8n":
+      assertPlainRecord(payload, channel);
+      return;
+    case "mcp:pick-json-file": {
+      const obj = assertPlainRecord(payload, channel);
+      if (obj.title !== undefined) {
+        validateRequestText(obj.title, { fieldName: "title", maxLength: 120 });
+      }
+      return;
+    }
+    case "mcp:browser-start": {
+      const obj = assertPlainRecord(payload, channel);
+      if (typeof obj.allowActions !== "boolean") {
+        throw new Error("Validation failed: allowActions must be a boolean");
+      }
+      if (obj.allowExternalActions !== undefined && typeof obj.allowExternalActions !== "boolean") {
+        throw new Error("Validation failed: allowExternalActions must be a boolean");
+      }
+      if (obj.publicUrl !== undefined) validateRequestText(obj.publicUrl, { fieldName: "publicUrl", maxLength: 2_048 });
+      return;
+    }
+    case "mcp:connections-list": {
+      assertPlainRecord(payload, channel);
+      return;
+    }
+    case "mcp:connections-tools": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.id, { fieldName: "id", maxLength: 36 });
+      if (obj.refresh !== undefined && typeof obj.refresh !== "boolean") {
+        throw new Error("Validation failed: refresh must be a boolean");
+      }
+      return;
+    }
+    case "mcp:connections-add": {
+      const obj = assertPlainRecord(payload, channel);
+      if (obj.id !== undefined) validateRequestText(obj.id, { fieldName: "id", maxLength: 36 });
+      validateRequestText(obj.name, { fieldName: "name", maxLength: 80 });
+      const transport = obj.transport === "stdio" ? "stdio" : "http";
+      if (obj.transport !== undefined && obj.transport !== "http" && obj.transport !== "stdio") {
+        throw new Error("Validation failed: transport must be 'http' or 'stdio'");
+      }
+      if (transport === "stdio") {
+        validateRequestText(obj.command, { fieldName: "command", maxLength: 512 });
+        if (obj.args !== undefined) {
+          if (!Array.isArray(obj.args) || obj.args.length > 64) {
+            throw new Error("Validation failed: args must be an array of up to 64 items");
+          }
+          for (let i = 0; i < obj.args.length; i += 1) {
+            validateRequestText(obj.args[i], { fieldName: `args[${i}]`, maxLength: 2_048, allowEmpty: true });
+          }
+        }
+        if (obj.env !== undefined) {
+          const envObj = assertPlainRecord(obj.env, "mcp:connections-add.env");
+          const entries = Object.entries(envObj);
+          if (entries.length > 64) {
+            throw new Error("Validation failed: env cannot exceed 64 variables");
+          }
+          for (const [k, v] of entries) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(k)) {
+              throw new Error(`Validation failed: invalid env key "${k.slice(0, 40)}"`);
+            }
+            validateRequestText(v, { fieldName: `env.${k}`, maxLength: 8_192, allowEmpty: true });
+          }
+        }
+        if (obj.cwd !== undefined) {
+          validateRequestText(obj.cwd, { fieldName: "cwd", maxLength: 1_024, allowEmpty: true });
+        }
+      } else {
+        validateRequestText(obj.endpoint, { fieldName: "endpoint", maxLength: 2_048 });
+      }
+      if (obj.authType !== "none" && obj.authType !== "bearer" && obj.authType !== "oauth") {
+        throw new Error("Validation failed: authType is invalid");
+      }
+      if (obj.token !== undefined) validateRequestText(obj.token, { fieldName: "token", maxLength: 8_192 });
+      if (obj.scopes !== undefined) validateRequestText(obj.scopes, { fieldName: "scopes", maxLength: 2_000, allowEmpty: true });
+      if (obj.clientId !== undefined) validateRequestText(obj.clientId, { fieldName: "clientId", maxLength: 2_000 });
+      if (obj.clientSecret !== undefined) validateRequestText(obj.clientSecret, { fieldName: "clientSecret", maxLength: 8_192 });
+      return;
+    }
+    case "mcp:connections-remove": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.id, { fieldName: "id", maxLength: 36 });
+      return;
+    }
     case "chat:send": {
       const obj = assertPlainRecord(payload, "chat:send");
       validateRequestText(obj.prompt, {
         fieldName: "prompt",
         maxLength: maxChatChars,
+        allowEmpty: Array.isArray(obj.attachments) && obj.attachments.length > 0,
       });
       if (obj.tabId !== undefined && obj.tabId !== null) {
         validateRequestText(obj.tabId, {
           fieldName: "tabId",
           maxLength: 256,
         });
+      }
+      if (obj.attachments !== undefined) {
+        if (!Array.isArray(obj.attachments) || obj.attachments.length > 12) {
+          throw new Error("chat:send attachments must be an array of at most 12 items.");
+        }
+        for (const item of obj.attachments) {
+          const rec = assertPlainRecord(item, "chat:send.attachments[]");
+          validateRequestText(rec.name, { fieldName: "attachment.name", maxLength: 512 });
+        }
+      }
+      return;
+    }
+    case "chat:pick-attachments": {
+      const obj = assertPlainRecord(payload, "chat:pick-attachments");
+      if (obj.mode !== "files" && obj.mode !== "folder" && obj.mode !== "zip") {
+        throw new Error("chat:pick-attachments mode must be files, folder, or zip.");
+      }
+      return;
+    }
+    case "chat:ingest-paths": {
+      const obj = assertPlainRecord(payload, "chat:ingest-paths");
+      if (!Array.isArray(obj.paths) || obj.paths.length > 12) {
+        throw new Error("chat:ingest-paths paths must be an array of at most 12 items.");
+      }
+      for (const p of obj.paths) {
+        validateRequestText(p, { fieldName: "paths[]", maxLength: 1024 });
       }
       return;
     }
@@ -323,6 +458,98 @@ export function validateIpcPayload(
       });
       return;
     }
+    case "chat:stop-subagent": {
+      const obj = assertPlainRecord(payload, "chat:stop-subagent");
+      validateRequestText(obj.subagentId, {
+        fieldName: "subagentId",
+        maxLength: 128,
+      });
+      return;
+    }
+    case "chat:continue-decision": {
+      const obj = assertPlainRecord(payload, "chat:continue-decision");
+      validateRequestText(obj.promptId, {
+        fieldName: "promptId",
+        maxLength: 128,
+      });
+      if (typeof obj.continueRunning !== "boolean") {
+        throw new Error("chat:continue-decision continueRunning must be a boolean.");
+      }
+      return;
+    }
+    case "chat:new": {
+      if (payload === undefined) return;
+      assertPlainRecord(payload, "chat:new");
+      return;
+    }
+    case "chat:select":
+    case "chat:delete": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.sessionId, {
+        fieldName: "sessionId",
+        maxLength: 256,
+      });
+      return;
+    }
+    case "skills:list": {
+      if (payload === undefined) return;
+      const obj = assertPlainRecord(payload, "skills:list");
+      if (obj.domain !== undefined) {
+        validateRequestText(obj.domain, { fieldName: "domain", maxLength: 256, allowEmpty: true });
+      }
+      return;
+    }
+    case "skills:save": {
+      const obj = assertPlainRecord(payload, "skills:save");
+      validateRequestText(obj.name, { fieldName: "name", maxLength: 80 });
+      if (obj.command !== undefined) {
+        validateRequestText(obj.command, { fieldName: "command", maxLength: 48, allowEmpty: true });
+      }
+      validateRequestText(obj.description, { fieldName: "description", maxLength: 400, allowEmpty: true });
+      validateRequestText(obj.promptTemplate, { fieldName: "promptTemplate", maxLength: 16_000 });
+      if (obj.domain !== undefined) {
+        validateRequestText(obj.domain, { fieldName: "domain", maxLength: 256, allowEmpty: true });
+      }
+      return;
+    }
+    case "skills:delete": {
+      const obj = assertPlainRecord(payload, "skills:delete");
+      validateRequestText(obj.idOrSlug, { fieldName: "idOrSlug", maxLength: 120 });
+      return;
+    }
+    case "companion:set-active": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.variant, {
+        fieldName: "variant",
+        maxLength: 64,
+      });
+      return;
+    }
+    case "companion:set-frames": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.variant, {
+        fieldName: "variant",
+        maxLength: 64,
+      });
+      const frames = assertPlainRecord(obj.frames, "companion:set-frames.frames");
+      const entries = Object.entries(frames);
+      if (entries.length > 16) {
+        throw new Error("Validation failed: too many companion activity entries.");
+      }
+      for (const [act, list] of entries) {
+        validateRequestText(act, { fieldName: "activity", maxLength: 32 });
+        if (!Array.isArray(list) || list.length > 12) {
+          throw new Error("Validation failed: companion frame list invalid.");
+        }
+        for (const frame of list) {
+          validateRequestText(frame, { fieldName: "frame", maxLength: 260_000 });
+          if (!frame.startsWith("data:image/")) {
+            throw new Error("Validation failed: companion frame must be an image data URL.");
+          }
+        }
+      }
+      return;
+    }
     case "userRequests:answer": {
       const obj = assertPlainRecord(payload, "userRequests:answer");
       validateRequestText(obj.requestId, {
@@ -330,6 +557,36 @@ export function validateIpcPayload(
         maxLength: 256,
       });
       assertPlainRecord(obj.answer, "userRequests:answer.answer");
+      return;
+    }
+    case "handoff:start":
+    case "handoff:stop":
+    case "handoff:frame-ack": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.requestId, { fieldName: "requestId", maxLength: 256 });
+      validateRequestText(obj.viewId, { fieldName: "viewId", maxLength: 256 });
+      return;
+    }
+    case "handoff:input": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.requestId, { fieldName: "requestId", maxLength: 256 });
+      const parsed = browserHandoffInputs.safeParse(obj.inputs);
+      if (!parsed.success) {
+        throw new Error("Validation failed: handoff inputs must be a valid non-empty array.");
+      }
+      return;
+    }
+    case "handoff:navigate": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.requestId, { fieldName: "requestId", maxLength: 256 });
+      if (obj.action !== "back" && obj.action !== "reload") {
+        throw new Error("Validation failed: handoff navigate action must be back or reload.");
+      }
+      return;
+    }
+    case "handoff:save-login": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.requestId, { fieldName: "requestId", maxLength: 256 });
       return;
     }
     case "tabs:create": {
@@ -473,6 +730,68 @@ export function validateIpcPayload(
       }
       return;
     }
+    case "reader:pick-file":
+    case "reader:list-recent": {
+      if (payload !== undefined) assertPlainRecord(payload, channel);
+      return;
+    }
+    case "reader:load": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.source, { fieldName: "source", maxLength: MAX_URL_CHARS });
+      return;
+    }
+    case "reader:save-markdown": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.filePath, { fieldName: "filePath", maxLength: 1024 });
+      validateRequestText(obj.content, {
+        fieldName: "content",
+        maxLength: MAX_DOCUMENT_TEXT_CHARS,
+        allowEmpty: true,
+      });
+      return;
+    }
+    case "reader:save-structured": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.filePath, { fieldName: "filePath", maxLength: 1024 });
+      if (!["docx", "pptx", "xlsx", "csv"].includes(String(obj.kind))) {
+        throw new Error("Validation failed: kind must be docx, pptx, xlsx, or csv");
+      }
+      return;
+    }
+    case "reader:export-google": {
+      const obj = assertPlainRecord(payload, channel);
+      if (!["sheets", "docs", "slides"].includes(String(obj.target))) {
+        throw new Error("Validation failed: target must be sheets, docs, or slides");
+      }
+      if (obj.oauthToken !== undefined) {
+        validateRequestText(obj.oauthToken, { fieldName: "oauthToken", maxLength: 4_096, allowEmpty: true });
+      }
+      return;
+    }
+    case "reader:set-google-token": {
+      const obj = assertPlainRecord(payload, channel);
+      validateRequestText(obj.token, { fieldName: "token", maxLength: 4_096, allowEmpty: true });
+      return;
+    }
+    case "reader:get-google-token-status": {
+      if (payload !== undefined) assertPlainRecord(payload, channel);
+      return;
+    }
+    case "reader:create-file": {
+      const obj = assertPlainRecord(payload, channel);
+      validateSafeFileName(obj.fileName, "fileName");
+      if (obj.title !== undefined) {
+        validateRequestText(obj.title, { fieldName: "title", maxLength: 240, allowEmpty: true });
+      }
+      if (obj.content !== undefined) {
+        validateRequestText(obj.content, {
+          fieldName: "content",
+          maxLength: MAX_DOCUMENT_TEXT_CHARS,
+          allowEmpty: true,
+        });
+      }
+      return;
+    }
     case "settings:update": {
       assertPlainRecord(payload, "settings:update");
       return;
@@ -544,6 +863,7 @@ export class SlidingWindowRateLimiter {
 export function getRateLimitBucketForChannel(
   channel: string,
 ): string | null {
+  if (channel.startsWith("mcp:") || channel.startsWith("keep-out:")) return "mcp";
   if (channel === "chat:send" || channel === "chat:steer") {
     return "prompt";
   }

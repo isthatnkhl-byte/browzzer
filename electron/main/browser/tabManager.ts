@@ -18,8 +18,10 @@ import {
 } from "electron";
 import {
   isIncognitoWorkspace,
+  resolveCompanionCursorMeta,
   type AgentCursorState,
   type BrowserSettings,
+  type CursorCompanionActivity,
   type GroupLayoutPreset,
   type GroupRatios,
   type LayoutViewportRect,
@@ -42,8 +44,14 @@ import {
 } from "../core/driveStateMachine";
 import { TabOperationsGuard } from "../core/tabOperations";
 import { TabListenerService, type TabListener } from "../core/tabListenerService";
+import { WITHOUT_PASSKEYS_SCRIPT } from "../network/ssrfGuard";
 import { extractSiteExceptionKey, type AdblockEngine } from "./adblockEngine";
 import { AgentDomService } from "./agentDom";
+import {
+  buildControlPopupScript,
+  buildCursorOverlayScript,
+  inferCursorActivity,
+} from "./cursorOverlay";
 import {
   buildHighlightFragmentUrl,
   describeNavigationError,
@@ -63,6 +71,7 @@ import {
   classifyWindowOpenRequest,
 } from "./popupHelper";
 import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
+import { buildReaderUrl, isReaderSupportedDocument } from "../documents/filePreview";
 import {
   applyTabWebRtcPolicy,
   enforceWebRtcPrivacyPolicy,
@@ -279,6 +288,7 @@ export class TabRuntime {
   private errorInfo: NavigationErrorInfo | null = null;
   private onionLocationUrl: string | undefined;
   private httpsUpgraded = false;
+  private lastHttpStatus: number | null = null;
   private pendingHttpsUpgrade: { originalHttpUrl: string; upgradedHttpsUrl: string } | null = null;
   private lastAutoRedirectedPage = "";
   private navEntries: string[] = [];
@@ -289,6 +299,20 @@ export class TabRuntime {
   private lastRawNavigationInput: string | undefined;
   private fallbackSearchActive = false;
   private agentCursor: AgentCursorState | null = null;
+  private lastCursorOverlayPushAt = 0;
+  private lastCursorOverlayPos: { x: number; y: number } | null = null;
+  private lastCursorOverlayActivity: CursorCompanionActivity = "idle";
+  private companionActivity: CursorCompanionActivity = "idle";
+  private handBackWaiters: Array<(outcome: "resumed" | "released" | "aborted") => void> = [];
+  private readonly getCompanionVariant: () => string;
+  private readonly getCompanionFrames: () => Record<string, string[]> | undefined;
+  private readonly onOverlayAction: (
+    tabId: string,
+    action: { type: string; x?: number; y?: number },
+  ) => void;
+  private overlayContextId: number | null = null;
+  private overlayEventUnsub: (() => void) | null = null;
+  private controlPopupPos: { x: number; y: number } | null = null;
   private chromeUserAgent = "";
   private readonly preloadPath: string;
   private readonly adblock: AdblockEngine;
@@ -336,6 +360,12 @@ export class TabRuntime {
     onShortcutInput?: (tabId: string, input: Input) => boolean;
     onOpenUrlInTab?: (url: string, workspaceId: string, split: boolean) => void;
     onDomReady?: (workspaceId: string, wc: WebContents, url: string) => void;
+    getCompanionVariant?: () => string;
+    getCompanionFrames?: () => Record<string, string[]> | undefined;
+    onOverlayAction?: (
+      tabId: string,
+      action: { type: string; x?: number; y?: number },
+    ) => void;
     allowedHttpHosts?: Set<string>;
     isHttpsOnlyActive?: () => boolean;
     isTorAutoOnionActive?: () => boolean;
@@ -365,6 +395,9 @@ export class TabRuntime {
     this.allowedHttpHosts = opts.allowedHttpHosts ?? new Set<string>();
     this.isHttpsOnlyActive = opts.isHttpsOnlyActive ?? (() => false);
     this.isTorAutoOnionActive = opts.isTorAutoOnionActive ?? (() => false);
+    this.getCompanionVariant = opts.getCompanionVariant ?? (() => "mira");
+    this.getCompanionFrames = opts.getCompanionFrames ?? (() => undefined);
+    this.onOverlayAction = opts.onOverlayAction ?? (() => {});
     if (opts.initialUrl) {
       this.navEntries = [opts.initialUrl];
       this.navIndex = 0;
@@ -424,13 +457,57 @@ export class TabRuntime {
       agentOperations: this.agentOperations,
       isControlActiveForAgent: () => this.isAgentActivelyControlling(),
       setAgentCursor: (cursor) => {
-        this.agentCursor = cursor;
+        const meta = resolveCompanionCursorMeta(this.getCompanionVariant());
+        const enriched = cursor
+          ? {
+              ...cursor,
+              color: cursor.color || meta.color,
+              activity: cursor.activity || this.companionActivity,
+            }
+          : null;
+        this.agentCursor = enriched;
+        this.syncCursorOverlayToPage(enriched, meta.name);
+        if (resolveEffectiveControlMode(this.pageControl) !== "human") {
+          this.syncControlPopupToPage();
+        }
         this.onSnapshotChanged();
       },
       getViewportBounds: () => ({
         width: this.viewportBounds.width,
         height: this.viewportBounds.height,
       }),
+    });
+
+    this.overlayEventUnsub?.();
+    this.overlayEventUnsub = this.agentDOM.onCdpEvent((method, params) => {
+      if (method === "Page.frameNavigated") {
+        const frame = params.frame as { parentId?: string } | undefined;
+        if (!frame?.parentId) {
+          this.overlayContextId = null;
+        }
+        return;
+      }
+      if (
+        method === "Runtime.bindingCalled" &&
+        params.name === "__bwzOverlayAction" &&
+        typeof params.payload === "string" &&
+        typeof params.executionContextId === "number" &&
+        this.overlayContextId !== null &&
+        params.executionContextId === this.overlayContextId
+      ) {
+        try {
+          const parsed = JSON.parse(params.payload) as { type?: string; x?: number; y?: number };
+          if (parsed?.type === "drag" && typeof parsed.x === "number" && typeof parsed.y === "number") {
+            this.controlPopupPos = { x: parsed.x, y: parsed.y };
+            return;
+          }
+          if (parsed?.type) {
+            this.onOverlayAction(this.id, { type: parsed.type, x: parsed.x, y: parsed.y });
+          }
+        } catch {
+          // Ignore malformed overlay messages
+        }
+      }
     });
 
     this.wireWebContentsEvents();
@@ -478,6 +555,10 @@ export class TabRuntime {
 
   setDirtyForm(dirty: boolean): void {
     this.hasDirtyForm = dirty;
+  }
+
+  isReleased(): boolean {
+    return this.released;
   }
 
   getMemoryMb(): number | undefined {
@@ -794,6 +875,15 @@ export class TabRuntime {
     }
   }
 
+  getLastHttpStatus(): number | null {
+    return this.lastHttpStatus;
+  }
+
+  setLastHttpStatus(statusCode: number, sourcePageUrl: string): void {
+    if (this.released || !sourcePageUrl) return;
+    this.lastHttpStatus = statusCode;
+  }
+
   private recordNavEntry(entryUrl: string): void {
     if (!entryUrl || entryUrl === "about:blank") return;
     if (this.steppingNavHistory) {
@@ -825,6 +915,12 @@ export class TabRuntime {
       isStudioSupportedDocument(targetUrl, { remoteOnlyRich: true })
     ) {
       targetUrl = buildStudioUrl(targetUrl);
+    } else if (
+      !targetUrl.startsWith("browzzer://") &&
+      !targetUrl.includes("#raw") &&
+      isReaderSupportedDocument(targetUrl, { remoteOnlyRich: true })
+    ) {
+      targetUrl = buildReaderUrl(targetUrl);
     }
     this.url = targetUrl;
     this.pwaCandidate = undefined;
@@ -840,9 +936,13 @@ export class TabRuntime {
       this.title =
         page === "newtab"
           ? "New Tab"
-          : page === "tools"
-            ? "Document Studio"
-            : `${page.charAt(0).toUpperCase()}${page.slice(1)}`;
+          : page === "chat"
+            ? "Companion Chat"
+            : page === "tools"
+              ? "PDF Studio"
+              : page === "reader"
+                ? "File Reader"
+                : `${page.charAt(0).toUpperCase()}${page.slice(1)}`;
       this.isLoading = false;
       this.faviconUrl = undefined;
       this.faviconSourceUrl = undefined;
@@ -1063,14 +1163,208 @@ export class TabRuntime {
     return true;
   }
 
+  setCompanionActivity(activity: CursorCompanionActivity): void {
+    this.companionActivity = activity;
+    if (this.agentCursor?.visible) {
+      const updated: AgentCursorState = { ...this.agentCursor, activity };
+      this.agentCursor = updated;
+      const meta = resolveCompanionCursorMeta(this.getCompanionVariant());
+      this.syncCursorOverlayToPage(updated, meta.name);
+    }
+    if (resolveEffectiveControlMode(this.pageControl) !== "human") {
+      this.syncControlPopupToPage();
+    }
+  }
+
+  refreshOverlayUi(): void {
+    const meta = resolveCompanionCursorMeta(this.getCompanionVariant());
+    if (this.agentCursor?.visible) {
+      this.syncCursorOverlayToPage(this.agentCursor, meta.name);
+    }
+    if (resolveEffectiveControlMode(this.pageControl) !== "human") {
+      this.syncControlPopupToPage();
+    }
+  }
+
+  private syncControlPopupToPage(): void {
+    const wc = this.getAliveWebContents();
+    if (!wc || this.isInternalPage()) return;
+    const mode = resolveEffectiveControlMode(this.pageControl);
+    if (mode === "human" || this.released) {
+      const removeScript = buildControlPopupScript({
+        visible: false,
+        mode: "human",
+        companionName: "Companion",
+        color: "#3b82f6",
+        variant: "mira",
+        activity: "idle",
+        statusText: "",
+      });
+      if (this.agentDOM.isCdpAttached()) {
+        void this.agentDOM.evalInOverlayWorld(removeScript).catch(() => {});
+      } else {
+        void wc.executeJavaScript(removeScript, true).catch(() => {});
+      }
+      return;
+    }
+
+    const variant = this.getCompanionVariant();
+    const meta = resolveCompanionCursorMeta(variant);
+    const activity = this.agentCursor?.visible
+      ? inferCursorActivity(
+          this.agentCursor.label,
+          this.agentCursor.clicking,
+          this.companionActivity,
+        )
+      : this.companionActivity;
+    const statusText =
+      mode === "agent"
+        ? this.agentCursor?.label
+          ? `${this.agentCursor.label}...`
+          : activity === "thinking"
+            ? "Thinking..."
+            : activity === "searching"
+              ? "Searching..."
+              : activity === "reading"
+                ? "Reading page..."
+                : activity === "typing"
+                  ? "Typing..."
+                  : "Working on task"
+        : "Paused — your turn to interact";
+
+    const script = buildControlPopupScript({
+      visible: true,
+      mode,
+      companionName: meta.name,
+      color: meta.color,
+      variant,
+      activity,
+      statusText,
+      pos: this.controlPopupPos,
+    });
+    void this.agentDOM
+      .evalInOverlayWorld(script)
+      .then((ctxId) => {
+        if (typeof ctxId === "number") {
+          this.overlayContextId = ctxId;
+        }
+      })
+      .catch(() => {});
+  }
+
+  private syncCursorOverlayToPage(
+    cursor: AgentCursorState | null,
+    _companionName = "Companion",
+  ): void {
+    const wc = this.getAliveWebContents();
+    if (!wc || this.isInternalPage()) return;
+    const now = Date.now();
+
+    if (!cursor || !cursor.visible) {
+      this.lastCursorOverlayPos = null;
+      this.lastCursorOverlayActivity = "idle";
+      this.lastCursorOverlayPushAt = now;
+      const clearExpr = `(() => { const el = document.getElementById('__bwz-ai-cursor-root'); if (el) el.remove(); window.__bwzCursorMotion = null; })()`;
+      if (this.agentDOM.isCdpAttached()) {
+        void this.agentDOM.evalInOverlayWorld(clearExpr).catch(() => {});
+      }
+      void wc.executeJavaScript(clearExpr, true).catch(() => {});
+      return;
+    }
+
+    const x = Math.round(cursor.x);
+    const y = Math.round(cursor.y);
+    const color = cursor.color || "#3b82f6";
+    const clicking = Boolean(cursor.clicking);
+    const variant = this.getCompanionVariant();
+    const meta = resolveCompanionCursorMeta(variant);
+    const frames = this.getCompanionFrames();
+    const activity = inferCursorActivity(cursor.label, clicking, cursor.activity ?? this.companionActivity);
+    const movedDist = this.lastCursorOverlayPos
+      ? Math.hypot(x - this.lastCursorOverlayPos.x, y - this.lastCursorOverlayPos.y)
+      : Number.POSITIVE_INFINITY;
+    if (
+      !clicking &&
+      movedDist < 2 &&
+      activity === this.lastCursorOverlayActivity &&
+      now - this.lastCursorOverlayPushAt < 18
+    ) {
+      return;
+    }
+    this.lastCursorOverlayPushAt = now;
+    this.lastCursorOverlayPos = { x, y };
+    this.lastCursorOverlayActivity = activity;
+
+    const script = buildCursorOverlayScript({
+      x,
+      y,
+      color,
+      clicking,
+      activity,
+      variant,
+      companionName: meta.name,
+      frames,
+    });
+    if (this.agentDOM.isCdpAttached()) {
+      void this.agentDOM
+        .evalInOverlayWorld(script)
+        .then((ctxId) => {
+          if (typeof ctxId === "number") {
+            this.overlayContextId = ctxId;
+          }
+        })
+        .catch(() => {});
+    } else {
+      void wc.executeJavaScript(script, true).catch(() => {});
+    }
+  }
+
+  private resolveHandBackWaiters(outcome: "resumed" | "released" | "aborted"): void {
+    const waiters = this.handBackWaiters.splice(0);
+    for (const resolve of waiters) {
+      resolve(outcome);
+    }
+  }
+
+  async waitForHandBack(signal?: AbortSignal): Promise<"resumed" | "released" | "aborted"> {
+    if (this.released) return "released";
+    if (this.pageControl.kind === "agent") return "resumed";
+    if (signal?.aborted) return "aborted";
+    return new Promise((resolve) => {
+      const finish = (outcome: "resumed" | "released" | "aborted") => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(outcome);
+      };
+      const onAbort = () => {
+        const idx = this.handBackWaiters.indexOf(finish);
+        if (idx >= 0) this.handBackWaiters.splice(idx, 1);
+        finish("aborted");
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.handBackWaiters.push(finish);
+    });
+  }
+
   /**
    * Pause AI drive for human takeover (`pauseDriveForUserTakeover(requestId)`):
    * 1. Flips pageControl to `user`
-   * 2. Bumps takeoverAttempt & waits up to 15s for in-flight AgentDOM ops to settle
-   * 3. Atomically swaps listeners to `"takeover"` mode
+   * 2. Waits briefly for in-flight AgentDOM ops to settle cleanly
+   * 3. Swaps listeners to `"takeover"` mode and hides the AI cursor
    */
-  async pauseDriveForUserTakeover(requestId = crypto.randomUUID()): Promise<string | null> {
+  async pauseDriveForUserTakeover(requestId: string = crypto.randomUUID()): Promise<string | null> {
     if (this.released) return null;
+    if (this.pageControl.kind === "user") {
+      this.agentCursor = null;
+      this.syncCursorOverlayToPage(null);
+      return this.pageControl.agentId;
+    }
+    if (this.pageControl.kind === "sign-in") {
+      const signedInReq = this.pageControl.requestId;
+      if (this.takeOverPrivateSignIn(signedInReq)) {
+        const after = this.drive.getPageControl();
+        return after.kind === "user" ? after.agentId : null;
+      }
+    }
     const prev = this.pageControl;
     const moveRes = this.drive.move({ kind: "take-over", requestId });
     if (!moveRes.ok) return null;
@@ -1081,7 +1375,7 @@ export class TabRuntime {
 
     const drained = await this.agentOperations.holdUntilIdle(
       () => this.shouldRestoreFailedTakeover(attempt),
-      15_000,
+      2_500,
     );
 
     if (
@@ -1090,11 +1384,13 @@ export class TabRuntime {
       this.released ||
       !samePageControl(this.pageControl, expectedControl)
     ) {
-      this.restoreFailedTakeover(attempt, prev);
-      return null;
+      if (this.drive.getPageControl().kind !== "user") {
+        this.restoreFailedTakeover(attempt, prev);
+        return null;
+      }
     }
 
-    await this.tabListenerService.prepareControlModeTransition("takeover", "takeover");
+    await this.tabListenerService.prepareControlModeTransition("takeover", "takeover").catch(() => {});
     if (
       attempt !== this.takeoverAttempt ||
       this.released ||
@@ -1105,6 +1401,7 @@ export class TabRuntime {
     }
 
     this.agentCursor = null;
+    this.syncCursorOverlayToPage(null);
     this.onSnapshotChanged();
     return moveRes.drive.control.agentId;
   }
@@ -1114,14 +1411,15 @@ export class TabRuntime {
    * Runs mandatory hygiene check (`finalCheck`) BEFORE returning control to `"agent"`.
    */
   async resumeDriveAfterUserTakeover(
-    requestId: string,
+    requestId?: string,
     finalCheck?: () => Promise<boolean> | boolean,
   ): Promise<string | null> {
     if (this.released) return null;
     const cur = this.pageControl;
-    if (cur.kind !== "user" || cur.requestId !== requestId) return null;
+    if (cur.kind !== "user" && cur.kind !== "paused" && cur.kind !== "sign-in") return null;
+    if (cur.kind === "user" && requestId && cur.requestId !== requestId) return null;
 
-    await this.tabListenerService.prepareControlModeTransition("agent", "agent");
+    await this.tabListenerService.prepareControlModeTransition("agent", "agent").catch(() => {});
 
     if (finalCheck) {
       let ok = false;
@@ -1135,11 +1433,28 @@ export class TabRuntime {
       }
     }
 
-    const res = this.drive.move({ kind: "hand-back", requestId });
-    if (!res.ok) return null;
+    let resumedAgentId: string | null = null;
+    if (cur.kind === "user") {
+      const res = this.drive.move({ kind: "hand-back", requestId: requestId ?? cur.requestId });
+      if (!res.ok) return null;
+      resumedAgentId = res.drive.control.agentId;
+    } else if (cur.kind === "sign-in") {
+      const req = requestId ?? cur.requestId;
+      const res = this.drive.move({ kind: "finish-sign-in", requestId: req });
+      if (!res.ok) return null;
+      resumedAgentId = res.drive.control.agentId;
+    } else {
+      const driver = this.drive.getDriverId() ?? cur.agentId;
+      const res = this.drive.move({ kind: "grant", driver, agentId: cur.agentId });
+      if (!res.ok) return null;
+      resumedAgentId = res.drive.control.agentId;
+    }
+
+    this.agentDOM.resetDiffState?.();
     this.agentOperations.resume();
     this.applyDriveTransition();
-    return res.drive.control.agentId;
+    this.resolveHandBackWaiters("resumed");
+    return resumedAgentId;
   }
 
   beginPrivateSignIn(requestId: string): boolean {
@@ -1148,6 +1463,7 @@ export class TabRuntime {
     if (!res.ok) return false;
     this.agentOperations.hold();
     this.agentCursor = null;
+    this.syncCursorOverlayToPage(null);
     this.applyDriveTransition();
     return true;
   }
@@ -1157,6 +1473,7 @@ export class TabRuntime {
     const res = this.drive.move({ kind: "take-over-sign-in", requestId });
     if (!res.ok) return false;
     this.agentCursor = null;
+    this.syncCursorOverlayToPage(null);
     this.applyDriveTransition();
     return true;
   }
@@ -1199,6 +1516,8 @@ export class TabRuntime {
       }
     }
     this.agentCursor = null;
+    this.syncCursorOverlayToPage(null);
+    this.resolveHandBackWaiters("released");
     this.applyDriveTransition();
   }
 
@@ -1302,9 +1621,13 @@ export class TabRuntime {
     const wc = this.getAliveWebContents();
     if (wc) {
       this.adblock.setWebContentsAgentControlled(wc, mode === "agent");
+      if (mode === "agent" && !this.isInternalPage()) {
+        void wc.executeJavaScript(WITHOUT_PASSKEYS_SCRIPT, true).catch(() => {});
+      }
     }
     this.tabListenerService.notifyModeChange(mode);
     this.syncAgentRenderingMode(true);
+    this.syncControlPopupToPage();
     this.onSnapshotChanged();
   }
 
@@ -1335,9 +1658,15 @@ export class TabRuntime {
       handleStateChange: async (_prev, next) => {
         if (next === "agent") {
           await this.agentDOM.enableFileChooserInterception().catch(() => {});
+          await this.agentDOM
+            .setWithoutPasskeysInitScript?.(true, WITHOUT_PASSKEYS_SCRIPT)
+            .catch(() => {});
         } else {
           this.agentDOM.resetDiffState();
           await this.agentDOM.disableFileChooserInterception().catch(() => {});
+          await this.agentDOM
+            .setWithoutPasskeysInitScript?.(false, WITHOUT_PASSKEYS_SCRIPT)
+            .catch(() => {});
         }
       },
     };
@@ -1371,6 +1700,11 @@ export class TabRuntime {
       if (!navUrl.includes("#raw") && isStudioSupportedDocument(navUrl, { remoteOnlyRich: true })) {
         event.preventDefault();
         this.navigate(buildStudioUrl(navUrl), navUrl);
+        return;
+      }
+      if (!navUrl.includes("#raw") && isReaderSupportedDocument(navUrl, { remoteOnlyRich: true })) {
+        event.preventDefault();
+        this.navigate(buildReaderUrl(navUrl), navUrl);
         return;
       }
       if (
@@ -1457,6 +1791,7 @@ export class TabRuntime {
     wc.on("did-start-navigation", (_ev, navUrl, isInPlace, isMainFrame) => {
       if (!isMainFrame || isInPlace || this.isInternalPage()) return;
       this.onionLocationUrl = undefined;
+      this.lastHttpStatus = null;
       try {
         const nextHost = new URL(navUrl).hostname;
         const prevHost = this.url.startsWith("http") ? new URL(this.url).hostname : "";
@@ -1519,6 +1854,9 @@ export class TabRuntime {
     wc.on("dom-ready", () => {
       if (this.isInternalPage() || this.errorInfo) return;
       const currentUrl = wc.getURL();
+      if (this.pageControl.kind === "agent") {
+        void wc.executeJavaScript(WITHOUT_PASSKEYS_SCRIPT, true).catch(() => {});
+      }
       this.onDomReady(this.workspaceId, wc, currentUrl);
       void this.adblock.applyPageProtections(wc, currentUrl);
       this.applySavedSiteZoom(currentUrl);
@@ -1532,6 +1870,9 @@ export class TabRuntime {
       if (!this.isInternalPage() && !this.errorInfo) {
         probeDomFavicons();
         this.applyMobileEmulation();
+        if (resolveEffectiveControlMode(this.pageControl) !== "human") {
+          this.syncControlPopupToPage();
+        }
         const pageUrl = wc.getURL();
         if (!this.onionLocationUrl && pageUrl.startsWith("https://")) {
           void wc
@@ -1740,6 +2081,13 @@ export class TabPoolManager {
   private tabGroups: TabGroupRecord[] = [];
   private activeGroupId: string | null = null;
   private dragPreviewHidden = false;
+  private activeCompanionVariant = "mira";
+  private companionFramesByVariant = new Map<string, Record<string, string[]>>();
+  private overlayCallbacks?: {
+    onTakeOver?: (tabId: string) => void;
+    onHandBack?: (tabId: string) => void;
+    onStop?: (tabId: string) => void;
+  };
   private viewportBounds: {
     primary: LayoutViewportRect;
     secondary: LayoutViewportRect | null;
@@ -1938,6 +2286,43 @@ export class TabPoolManager {
     } catch { /* ignore */ }
   }
 
+  setCompanionVariant(variant: string): void {
+    this.activeCompanionVariant = variant || "mira";
+    for (const tab of this.tabs.values()) {
+      tab.refreshOverlayUi();
+    }
+  }
+
+  setCompanionFrames(variant: string, frames: Record<string, string[]>): void {
+    if (!variant || !frames) return;
+    this.companionFramesByVariant.set(variant, frames);
+    if (variant === this.activeCompanionVariant) {
+      for (const tab of this.tabs.values()) {
+        tab.refreshOverlayUi();
+      }
+    }
+  }
+
+  setOverlayCallbacks(callbacks: {
+    onTakeOver?: (tabId: string) => void;
+    onHandBack?: (tabId: string) => void;
+    onStop?: (tabId: string) => void;
+  }): void {
+    this.overlayCallbacks = callbacks;
+  }
+
+  setCompanionActivity(activity: CursorCompanionActivity, tabId?: string): void {
+    if (tabId) {
+      this.tabs.get(tabId)?.setCompanionActivity(activity);
+      return;
+    }
+    for (const tab of this.tabs.values()) {
+      if (tab.isAgentActivelyControlling()) {
+        tab.setCompanionActivity(activity);
+      }
+    }
+  }
+
   createTab(opts: {
     url?: string;
     workspaceId?: string;
@@ -1976,6 +2361,13 @@ export class TabPoolManager {
         }
         return set;
       })(),
+      getCompanionVariant: () => this.activeCompanionVariant,
+      getCompanionFrames: () => this.companionFramesByVariant.get(this.activeCompanionVariant),
+      onOverlayAction: (tabId, action) => {
+        if (action.type === "take-over") this.overlayCallbacks?.onTakeOver?.(tabId);
+        else if (action.type === "hand-back") this.overlayCallbacks?.onHandBack?.(tabId);
+        else if (action.type === "stop") this.overlayCallbacks?.onStop?.(tabId);
+      },
       isHttpsOnlyActive: () => this.isHttpsOnlyEnabled?.(workspaceId) ?? false,
       isTorAutoOnionActive: () => this.isAutoOnionActive?.(workspaceId) ?? false,
       onSetupView: (rt, view) => {
@@ -2741,6 +3133,16 @@ export class TabPoolManager {
       const wc = tab.view?.webContents;
       if (wc && !wc.isDestroyed() && wc.id === wcId) {
         tab.setOnionLocation(onionUrl, pageUrl);
+        return;
+      }
+    }
+  }
+
+  setHttpStatusForWebContents(wcId: number, statusCode: number, pageUrl: string): void {
+    for (const tab of this.tabs.values()) {
+      const wc = tab.view?.webContents;
+      if (wc && !wc.isDestroyed() && wc.id === wcId) {
+        tab.setLastHttpStatus(statusCode, pageUrl);
         return;
       }
     }

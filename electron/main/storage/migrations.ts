@@ -1021,6 +1021,37 @@ const MIGRATIONS: readonly DatabaseMigration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: "encrypted_mcp_connections",
+    sql: `
+      CREATE TABLE IF NOT EXISTS mcp_connections (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        auth_type TEXT NOT NULL CHECK (auth_type IN ('none','bearer','oauth')),
+        credentials_ciphertext TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS mcp_connections_owner
+        ON mcp_connections(owner_id, updated_at DESC);
+    `,
+  },
+  {
+    version: 6,
+    name: "keep_out_rule_notes",
+    sql: `
+      ALTER TABLE keep_out_rules ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    `,
+  },
+  {
+    version: 7,
+    name: "keep_out_rule_strict",
+    sql: `
+      ALTER TABLE keep_out_rules ADD COLUMN strict INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

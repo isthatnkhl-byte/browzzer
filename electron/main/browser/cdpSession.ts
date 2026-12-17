@@ -386,6 +386,8 @@ export class CdpSessionController {
   private attachedBySelf = false;
   private autoAttachEnabled = false;
   private listenersBound = false;
+  private passkeyInitScriptId: string | null = null;
+  private readonly overlayBindingsAdded = new Set<string>();
 
   private readonly messageListener = (...args: unknown[]) => {
     this.handleDebuggerMessage(args);
@@ -394,9 +396,38 @@ export class CdpSessionController {
   private readonly detachListener = () => {
     this.autoAttachEnabled = false;
     this.activeDialog = null;
+    this.passkeyInitScriptId = null;
+    this.overlayBindingsAdded.clear();
     this.childSessions.clear();
     this.isolatedWorlds.clear();
   };
+
+  async setWithoutPasskeysEnabled(enabled: boolean, scriptSource: string): Promise<void> {
+    if (!this.isAttached()) return;
+    if (enabled) {
+      if (this.passkeyInitScriptId) return;
+      const res = await this.send<{ identifier?: string }>(
+        "Page.addScriptToEvaluateOnNewDocument",
+        { source: scriptSource },
+        undefined,
+        3_000,
+      ).catch(() => null);
+      if (res?.identifier) {
+        this.passkeyInitScriptId = res.identifier;
+      }
+      return;
+    }
+    if (this.passkeyInitScriptId) {
+      const id = this.passkeyInitScriptId;
+      this.passkeyInitScriptId = null;
+      await this.send(
+        "Page.removeScriptToEvaluateOnNewDocument",
+        { identifier: id },
+        undefined,
+        3_000,
+      ).catch(() => {});
+    }
+  }
 
   onEvent(
     listener: (method: string, params: Record<string, unknown>, sessionId?: string) => void,
@@ -651,6 +682,43 @@ export class CdpSessionController {
     );
     this.isolatedWorlds.set(key, res.executionContextId);
     return res.executionContextId;
+  }
+
+  /**
+   * Evaluates UI overlay code inside CDP's isolated world (`browzzer-dom-private`),
+   * ensuring a binding like `__bwzOverlayAction` is registered solely in that
+   * isolated world so untrusted page scripts cannot invoke or spoof host actions.
+   */
+  async evalInOverlayWorld(
+    expression: string,
+    bindingName = "__bwzOverlayAction",
+  ): Promise<number | null> {
+    try {
+      await this.ensureAttached();
+      const frames = await this.getFrameTree();
+      const mainFrame = frames.find((f) => !f.parentId) ?? frames[0];
+      if (!mainFrame?.frameId) return null;
+      const contextId = await this.getOrCreateIsolatedWorld(mainFrame.frameId);
+      if (bindingName && !this.overlayBindingsAdded.has(bindingName)) {
+        await this.send("Runtime.enable", {}, undefined, 2_000).catch(() => {});
+        await this.send(
+          "Runtime.addBinding",
+          { name: bindingName, executionContextName: "browzzer-dom-private" },
+          undefined,
+          2_000,
+        ).catch(() => {});
+        this.overlayBindingsAdded.add(bindingName);
+      }
+      await this.send(
+        "Runtime.evaluate",
+        { expression, contextId, awaitPromise: false },
+        undefined,
+        3_000,
+      );
+      return contextId;
+    } catch {
+      return null;
+    }
   }
 
   private collectClosedShadowRoots(
@@ -1098,8 +1166,8 @@ export class CdpSessionController {
       3_000,
       opts.signal,
     );
-    if ((opts.holdMs ?? 45) > 0) {
-      await new Promise((r) => setTimeout(r, opts.holdMs ?? 45));
+    if ((opts.holdMs ?? 12) > 0) {
+      await new Promise((r) => setTimeout(r, opts.holdMs ?? 12));
     }
     await this.send(
       "Input.dispatchMouseEvent",
@@ -1151,6 +1219,230 @@ export class CdpSessionController {
       3_000,
       opts.signal,
     );
+  }
+
+  async getViewportSize(signal?: AbortSignal): Promise<[number, number] | null> {
+    if (!this.isAttached()) return null;
+    const res = await this.send<{
+      cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
+    }>("Page.getLayoutMetrics", {}, undefined, 2_000, signal).catch(() => null);
+    const w = res?.cssLayoutViewport?.clientWidth;
+    const h = res?.cssLayoutViewport?.clientHeight;
+    return typeof w === "number" && w > 0 && typeof h === "number" && h > 0 ? [w, h] : null;
+  }
+
+  async dispatchHandoffMouse(
+    event: "move" | "down" | "up",
+    x: number,
+    y: number,
+    button: "left" | "middle" | "right" = "left",
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const clamped = await this.clampPointToViewport(x, y, signal);
+    const buttonsMask = button === "right" ? 2 : button === "middle" ? 4 : 1;
+    const type =
+      event === "move"
+        ? "mouseMoved"
+        : event === "down"
+          ? "mousePressed"
+          : "mouseReleased";
+    await this.send(
+      "Input.dispatchMouseEvent",
+      {
+        type,
+        x: clamped.x,
+        y: clamped.y,
+        button: event === "move" ? "none" : button,
+        buttons: event === "down" ? buttonsMask : 0,
+        ...(event === "move" ? {} : { clickCount: 1 }),
+      },
+      undefined,
+      3_000,
+      signal,
+    );
+  }
+
+  async dispatchHandoffWheel(
+    x: number,
+    y: number,
+    deltaX: number,
+    deltaY: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const clamped = await this.clampPointToViewport(x, y, signal);
+    await this.send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseWheel",
+        x: clamped.x,
+        y: clamped.y,
+        deltaX,
+        deltaY,
+      },
+      undefined,
+      3_000,
+      signal,
+    );
+  }
+
+  async dispatchHandoffText(text: string, signal?: AbortSignal): Promise<void> {
+    await this.send("Input.insertText", { text }, undefined, 4_000, signal);
+  }
+
+  async dispatchHandoffKeyCombo(keyCombo: string, signal?: AbortSignal): Promise<void> {
+    const parts = keyCombo.split("+").filter(Boolean);
+    const rawKey = parts.pop() || keyCombo;
+    let modifiers = 0;
+    for (const mod of parts) {
+      const lower = mod.toLowerCase();
+      if (lower === "alt") modifiers |= 1;
+      else if (lower === "control" || lower === "ctrl") modifiers |= 2;
+      else if (lower === "meta" || lower === "cmd") modifiers |= 4;
+      else if (lower === "shift") modifiers |= 8;
+    }
+
+    const keySpecMap: Record<string, { code: string; vk: number }> = {
+      Enter: { code: "Enter", vk: 13 },
+      Tab: { code: "Tab", vk: 9 },
+      Backspace: { code: "Backspace", vk: 8 },
+      Delete: { code: "Delete", vk: 46 },
+      Escape: { code: "Escape", vk: 27 },
+      ArrowUp: { code: "ArrowUp", vk: 38 },
+      ArrowDown: { code: "ArrowDown", vk: 40 },
+      ArrowLeft: { code: "ArrowLeft", vk: 37 },
+      ArrowRight: { code: "ArrowRight", vk: 39 },
+      Home: { code: "Home", vk: 36 },
+      End: { code: "End", vk: 35 },
+      PageUp: { code: "PageUp", vk: 33 },
+      PageDown: { code: "PageDown", vk: 34 },
+    };
+
+    const mapped = keySpecMap[rawKey];
+    let code = mapped?.code;
+    let vk = mapped?.vk;
+    if (!code && rawKey.length === 1) {
+      const upper = rawKey.toUpperCase();
+      if (upper >= "A" && upper <= "Z") {
+        code = `Key${upper}`;
+        vk = upper.charCodeAt(0);
+      } else if (upper >= "0" && upper <= "9") {
+        code = `Digit${upper}`;
+        vk = upper.charCodeAt(0);
+      }
+    }
+
+    await this.dispatchTrustedKeyPress(rawKey, {
+      code: code ?? rawKey,
+      ...(vk ? { windowsVirtualKeyCode: vk } : {}),
+      modifiers,
+      signal,
+    });
+  }
+
+  async copySelectionText(signal?: AbortSignal): Promise<string> {
+    const script = `(() => {
+      const readWin = (win) => {
+        try {
+          const sel = win && win.getSelection ? win.getSelection() : null;
+          const text = sel ? String(sel.toString() || '') : '';
+          if (text) return text;
+          const doc = win && win.document;
+          if (!doc) return '';
+          for (const f of doc.querySelectorAll('iframe')) {
+            try {
+              const nested = readWin(f.contentWindow);
+              if (nested) return nested;
+            } catch {}
+          }
+        } catch {}
+        return '';
+      };
+      return readWin(window);
+    })()`;
+
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    for (const childSessionId of sessions) {
+      const res = await this.send<{ result?: { value?: unknown } }>(
+        "Runtime.evaluate",
+        { expression: script, returnByValue: true },
+        childSessionId,
+        2_000,
+        signal,
+      ).catch(() => null);
+      if (typeof res?.result?.value === "string" && res.result.value.length > 0) {
+        return res.result.value;
+      }
+    }
+    return "";
+  }
+
+  async readActiveInputField(
+    signal?: AbortSignal,
+  ): Promise<[string, string, number | null] | null> {
+    const script = `(() => {
+      const drill = (doc) => {
+        if (!doc) return null;
+        let field = doc.activeElement;
+        while (field) {
+          if (field.shadowRoot && field.shadowRoot.activeElement) {
+            field = field.shadowRoot.activeElement;
+            continue;
+          }
+          if (field.tagName === 'IFRAME') {
+            try {
+              if (field.contentDocument && field.contentDocument.activeElement) {
+                doc = field.contentDocument;
+                field = doc.activeElement;
+                continue;
+              }
+            } catch {
+              return null;
+            }
+          }
+          break;
+        }
+        if (!(field instanceof HTMLInputElement)) return null;
+        const winOrigin = doc.location?.origin || location.origin;
+        if (field.type === 'password') {
+          return [winOrigin, field.value, [...doc.querySelectorAll('input[type="password"]')].indexOf(field)];
+        }
+        const type = (field.type || '').toLowerCase();
+        const inputMode = (field.getAttribute('inputmode') || '').toLowerCase();
+        const auto = (field.getAttribute('autocomplete') || '').toLowerCase();
+        if (
+          ['email', 'text', 'tel', 'search'].includes(type) ||
+          inputMode === 'email' ||
+          auto.includes('username') ||
+          auto.includes('email')
+        ) {
+          return [winOrigin, field.value, null];
+        }
+        return null;
+      };
+      return drill(document);
+    })()`;
+
+    const sessions: Array<string | undefined> = [undefined, ...this.childSessions.keys()];
+    for (const childSessionId of sessions) {
+      const res = await this.send<{ result?: { value?: unknown } }>(
+        "Runtime.evaluate",
+        { expression: script, returnByValue: true },
+        childSessionId,
+        2_000,
+        signal,
+      ).catch(() => null);
+      const val = res?.result?.value;
+      if (
+        Array.isArray(val) &&
+        val.length === 3 &&
+        typeof val[0] === "string" &&
+        typeof val[1] === "string" &&
+        (val[2] === null || typeof val[2] === "number")
+      ) {
+        return [val[0], val[1], val[2]];
+      }
+    }
+    return null;
   }
 
   async focusAndTypeBackendNode(
@@ -1374,6 +1666,7 @@ export class CdpSessionController {
     this.attachedBySelf = false;
     this.autoAttachEnabled = false;
     this.activeDialog = null;
+    this.passkeyInitScriptId = null;
     this.childSessions.clear();
     this.isolatedWorlds.clear();
     this.eventSubscribers.clear();

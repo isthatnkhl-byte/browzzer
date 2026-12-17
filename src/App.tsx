@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   isIncognitoWorkspace,
+  resolveCompanionCursorMeta,
   type AdblockStats,
   type BookmarkRecord,
   type BrowseTimeRecord,
@@ -40,6 +41,13 @@ import {
   type SearchSuggestionItem,
 } from "../shared/searchSuggestions";
 import { AiSidebar } from "./components/AiSidebar";
+import { CompanionSlot } from "./components/CompanionSlot";
+import {
+  getStoredCompanionVariant,
+  subscribeCompanionVariant,
+  syncCompanionFramesToMain,
+} from "./three/companionActivity";
+import { formatRelativeAge } from "./components/AgentTracePrimitives";
 import {
   GroupedTabsOverlay,
   computeSnapTargets,
@@ -51,6 +59,7 @@ import {
   IconAppWindow,
   IconBack,
   IconBot,
+  IconChatMessage,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -143,6 +152,10 @@ export const App: React.FC = () => {
   const [groupedTabIds, setGroupedTabIds] = useState<string[]>([]);
   const [groupLayout, setGroupLayout] = useState<GroupLayoutPreset>("auto");
   const [groupRatios, setGroupRatios] = useState<GroupRatios>({ col: 0.5, row: 0.5 });
+  const [modalBackdropThumbs, setModalBackdropThumbs] = useState<Record<string, string> | null>(null);
+  const modalOverlayCountRef = useRef(0);
+  const [floatingHudPos, setFloatingHudPos] = useState<{ x: number; y: number } | null>(null);
+  const [activeCompanionVar, setActiveCompanionVar] = useState(() => getStoredCompanionVariant());
   const [tabGroups, setTabGroups] = useState<TabGroupRecord[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -291,6 +304,7 @@ export const App: React.FC = () => {
   const [userRequests, setUserRequests] = useState<UserRequestView[]>([]);
 
   const [sidebarCompact, setSidebarCompact] = useState(true);
+  const [chatsExpanded, setChatsExpanded] = useState(true);
   const [showAiSidebar, setShowAiSidebar] = useState(true);
   const [showSmtc, setShowSmtc] = useState(false);
   const [topMenuExpanded, setTopMenuExpanded] = useState(false);
@@ -769,9 +783,16 @@ export const App: React.FC = () => {
     [tabs, activeWorkspaceId],
   );
 
+  // Companion Chat views (`browzzer://chat`) belong in the Chats section rather than the Tabs strip/list
+  const visibleWorkspaceTabs = useMemo(
+    () => workspaceTabs.filter((t) => !t.url.startsWith("browzzer://chat")),
+    [workspaceTabs],
+  );
+
   const tabCountsByWorkspace = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const t of tabs) {
+      if (t.url.startsWith("browzzer://chat")) continue;
       counts[t.workspaceId] = (counts[t.workspaceId] ?? 0) + 1;
     }
     return counts;
@@ -952,6 +973,38 @@ export const App: React.FC = () => {
       window.removeEventListener("keydown", onKey);
     };
   }, [peekState.isOpen]);
+
+  useEffect(() => {
+    const onModalOverlay = (ev: Event) => {
+      const open = Boolean((ev as CustomEvent<{ open?: boolean }>).detail?.open);
+      const prev = modalOverlayCountRef.current;
+      const next = Math.max(0, prev + (open ? 1 : -1));
+      modalOverlayCountRef.current = next;
+      if (prev === 0 && next > 0) {
+        void api?.invoke("tabs:drag-preview-start", {}).then((res) => {
+          const thumbs = (res as { thumbnails?: Record<string, string> })?.thumbnails ?? {};
+          if (modalOverlayCountRef.current > 0) {
+            setModalBackdropThumbs(thumbs);
+          }
+        });
+      } else if (prev > 0 && next === 0) {
+        setModalBackdropThumbs(null);
+        void api?.invoke("tabs:drag-preview-end", {});
+      }
+    };
+    window.addEventListener("browzzer:modal-overlay", onModalOverlay);
+    return () => {
+      window.removeEventListener("browzzer:modal-overlay", onModalOverlay);
+    };
+  }, []);
+
+  useEffect(() => {
+    syncCompanionFramesToMain(activeCompanionVar);
+    return subscribeCompanionVariant((nextVar) => {
+      setActiveCompanionVar(nextVar);
+      syncCompanionFramesToMain(nextVar);
+    });
+  }, [activeCompanionVar]);
 
   const audibleTabs = useMemo(
     () =>
@@ -1341,14 +1394,14 @@ export const App: React.FC = () => {
       | { kind: "tab"; tab: TabSnapshot }
     > = [];
     const seenGroups = new Set<string>();
-    for (const t of workspaceTabs) {
+    for (const t of visibleWorkspaceTabs) {
       const grp = tabGroups.find((g) => g.tabIds.includes(t.id));
       if (grp) {
         if (seenGroups.has(grp.id)) continue;
         seenGroups.add(grp.id);
         const members = grp.tabIds
           .map((id) => tabs.find((x) => x.id === id))
-          .filter((x): x is TabSnapshot => Boolean(x));
+          .filter((x): x is TabSnapshot => Boolean(x && !x.url.startsWith("browzzer://chat")));
         if (members.length >= 2) {
           items.push({ kind: "group", group: grp, members });
         } else {
@@ -1359,7 +1412,7 @@ export const App: React.FC = () => {
       }
     }
     return items;
-  }, [workspaceTabs, tabGroups, tabs]);
+  }, [visibleWorkspaceTabs, tabGroups, tabs]);
 
   const isBookmarked = useMemo(
     () => Boolean(activeTab && bookmarks.some((b) => b.url === activeTab.url)),
@@ -2004,6 +2057,19 @@ export const App: React.FC = () => {
               )}
               {!isTopTabs && (
               <>
+              <button
+                className={`rail-util-btn rail-chats-btn ${activeTab?.url.startsWith("browzzer://chat") ? "active" : ""}`}
+                title="Chats — Open New Companion Chat Window"
+                onClick={() =>
+                  void api.invoke("chat:new", {
+                    openWindow: true,
+                    workspaceId: activeWorkspaceId,
+                  })
+                }
+              >
+                <IconChatMessage size={15} />
+              </button>
+              <div className="rail-divider" />
               <div className="rail-tabs">
                 {sidebarItems.map((item) => {
                   if (item.kind === "group") {
@@ -2218,15 +2284,17 @@ export const App: React.FC = () => {
                       onClick={() => void api.invoke("workspaces:select", { workspaceId: ws.id })}
                       title={`${ws.name}${ws.isolatedSession !== false ? " • Isolated session container" : ""}`}
                     >
-                      <WorkspaceBadge
-                        name={ws.name}
-                        color={
-                          ws.id === "ws-general" && ws.accentHex === "#7c3aed"
-                            ? (ACCENT_TOKENS[settings.accentPreset]?.hex ?? ws.accentHex)
-                            : ws.accentHex
-                        }
-                        size={20}
-                      />
+                      {ws.name.trim().toLowerCase() !== "general" && (
+                        <WorkspaceBadge
+                          name={ws.name}
+                          color={
+                            ws.id === "ws-general" && ws.accentHex === "#7c3aed"
+                              ? (ACCENT_TOKENS[settings.accentPreset]?.hex ?? ws.accentHex)
+                              : ws.accentHex
+                          }
+                          size={20}
+                        />
+                      )}
                       <span className="ws-item-label" style={{ fontWeight: ws.id === activeWorkspaceId ? 600 : 500 }}>
                         {ws.name}
                       </span>
@@ -2357,10 +2425,96 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+              <div className="ws-chats-section">
+                <div className="section-label" style={{ marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="chats-section-toggle"
+                    onClick={() => setChatsExpanded((v) => !v)}
+                    title={chatsExpanded ? "Collapse Chats" : "Expand Chats"}
+                  >
+                    <span>Chats</span>
+                    <span className={`chats-caret ${chatsExpanded ? "open" : ""}`}>
+                      <IconChevronDown size={11} />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 20, height: 20 }}
+                    title="New Companion Chat Window"
+                    onClick={() =>
+                      void api.invoke("chat:new", {
+                        openWindow: true,
+                        workspaceId: activeWorkspaceId,
+                      })
+                    }
+                  >
+                    <IconPlus size={12} />
+                  </button>
+                </div>
+
+                {chatsExpanded && (
+                  <div className="chat-list">
+                    {(chat.sessions ?? []).map((sess) => {
+                      const isActiveChat = sess.id === chat.sessionId;
+                      return (
+                        <div
+                          key={sess.id}
+                          className={`chat-item ${isActiveChat ? "active" : ""}`}
+                          title={sess.title}
+                          onClick={() =>
+                            void api.invoke("chat:select", {
+                              sessionId: sess.id,
+                              openWindow: true,
+                              workspaceId: activeWorkspaceId,
+                            })
+                          }
+                        >
+                          <CompanionSlot variant="micro" status={sess.status} />
+                          <span className="chat-item-title">{sess.title}</span>
+                          <span className="chat-item-age">
+                            {formatRelativeAge(sess.updatedAt)}
+                          </span>
+                          {(chat.sessions?.length ?? 0) > 1 && (
+                            <button
+                              type="button"
+                              className="tab-close"
+                              title="Close Chat"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void api.invoke("chat:delete", { sessionId: sess.id });
+                              }}
+                            >
+                              <IconClose size={10} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {!isTopTabs ? (
                 <>
               <div className="section-label" style={{ marginTop: 4 }}>
-                <span>Tabs ({workspaceTabs.length})</span>
+                <span>Tabs ({visibleWorkspaceTabs.length})</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title="New Tab (Ctrl+T)"
+                  onClick={() =>
+                    void api.invoke("tabs:create", {
+                      url: "browzzer://newtab",
+                      workspaceId: activeWorkspaceId,
+                      focus: true,
+                    })
+                  }
+                >
+                  <IconPlus size={12} />
+                </button>
               </div>
 
               <div className="tab-list">
@@ -4560,45 +4714,100 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Agent Takeover / Telemetry HUD */}
-          {activeTab && activeTab.effectiveMode !== "human" && (
-            <div className={`control-hud ${activeTab.effectiveMode}`}>
-              <div className="hud-left">
-                <span className={`pulse-dot ${activeTab.effectiveMode}`} />
-                <strong>
-                  {activeTab.effectiveMode === "agent"
-                    ? "Browzzer AI is controlling this tab"
-                    : "Human Takeover Active — AI automation paused"}
-                </strong>
-                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                  Render: {activeTab.targetFps}fps
-                  {activeTab.agentCursor?.visible
-                    ? ` • Cursor (${activeTab.agentCursor.x}, ${activeTab.agentCursor.y}) [${activeTab.agentCursor.label}]`
-                    : ""}
-                </span>
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {activeTab.effectiveMode === "agent" ? (
-                  <button
-                    className="pill-btn warn"
-                    onClick={() => void api.invoke("tabs:take-over", { tabId: activeTab.id })}
-                  >
-                    Take Over
-                  </button>
-                ) : (
-                  <button
-                    className="pill-btn primary"
-                    onClick={() => void api.invoke("tabs:hand-back", { tabId: activeTab.id })}
-                  >
-                    Hand Back to AI
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
           {/* Multi-Pane / Single Viewport Mount Stage */}
           <div ref={viewportStageRef} className="viewport-stage">
+            {activeTab &&
+              isInternalRoute &&
+              activeTab.effectiveMode !== "human" && (() => {
+                const cMeta = resolveCompanionCursorMeta(activeCompanionVar);
+                const isAgentCtrl = activeTab.effectiveMode === "agent";
+                return (
+                  <div
+                    className={`floating-control-pill ${activeTab.effectiveMode}`}
+                    style={
+                      {
+                        "--fc-accent": cMeta.color,
+                        ...(floatingHudPos
+                          ? { left: floatingHudPos.x, top: floatingHudPos.y, transform: "none" }
+                          : {}),
+                      } as React.CSSProperties
+                    }
+                  >
+                    <div
+                      className="floating-control-pill-hdr"
+                      title="Drag to move"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        const box = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+                        const stage = viewportStageRef.current?.getBoundingClientRect();
+                        const offX = e.clientX - box.left;
+                        const offY = e.clientY - box.top;
+                        const onMove = (ev: PointerEvent) => {
+                          if (!stage) return;
+                          const nx = Math.max(8, Math.min(stage.width - box.width - 8, Math.round(ev.clientX - stage.left - offX)));
+                          const ny = Math.max(8, Math.min(stage.height - box.height - 8, Math.round(ev.clientY - stage.top - offY)));
+                          setFloatingHudPos({ x: nx, y: ny });
+                        };
+                        const onUp = () => {
+                          window.removeEventListener("pointermove", onMove);
+                          window.removeEventListener("pointerup", onUp);
+                        };
+                        window.addEventListener("pointermove", onMove);
+                        window.addEventListener("pointerup", onUp);
+                      }}
+                    >
+                      <span>{isAgentCtrl ? `Controlled by ${cMeta.name}` : "Handed over to you"}</span>
+                    </div>
+                    <div className="floating-control-pill-card">
+                      <span className="floating-control-pill-beacon" aria-hidden="true" />
+                      <span className="floating-control-pill-status">
+                        {isAgentCtrl
+                          ? activeTab.agentCursor?.visible
+                            ? `${activeTab.agentCursor.label}...`
+                            : "Working on task"
+                          : "Paused — your turn to interact"}
+                      </span>
+                      <div className="floating-control-pill-actions">
+                        {isAgentCtrl ? (
+                          <>
+                            <button
+                              type="button"
+                              className="fc-btn fc-takeover"
+                              onClick={() => void api.invoke("tabs:take-over", { tabId: activeTab.id })}
+                            >
+                              Take over
+                            </button>
+                            <button
+                              type="button"
+                              className="fc-btn fc-stop"
+                              onClick={() => void api.invoke("chat:stop", {})}
+                            >
+                              Stop
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="fc-btn fc-handback"
+                              onClick={() => void api.invoke("tabs:hand-back", { tabId: activeTab.id })}
+                            >
+                              Hand back
+                            </button>
+                            <button
+                              type="button"
+                              className="fc-btn fc-stop"
+                              onClick={() => void api.invoke("chat:stop", {})}
+                            >
+                              Stop
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             {activeTab?.isLoading && <div className="nav-loading-bar" aria-hidden="true" />}
 
             {isGrouped ? (() => {
@@ -4773,9 +4982,13 @@ export const App: React.FC = () => {
                             }}
                             className="viewport-pane-body"
                           >
-                            {resizeState && resizeState.thumbnails[paneTab.id] && (
+                            {((resizeState && resizeState.thumbnails[paneTab.id]) ||
+                              modalBackdropThumbs?.[paneTab.id]) && (
                               <img
-                                src={resizeState.thumbnails[paneTab.id]}
+                                src={
+                                  resizeState?.thumbnails[paneTab.id] ||
+                                  modalBackdropThumbs?.[paneTab.id]
+                                }
                                 alt=""
                                 className="resize-preview-img"
                                 draggable={false}
@@ -4842,10 +5055,45 @@ export const App: React.FC = () => {
                                 ytMusicOpen={ytMusicOpen}
                                 onToggleYtMusic={() => void api.invoke("ytmusic:toggle", {})}
                                 onToggleFocusMode={toggleFocusMode}
+                                chat={chat}
+                                userRequests={userRequests}
+                                activeWorkspaceId={activeWorkspaceId}
+                                onSendChat={(prompt, explicitTabId, attachments) =>
+                                  void api.invoke("chat:send", {
+                                    prompt,
+                                    tabId: explicitTabId ?? activeTabId,
+                                    ...(attachments?.length ? { attachments } : {}),
+                                  })
+                                }
+                                onSteerChat={(instruction) =>
+                                  void api.invoke("chat:steer", { instruction })
+                                }
+                                onStopChat={() => void api.invoke("chat:stop", {})}
+                                onNewChat={() =>
+                                  void api.invoke("chat:new", {
+                                    openWindow: true,
+                                    workspaceId: activeWorkspaceId,
+                                  })
+                                }
+                                onAnswerRequest={(requestId: string, answer: UserRequestAnswer) =>
+                                  api.invoke("userRequests:answer", { requestId, answer }) as Promise<{
+                                    handled?: boolean;
+                                    savableLogin?: { host: string };
+                                  }>
+                                }
                                 onNavigate={(u) =>
                                   void api.invoke("tabs:navigate", { tabId: paneTab.id, input: u })
                                 }
-                                onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}
+                                onFocusTab={(tabId, fallbackUrl) => {
+                                  if (tabId && tabs.some((t) => t.id === tabId)) {
+                                    void api.invoke("tabs:focus", { tabId });
+                                  } else if (fallbackUrl) {
+                                    void api.invoke("tabs:create", {
+                                      url: fallbackUrl,
+                                      workspaceId: activeWorkspaceId,
+                                    });
+                                  }
+                                }}
                                 onSuggestSearch={async (q) => {
                                   const res = await api.invoke("search:suggest", {
                                     query: q,
@@ -4913,6 +5161,14 @@ export const App: React.FC = () => {
               );
             })() : (
               <div ref={primaryViewportRef} className="viewport-pane">
+                {activeTab && modalBackdropThumbs?.[activeTab.id] && (
+                  <img
+                    src={modalBackdropThumbs[activeTab.id]}
+                    alt=""
+                    className="resize-preview-img"
+                    draggable={false}
+                  />
+                )}
                 {activeTab && activeTab.isInPip && (
                   <div className="pip-placeholder-card">
                     <IconPip size={28} />
@@ -4964,8 +5220,43 @@ export const App: React.FC = () => {
                     ytMusicOpen={ytMusicOpen}
                     onToggleYtMusic={() => void api.invoke("ytmusic:toggle", {})}
                     onToggleFocusMode={toggleFocusMode}
+                    chat={chat}
+                    userRequests={userRequests}
+                    activeWorkspaceId={activeWorkspaceId}
+                    onSendChat={(prompt, explicitTabId, attachments) =>
+                      void api.invoke("chat:send", {
+                        prompt,
+                        tabId: explicitTabId ?? activeTabId,
+                        ...(attachments?.length ? { attachments } : {}),
+                      })
+                    }
+                    onSteerChat={(instruction) =>
+                      void api.invoke("chat:steer", { instruction })
+                    }
+                    onStopChat={() => void api.invoke("chat:stop", {})}
+                    onNewChat={() =>
+                      void api.invoke("chat:new", {
+                        openWindow: true,
+                        workspaceId: activeWorkspaceId,
+                      })
+                    }
+                    onAnswerRequest={(requestId: string, answer: UserRequestAnswer) =>
+                      api.invoke("userRequests:answer", { requestId, answer }) as Promise<{
+                        handled?: boolean;
+                        savableLogin?: { host: string };
+                      }>
+                    }
                     onNavigate={navigateActive}
-                    onFocusTab={(id) => void api.invoke("tabs:focus", { tabId: id })}
+                    onFocusTab={(tabId, fallbackUrl) => {
+                      if (tabId && tabs.some((t) => t.id === tabId)) {
+                        void api.invoke("tabs:focus", { tabId });
+                      } else if (fallbackUrl) {
+                        void api.invoke("tabs:create", {
+                          url: fallbackUrl,
+                          workspaceId: activeWorkspaceId,
+                        });
+                      }
+                    }}
                     onSuggestSearch={async (q) => {
                       const res = await api.invoke("search:suggest", {
                         query: q,
@@ -5044,15 +5335,44 @@ export const App: React.FC = () => {
             chat={chat}
             requests={userRequests}
             activeTab={activeTab}
+            tabs={workspaceTabs}
             settings={settings}
-            onSend={(prompt) =>
-              void api.invoke("chat:send", { prompt, tabId: activeTabId })
+            onFocusTab={(tabId, fallbackUrl) => {
+              if (tabId && tabs.some((t) => t.id === tabId)) {
+                void api.invoke("tabs:focus", { tabId });
+              } else if (fallbackUrl) {
+                void api.invoke("tabs:create", {
+                  url: fallbackUrl,
+                  workspaceId: activeWorkspaceId,
+                  focus: true,
+                });
+              }
+            }}
+            onSend={(prompt, attachments) =>
+              void api.invoke("chat:send", {
+                prompt,
+                tabId: activeTabId,
+                ...(attachments?.length ? { attachments } : {}),
+              })
             }
             onSteer={(instruction) => void api.invoke("chat:steer", { instruction })}
             onStop={() => void api.invoke("chat:stop", {})}
-            onClear={() => void api.invoke("chat:clear", {})}
+            onClear={() => void api.invoke("chat:new", {})}
+            onSelectChat={(sessionId) =>
+              void api.invoke("chat:select", { sessionId, openWindow: false })
+            }
+            onOpenFullChat={() =>
+              void api.invoke("tabs:create", {
+                url: "browzzer://chat",
+                workspaceId: activeWorkspaceId,
+                focus: true,
+              })
+            }
             onAnswerRequest={(requestId: string, answer: UserRequestAnswer) =>
-              void api.invoke("userRequests:answer", { requestId, answer })
+              api.invoke("userRequests:answer", { requestId, answer }) as Promise<{
+                handled?: boolean;
+                savableLogin?: { host: string };
+              }>
             }
             onUpdateSettings={(patch) => void api.invoke("settings:update", patch)}
             onCloseSidebar={() => setShowAiSidebar(false)}
@@ -5107,6 +5427,52 @@ export const App: React.FC = () => {
               </div>
             </div>
             <div ref={peekViewportRef} className="peek-viewport-host" />
+          </div>
+        </div>
+      )}
+
+      {chat.continuePrompt && (
+        <div
+          className="long-task-checkin-popup"
+          role="alertdialog"
+          aria-modal="false"
+          aria-label="Long running task check-in"
+        >
+          <div className="long-task-checkin-head">
+            <span className="long-task-checkin-badge">
+              {Math.max(5, Math.floor(chat.continuePrompt.elapsedMs / 60_000))}m active
+            </span>
+            <span className="long-task-checkin-step">
+              Step {chat.continuePrompt.stepCount}
+            </span>
+          </div>
+          <div className="long-task-checkin-title">Continue running this task?</div>
+          <p className="long-task-checkin-desc">{chat.continuePrompt.message}</p>
+          <div className="long-task-checkin-actions">
+            <button
+              type="button"
+              className="pill-btn primary"
+              onClick={() =>
+                void api.invoke("chat:continue-decision", {
+                  promptId: chat.continuePrompt!.promptId,
+                  continueRunning: true,
+                })
+              }
+            >
+              Continue task
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() =>
+                void api.invoke("chat:continue-decision", {
+                  promptId: chat.continuePrompt!.promptId,
+                  continueRunning: false,
+                })
+              }
+            >
+              Stop &amp; save tokens
+            </button>
           </div>
         </div>
       )}

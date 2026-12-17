@@ -1,9 +1,11 @@
 import type {
   AiProviderConfig,
+  ChatAttachmentSummary,
   ChatLoopState,
   UserRequestAnswer,
   UserRequestView,
 } from "../../../shared/types";
+import type { AgentSkillCategory, AgentSkillItem } from "../../../shared/agentSkills";
 import type { TaskRecord } from "./tasks";
 
 export interface AgentToolDefinition {
@@ -209,10 +211,30 @@ export interface AgentTool {
 
 export interface AgentLoopPort {
   getState(): ChatLoopState;
-  sendUserMessage(prompt: string, explicitTabId?: string | null): Promise<void>;
+  sendUserMessage(
+    prompt: string,
+    explicitTabId?: string | null,
+    runOpts?: { attachments?: ChatAttachmentSummary[] },
+  ): Promise<void>;
   steer(instruction: string): void;
   stop(): void;
+  stopSubagent?(subagentId: string): boolean;
+  resolveContinuePrompt?(promptId: string, continueRunning: boolean): boolean;
   clearSession(): void;
+  newChat?(): ChatLoopState;
+  selectChat?(sessionId: string): boolean;
+  deleteChat?(sessionId: string): void;
+  listAgentSkills?(domain?: string): AgentSkillItem[];
+  saveAgentSkill?(input: {
+    name: string;
+    command?: string;
+    description?: string;
+    promptTemplate: string;
+    category?: AgentSkillCategory;
+    modeHint?: "converse" | "research" | "automate";
+    domain?: string;
+  }): unknown;
+  deleteAgentSkill?(idOrSlug: string): boolean;
   runBackgroundTaskTurn?(ctx: {
     task: TaskRecord;
     turnId: string;

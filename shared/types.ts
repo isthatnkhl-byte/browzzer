@@ -1,3 +1,7 @@
+import type { BrowserHandoffInput, ChallengeDetectionResult, HandoffFramePacket } from "./browserHandoff";
+
+export type { BrowserHandoffInput, ChallengeDetectionResult, HandoffFramePacket };
+
 export type PageControl =
   | { kind: "available" }
   | { kind: "agent"; agentId: string }
@@ -140,12 +144,40 @@ export interface TabCleanupResult {
   savedSessionName?: string;
 }
 
+export type CursorCompanionActivity =
+  | "idle"
+  | "thinking"
+  | "searching"
+  | "reading"
+  | "typing"
+  | "clicking"
+  | "waiting"
+  | "greet"
+  | "celebrate";
+
 export interface AgentCursorState {
   x: number;
   y: number;
   label: string;
+  color?: string;
   clicking?: boolean;
   visible: boolean;
+  activity?: CursorCompanionActivity;
+}
+
+export const COMPANION_CURSOR_META: Record<string, { name: string; color: string }> = {
+  mira: { name: "Mira", color: "#3b82f6" },
+  orin: { name: "Orin", color: "#8b5cf6" },
+  koda: { name: "Koda", color: "#c26b67" },
+  rhea: { name: "Rhea", color: "#2f855a" },
+  typist: { name: "Byte", color: "#0284c7" },
+  vex: { name: "Vex", color: "#c25e4f" },
+  sit: { name: "Luma", color: "#6d5bd0" },
+  custom: { name: "Companion", color: "#64748b" },
+};
+
+export function resolveCompanionCursorMeta(variant?: string): { name: string; color: string } {
+  return COMPANION_CURSOR_META[variant || "mira"] ?? COMPANION_CURSOR_META.mira;
 }
 
 export interface PwaCandidate {
@@ -488,6 +520,7 @@ export interface UserRequestView {
   stage: UserRequestStage;
   questions?: QuestionItem[];
   screenshotDataUrl?: string;
+  challenge?: ChallengeDetectionResult;
   createdAt: number;
 }
 
@@ -597,6 +630,11 @@ export interface AiBackupModelConfig {
   images?: boolean;
 }
 
+export type AgentPermissionMode =
+  | "ask_before_action"
+  | "ask_necessary"
+  | "autopilot";
+
 export interface AiProviderConfig {
   provider: AiProviderKind;
   model: string;
@@ -610,6 +648,7 @@ export interface AiProviderConfig {
   cliExecutablePath?: string;
   includeActiveTabScreenshot: boolean;
   rateLimiterEnabled: boolean;
+  permissionMode?: AgentPermissionMode;
 }
 
 export interface ToolCallLog {
@@ -622,6 +661,66 @@ export interface ToolCallLog {
   finishedAt?: number;
 }
 
+import type { GenerativePresentation } from "./presentation";
+export type { GenerativePresentation };
+
+export type ChatAttachmentKind = "file" | "image" | "folder" | "zip";
+
+export interface ChatAttachmentSummary {
+  id: string;
+  kind: ChatAttachmentKind;
+  name: string;
+  path?: string;
+  sizeBytes: number;
+  mimeType?: string;
+  summary?: string;
+  imageBase64?: string;
+  fileCount?: number;
+  textContext?: string;
+}
+
+export interface SubagentWorkingTab {
+  tabId: string;
+  url?: string;
+  title?: string;
+  faviconUrl?: string;
+}
+
+export interface SubagentRunView {
+  id: string;
+  batchId?: string;
+  role: string;
+  objective: string;
+  introText: string;
+  status: "running" | "complete" | "error";
+  stepsUsed: number;
+  maxSteps: number;
+  activeAction?: string;
+  resultSummary?: string;
+  toolCalls?: ToolCallLog[];
+  tabId?: string;
+  tabUrl?: string;
+  tabTitle?: string;
+  tabFaviconUrl?: string;
+  workingTabs?: SubagentWorkingTab[];
+  screenshotDataUrl?: string;
+  screenshotUpdatedAt?: number;
+  color?: string;
+  readOnly?: boolean;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export interface CreatedFileAttachment {
+  filePath: string;
+  fileName: string;
+  sizeBytes?: number;
+  previewUrl: string;
+  kind?: "markdown" | "docx" | "pptx" | "sheet" | "pdf" | "file";
+  slideCount?: number;
+  sheetCount?: number;
+}
+
 export interface ChatMessageView {
   id: string;
   role: "user" | "assistant" | "system";
@@ -630,8 +729,42 @@ export interface ChatMessageView {
   modelUsed?: string;
   streaming?: boolean;
   screenshotPreview?: string;
+  tabPreview?: LiveTabPreview;
+  tabPreviews?: LiveTabPreview[];
+  createdFiles?: CreatedFileAttachment[];
+  attachments?: ChatAttachmentSummary[];
   toolCalls?: ToolCallLog[];
+  subagents?: SubagentRunView[];
+  presentation?: GenerativePresentation;
   timestamp: number;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  preview?: string;
+  status: "idle" | "running" | "waiting_user" | "error";
+}
+
+export interface LiveTabPreview {
+  tabId?: string;
+  url?: string;
+  title?: string;
+  faviconUrl?: string;
+  statusText?: string;
+  screenshotDataUrl?: string;
+  updatedAt: number;
+}
+
+export interface LongTaskContinuePrompt {
+  promptId: string;
+  startedAt: number;
+  elapsedMs: number;
+  stepCount: number;
+  message: string;
 }
 
 export interface ChatLoopState {
@@ -640,6 +773,9 @@ export interface ChatLoopState {
   error?: string;
   activeTabId: string | null;
   messages: ChatMessageView[];
+  sessions?: ChatSessionSummary[];
+  liveTabPreview?: LiveTabPreview;
+  continuePrompt?: LongTaskContinuePrompt | null;
   rateNotices: string[];
 }
 
@@ -838,6 +974,7 @@ export interface IPCStateSnapshotMap {
   };
   "chat.state": ChatLoopState;
   "chat.userRequests": { requests: UserRequestView[] };
+  "handoff.frame": HandoffFramePacket;
   "adblock.state": AdblockStats;
   "vpn.state": VpnStateSnapshot;
   "find.state": FindInPageState;
@@ -858,11 +995,60 @@ export interface IPCStateSnapshotMap {
   "spotify.state": SpotifyState;
   "smtc.state": SmtcState;
   "ytmusic.state": { isOpen: boolean };
+  "mcp.connections": {
+    connections: Array<{
+      id: string;
+      name: string;
+      endpoint: string;
+      transport?: "http" | "stdio";
+      authType: "none" | "bearer" | "oauth";
+      status: string;
+      toolCount: number;
+      error?: string;
+    }>;
+    updatedAt: number;
+  };
 }
 
 export type IPCStateTopic = keyof IPCStateSnapshotMap;
 
+export interface KeepOutRuleView {
+  id: string;
+  pattern: string;
+  kind: "host" | "origin" | "prefix";
+  note: string;
+  strict?: boolean;
+  createdAt: string;
+}
+
 export interface DendriteInvokeMap {
+  "keep-out:list": Record<string, never>;
+  "keep-out:add": { pattern: string; note?: string; strict?: boolean };
+  "keep-out:remove": { pattern: string };
+  "mcp:browser-status": Record<string, never>;
+  "mcp:browser-start": { allowActions: boolean; allowExternalActions?: boolean; publicUrl?: string };
+  "mcp:browser-stop": Record<string, never>;
+  "mcp:connections-list": Record<string, never>;
+  "mcp:connections-tools": { id: string; refresh?: boolean };
+  "mcp:connections-add": {
+    id?: string;
+    name: string;
+    transport?: "http" | "stdio";
+    endpoint?: string;
+    authType: "none" | "bearer" | "oauth";
+    token?: string;
+    scopes?: string;
+    clientId?: string;
+    clientSecret?: string;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+  };
+  "mcp:connections-remove": { id: string };
+  "mcp:connections-cancel": Record<string, never>;
+  "mcp:probe-local-n8n": Record<string, never>;
+  "mcp:pick-json-file": { title?: string };
   "tabs:create": { url?: string; workspaceId?: string; focus?: boolean; controlledByAgent?: boolean };
   "tabs:close": { tabId: string };
   "tabs:reopen-closed": Record<string, never>;
@@ -1044,11 +1230,37 @@ export interface DendriteInvokeMap {
   "update:download-and-install": Record<string, never>;
   "update:dismiss": { version: string };
   "update:open-release": Record<string, never>;
-  "chat:send": { prompt: string; tabId?: string | null };
+  "chat:send": { prompt: string; tabId?: string | null; attachments?: ChatAttachmentSummary[] };
+  "chat:pick-attachments": { mode: "files" | "folder" | "zip" };
+  "chat:ingest-paths": { paths: string[] };
   "chat:steer": { instruction: string };
   "chat:stop": Record<string, never>;
+  "chat:stop-subagent": { subagentId: string };
+  "chat:continue-decision": { promptId: string; continueRunning: boolean };
   "chat:clear": Record<string, never>;
+  "chat:new": { openWindow?: boolean; workspaceId?: string } | Record<string, never>;
+  "chat:select": { sessionId: string; openWindow?: boolean; workspaceId?: string };
+  "chat:delete": { sessionId: string };
+  "skills:list": Record<string, never> | { domain?: string };
+  "skills:save": {
+    name: string;
+    command?: string;
+    description: string;
+    promptTemplate: string;
+    category?: "reading" | "research" | "automation" | "scripts" | "session";
+    modeHint?: "converse" | "research" | "automate";
+    domain?: string;
+  };
+  "skills:delete": { idOrSlug: string };
+  "companion:set-active": { variant: string };
+  "companion:set-frames": { variant: string; frames: Record<string, string[]> };
   "userRequests:answer": { requestId: string; answer: UserRequestAnswer };
+  "handoff:start": { requestId: string; viewId: string };
+  "handoff:stop": { requestId: string; viewId: string };
+  "handoff:frame-ack": { requestId: string; viewId: string; seq?: number };
+  "handoff:input": { requestId: string; inputs: BrowserHandoffInput[] };
+  "handoff:navigate": { requestId: string; action: "back" | "reload" };
+  "handoff:save-login": { requestId: string };
   "browsetime:reset": Record<string, never>;
   "window:minimize": Record<string, never>;
   "window:maximize-toggle": Record<string, never>;
@@ -1099,6 +1311,55 @@ export interface DendriteInvokeMap {
     content: string;
     question?: string;
     pageImages?: Array<{ page: number; mimeType: "image/jpeg" | "image/png"; base64: string }>;
+  };
+  "reader:pick-file": Record<string, never>;
+  "reader:load": { source: string };
+  "reader:list-recent": Record<string, never>;
+  "reader:save-markdown": { filePath: string; content: string };
+  "reader:save-structured": {
+    filePath: string;
+    kind: "docx" | "pptx" | "xlsx" | "csv";
+    title?: string;
+    docxBlocks?: Array<{
+      kind: "h1" | "h2" | "h3" | "p" | "li" | "table";
+      text?: string;
+      rows?: string[][];
+    }>;
+    slides?: Array<{
+      index?: number;
+      title: string;
+      subtitle?: string;
+      bullets: string[];
+      tables?: string[][][];
+      notes?: string;
+      accentHex?: string;
+      backgroundHex?: string;
+    }>;
+    sheets?: Array<{
+      name: string;
+      rows: Array<Array<string | number | boolean>>;
+      formulas?: Record<string, string>;
+    }>;
+  };
+  "reader:export-google": {
+    target: "sheets" | "docs" | "slides";
+    filePath?: string;
+    fileName?: string;
+    kind: "markdown" | "docx" | "pptx" | "sheet" | "json" | "text";
+    textContent?: string;
+    docxBlocks?: Array<{ kind: string; text?: string; rows?: string[][] }>;
+    slides?: Array<{ title: string; bullets: string[]; notes?: string }>;
+    sheets?: Array<{ name: string; rows: string[][]; formulas?: Record<string, string> }>;
+    oauthToken?: string;
+  };
+  "reader:set-google-token": { token: string };
+  "reader:get-google-token-status": Record<string, never>;
+  "reader:create-file": {
+    kind: "markdown" | "docx" | "pptx" | "xlsx" | "csv";
+    fileName: string;
+    title?: string;
+    content?: string;
+    sheets?: Array<{ name: string; rows: Array<Array<string | number | boolean>> }>;
   };
 }
 

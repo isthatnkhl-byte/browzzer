@@ -335,7 +335,7 @@ export function errorType(error: string, phase?: RequestPhase): string {
   if (quota?.kind === "credits_depleted") return "billing";
   if (quota && quota.kind !== "minute_quota") return "quota";
   if (
-    /positive balance|insufficient[_ -](?:credits?|funds|balance)|credit balance.*(?:low|exhausted|insufficient)|billing[_ -](?:hard[_ -]limit[_ -](?:reached|exceeded)|not[_ -]active)|billing (?:is )?(?:disabled|inactive)|payment required|requires more credits|(?:exhausted|insufficient|out of|not enough).*(?:credits?|funds)/i.test(
+    /positive balance|insufficient[_ -](?:credits?|funds|balance)|credits?\s+balance.*(?:low|exhausted|insufficient)|billing[_ -](?:hard[_ -]limit[_ -](?:reached|exceeded)|not[_ -]active)|billing (?:is )?(?:disabled|inactive)|payment required|requires more credits|(?:exhausted|insufficient|out of|not enough).*(?:credits?|funds)/i.test(
       error,
     )
   ) {

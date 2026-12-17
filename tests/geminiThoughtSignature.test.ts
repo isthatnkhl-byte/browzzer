@@ -4,6 +4,8 @@ import {
   parseGeminiCandidateParts,
   type GeminiCandidatePart,
 } from "../electron/main/agent/aiLoop";
+import { sanitizeGeminiParametersSchema } from "../electron/main/agent/models";
+import { AGENT_TOOL_DEFINITIONS, EXTERNAL_MCP_TOOL_DEFINITIONS } from "../electron/main/agent/toolExecutor";
 
 describe("Gemini Thought Signature Round-Trip", () => {
   it("preserves thoughtSignature and thought parts verbatim across multi-turn tool calls", () => {
@@ -73,5 +75,68 @@ describe("Gemini Thought Signature Round-Trip", () => {
         thoughtSignature: "sig_fallback_xyz",
       },
     ]);
+  });
+
+  it("keeps all tool schemas compliant with Gemini TYPE_STRING enum rules and typed array items", () => {
+    const assertGeminiCompliant = (node: unknown, path = "root") => {
+      if (Array.isArray(node)) {
+        node.forEach((item, idx) => assertGeminiCompliant(item, `${path}[${idx}]`));
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const obj = node as Record<string, unknown>;
+      if (obj.type === "array") {
+        expect(obj.items, `Missing array items at ${path}`).toBeTruthy();
+        expect(typeof obj.items, `Invalid array items at ${path}`).toBe("object");
+        const itemsObj = obj.items as Record<string, unknown>;
+        expect(
+          Boolean(itemsObj.type || itemsObj.anyOf || itemsObj.oneOf),
+          `Array items missing type at ${path}`,
+        ).toBe(true);
+      }
+      if (Array.isArray(obj.enum)) {
+        for (const item of obj.enum) {
+          expect(typeof item, `Non-string enum value at ${path}`).toBe("string");
+        }
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+          for (const [propKey, propVal] of Object.entries(v as Record<string, unknown>)) {
+            assertGeminiCompliant(propVal, `${path}.properties.${propKey}`);
+          }
+        } else {
+          assertGeminiCompliant(v, `${path}.${k}`);
+        }
+      }
+    };
+
+    for (const def of [...AGENT_TOOL_DEFINITIONS, ...EXTERNAL_MCP_TOOL_DEFINITIONS]) {
+      assertGeminiCompliant(def.parameters, def.name);
+      assertGeminiCompliant(sanitizeGeminiParametersSchema(def.parameters), `${def.name}(sanitized)`);
+    }
+
+    const sanitized = sanitizeGeminiParametersSchema({
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        tags: { type: "array" },
+        matrix: { type: "array", items: { type: "array" } },
+        nullableStr: { type: ["string", "null"] },
+        sections: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              level: { type: "integer", enum: [1, 2, 3] },
+              mode: { type: "string", enum: ["fast", "full"] },
+            },
+          },
+        },
+      },
+    });
+    assertGeminiCompliant(sanitized, "nested");
+    expect(sanitized.$schema).toBeUndefined();
+    expect(sanitized.additionalProperties).toBeUndefined();
   });
 });

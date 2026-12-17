@@ -1,0 +1,497 @@
+import type { CursorCompanionActivity } from "../../../shared/types";
+
+export interface CursorOverlayScriptOptions {
+  x: number;
+  y: number;
+  color: string;
+  clicking: boolean;
+  activity: CursorCompanionActivity;
+  variant: string;
+  companionName?: string;
+  frames?: Record<string, string[]>;
+}
+
+export interface ControlPopupScriptOptions {
+  visible: boolean;
+  mode: "agent" | "takeover" | "human";
+  companionName: string;
+  color: string;
+  variant: string;
+  activity: CursorCompanionActivity;
+  statusText: string;
+  pos?: { x: number; y: number } | null;
+}
+
+export function inferCursorActivity(
+  label?: string,
+  clicking?: boolean,
+  explicitActivity?: CursorCompanionActivity,
+): CursorCompanionActivity {
+  const lower = (label || "").toLowerCase();
+  if (/type|typing|edit|fill|input|write|key/.test(lower)) return "typing";
+  if (/search|find|query|lookup/.test(lower)) return "searching";
+  if (/read|scroll|scan|inspect|snapshot/.test(lower)) return "reading";
+  if (/think|plan|analy|reason|wait/.test(lower)) return "thinking";
+  if (explicitActivity && explicitActivity !== "idle") {
+    if (clicking && explicitActivity !== "typing") return "clicking";
+    return explicitActivity;
+  }
+  if (clicking || /click|select|drag|press|check|hover/.test(lower)) return "clicking";
+  return "idle";
+}
+
+function resolveActivityFrames(
+  framesMap: Record<string, string[]> | undefined,
+  activity: CursorCompanionActivity,
+): string[] {
+  if (!framesMap) return [];
+  const mappedAct = activity === "clicking" ? "typing" : activity === "waiting" ? "idle" : activity;
+  const direct = framesMap[mappedAct];
+  if (Array.isArray(direct) && direct.length > 0) return direct;
+  const idle = framesMap.idle;
+  if (Array.isArray(idle) && idle.length > 0) return idle;
+  for (const list of Object.values(framesMap)) {
+    if (Array.isArray(list) && list.length > 0) return list;
+  }
+  return [];
+}
+
+export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): string {
+  const x = Math.round(opts.x);
+  const y = Math.round(opts.y);
+  const color = opts.color || "#3b82f6";
+  const clicking = Boolean(opts.clicking);
+  const activity = opts.activity || "idle";
+  const companionName = (opts.companionName || "Companion").trim() || "Companion";
+  const initialLetter = companionName.charAt(0).toUpperCase();
+  const activeFrames = resolveActivityFrames(opts.frames, activity);
+
+  const cssRules = `
+    @keyframes __bwzRipple{0%{transform:translate(-50%,-50%) scale(0.32);opacity:0.9;}100%{transform:translate(-50%,-50%) scale(2.35);opacity:0;}}
+    @keyframes __bwzOrbitSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}
+    @keyframes __bwzClickBounce{0%{transform:scale(0.9);}55%{transform:scale(1.08);}100%{transform:scale(1);}}
+    @keyframes __bwzAvatarFloat{0%,100%{transform:translateY(0);}50%{transform:translateY(-1.5px);}}
+    #__bwz-ai-cursor-root{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform;}
+    #__bwz-ai-cursor-root .__bwz-ripple{position:absolute;left:2px;top:2px;width:28px;height:28px;border-radius:999px;opacity:0;pointer-events:none;}
+    #__bwz-ai-cursor-root .__bwz-pointer-svg{display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.48));}
+    #__bwz-ai-cursor-root .__bwz-avatar{position:absolute;left:16px;top:18px;width:56px;height:56px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 32% 24%,rgba(30,41,59,0.94),rgba(9,13,22,0.97));border:2.5px solid var(--bwz-c,#3b82f6);box-shadow:0 8px 22px rgba(0,0,0,0.48),0 0 16px color-mix(in srgb,var(--bwz-c,#3b82f6) 52%,transparent);overflow:hidden;transform-origin:center;animation:__bwzAvatarFloat 2.4s ease-in-out infinite;}
+    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="clicking"]{animation:__bwzClickBounce 0.34s cubic-bezier(0.22,1,0.36,1);}
+    #__bwz-ai-cursor-root .__bwz-orbit-ring{position:absolute;inset:2px;border-radius:999px;border:1.5px dashed transparent;pointer-events:none;opacity:0;}
+    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="thinking"] .__bwz-orbit-ring,
+    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="searching"] .__bwz-orbit-ring,
+    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="typing"] .__bwz-orbit-ring,
+    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="reading"] .__bwz-orbit-ring{opacity:0.75;border-top-color:var(--bwz-c,#3b82f6);border-right-color:rgba(255,255,255,0.45);animation:__bwzOrbitSpin 1.8s linear infinite;}
+    #__bwz-ai-cursor-root .__bwz-3d-frame{width:100%;height:100%;object-fit:cover;object-position:center 38%;transform:scale(1.12);display:block;pointer-events:none;border-radius:999px;}
+    #__bwz-ai-cursor-root .__bwz-fallback-orb{font:700 19px/1 system-ui,-apple-system,sans-serif;color:#ffffff;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.5);}
+  `.replace(/\s+/g, " ").trim();
+
+  const innerHtml = `
+    <div class="__bwz-ripple"></div>
+    <svg class="__bwz-pointer-svg" width="24" height="24" viewBox="0 0 24 24">
+      <path class="__bwz-arrow" d="M4 3 L19 11.5 L11.8 13.6 L9 20.5 Z" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+    </svg>
+    <div class="__bwz-avatar" data-activity="${activity}">
+      <div class="__bwz-orbit-ring"></div>
+      <img class="__bwz-3d-frame" alt="" style="display:none"/>
+      <span class="__bwz-fallback-orb">${initialLetter}</span>
+    </div>
+  `.replace(/\s+/g, " ").trim();
+
+  return `(() => {
+    const ROOT_ID = '__bwz-ai-cursor-root';
+    const STYLE_ID = '__bwz-ai-cursor-style';
+    const tx = ${x};
+    const ty = ${y};
+    const col = ${JSON.stringify(color)};
+    const act = ${JSON.stringify(activity)};
+    const clicking = ${clicking};
+    const nextFrames = ${JSON.stringify(activeFrames)};
+
+    let st = document.getElementById(STYLE_ID);
+    if (!st) {
+      st = document.createElement('style');
+      st.id = STYLE_ID;
+      st.textContent = ${JSON.stringify(cssRules)};
+      (document.head || document.documentElement).appendChild(st);
+    }
+
+    let root = document.getElementById(ROOT_ID);
+    if (!root) {
+      root = document.createElement('div');
+      root.id = ROOT_ID;
+      root.setAttribute('aria-hidden', 'true');
+      root.innerHTML = ${JSON.stringify(innerHtml)};
+      (document.body || document.documentElement).appendChild(root);
+    }
+
+    root.style.setProperty('--bwz-c', col);
+    const arrow = root.querySelector('.__bwz-arrow');
+    if (arrow) arrow.setAttribute('fill', col);
+
+    const avatar = root.querySelector('.__bwz-avatar');
+    if (avatar) {
+      avatar.style.borderColor = col;
+      avatar.setAttribute('data-activity', act);
+    }
+
+    const w = window;
+    if (!w.__bwzCursorMotion) {
+      const initX = Math.max(14, tx - 68);
+      const initY = Math.max(14, ty - 42);
+      w.__bwzCursorMotion = {
+        curX: initX,
+        curY: initY,
+        startX: initX,
+        startY: initY,
+        targetX: tx,
+        targetY: ty,
+        startTime: performance.now(),
+        duration: 180,
+        rafId: 0,
+        frames: [],
+        frameSig: '',
+        frameIdx: 0,
+        frameTimer: 0
+      };
+      root.style.transform = 'translate3d(' + initX + 'px,' + initY + 'px,0)';
+    }
+
+    const m = w.__bwzCursorMotion;
+    const imgEl = root.querySelector('.__bwz-3d-frame');
+    const orbEl = root.querySelector('.__bwz-fallback-orb');
+    const nextSig = Array.isArray(nextFrames) && nextFrames.length > 0 ? nextFrames[0].slice(0, 64) + ':' + nextFrames.length : '';
+    if (nextFrames && nextFrames.length > 0 && imgEl) {
+      if (m.frameSig !== nextSig) {
+        m.frames = nextFrames;
+        m.frameSig = nextSig;
+        m.frameIdx = 0;
+        imgEl.src = nextFrames[0];
+      }
+      imgEl.style.display = 'block';
+      if (orbEl) orbEl.style.display = 'none';
+      if (!m.frameTimer && nextFrames.length > 1) {
+        m.frameTimer = window.setInterval(() => {
+          const curRoot = document.getElementById(ROOT_ID);
+          if (!curRoot) {
+            window.clearInterval(m.frameTimer);
+            m.frameTimer = 0;
+            return;
+          }
+          const curImg = curRoot.querySelector('.__bwz-3d-frame');
+          if (!curImg || !m.frames || m.frames.length === 0) return;
+          m.frameIdx = (m.frameIdx + 1) % m.frames.length;
+          curImg.src = m.frames[m.frameIdx];
+        }, 135);
+      }
+    } else if (imgEl && orbEl) {
+      imgEl.style.display = 'none';
+      orbEl.style.display = 'inline';
+    }
+
+    const dx = tx - m.curX;
+    const dy = ty - m.curY;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= 1.5 || m.targetX !== tx || m.targetY !== ty) {
+      m.startX = m.curX;
+      m.startY = m.curY;
+      m.targetX = tx;
+      m.targetY = ty;
+      m.startTime = performance.now();
+      m.duration = dist < 4 ? 0 : Math.min(180, Math.max(55, Math.round(48 + dist * 0.12)));
+    }
+
+    const step = (now) => {
+      const liveRoot = document.getElementById(ROOT_ID);
+      if (!liveRoot) {
+        m.rafId = 0;
+        return;
+      }
+      const elapsed = now - m.startTime;
+      const t = m.duration <= 0 ? 1 : Math.min(1, elapsed / m.duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const segDx = m.targetX - m.startX;
+      const segDy = m.targetY - m.startY;
+      const segDist = Math.hypot(segDx, segDy);
+      const arc = segDist > 30 ? Math.sin(t * Math.PI) * Math.min(16, segDist * 0.05) : 0;
+      const nx = segDist > 0 ? (-segDy / segDist) * arc : 0;
+      const ny = segDist > 0 ? (segDx / segDist) * arc : 0;
+      m.curX = m.startX + segDx * ease + nx;
+      m.curY = m.startY + segDy * ease + ny;
+      liveRoot.style.transform = 'translate3d(' + m.curX.toFixed(1) + 'px,' + m.curY.toFixed(1) + 'px,0)';
+      if (t < 1) {
+        m.rafId = requestAnimationFrame(step);
+      } else {
+        m.curX = m.targetX;
+        m.curY = m.targetY;
+        liveRoot.style.transform = 'translate3d(' + m.targetX + 'px,' + m.targetY + 'px,0)';
+        m.rafId = 0;
+      }
+    };
+
+    if (!m.rafId) {
+      m.rafId = requestAnimationFrame(step);
+    }
+
+    const ripple = root.querySelector('.__bwz-ripple');
+    if (ripple && clicking) {
+      ripple.style.border = '2px solid ' + col;
+      ripple.style.animation = 'none';
+      void ripple.offsetWidth;
+      ripple.style.animation = '__bwzRipple 420ms ease-out forwards';
+    }
+  })()`;
+}
+
+export function buildControlPopupScript(opts: ControlPopupScriptOptions): string {
+  if (!opts.visible || opts.mode === "human") {
+    return `(() => {
+      const host = document.getElementById('__bwz-control-popup-host');
+      if (host) host.remove();
+    })()`;
+  }
+
+  const color = opts.color || "#3b82f6";
+  const companionName = (opts.companionName || "Companion").trim() || "Companion";
+  const isAgent = opts.mode === "agent";
+  const headerTitle = isAgent ? `Controlled by ${companionName}` : "Handed over to you";
+  const statusText = opts.statusText || (isAgent ? "Working on task" : "Automation paused — your turn");
+  const posJson = JSON.stringify(opts.pos ?? null);
+
+  const shadowCss = `
+    :host { all: initial; }
+    * { box-sizing: border-box; }
+    @keyframes popEnter {
+      from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes statusGlow {
+      0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 45%, transparent); }
+      50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 0%, transparent); }
+    }
+    .shell {
+      position: fixed;
+      z-index: 2147483647;
+      min-width: 296px;
+      max-width: 420px;
+      border-radius: 18px;
+      padding: 3px;
+      background: linear-gradient(145deg, color-mix(in srgb, var(--c) 82%, #1e293b), color-mix(in srgb, var(--c) 56%, #0f172a));
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.16);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: #f8fafc;
+      user-select: none;
+      animation: popEnter 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      backdrop-filter: blur(14px);
+    }
+    .hdr {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 4px 12px 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: rgba(255, 255, 255, 0.96);
+      cursor: grab;
+      position: relative;
+    }
+    .hdr.dragging { cursor: grabbing; }
+    .grip {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      opacity: 0.6;
+      display: inline-flex;
+      align-items: center;
+    }
+    .card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px 8px 12px;
+      border-radius: 15px;
+      background: rgba(15, 17, 23, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .status-beacon {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: var(--c);
+      animation: statusGlow 1.8s ease-in-out infinite;
+    }
+    .status {
+      flex: 1;
+      min-width: 0;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: #e2e8f0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .btn {
+      appearance: none;
+      border: none;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: transform 120ms ease, filter 120ms ease, opacity 120ms ease;
+    }
+    .btn:hover { filter: brightness(1.06); transform: translateY(-0.5px); }
+    .btn:active { transform: translateY(0.5px) scale(0.98); }
+    .btn-takeover {
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .btn-handback {
+      background: var(--c);
+      color: #ffffff;
+    }
+    .btn-stop {
+      background: #ef4444;
+      color: #ffffff;
+    }
+  `.replace(/\s+/g, " ").trim();
+
+  const innerMarkup = `
+    <style>${shadowCss}</style>
+    <div class="shell" part="shell">
+      <div class="hdr" part="drag-handle" title="Drag to reposition">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M4 3 L19 11.5 L11.8 13.6 L9 20.5 Z"/>
+        </svg>
+        <span class="hdr-label"></span>
+        <span class="grip" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+            <circle cx="5" cy="4" r="1.2"/><circle cx="11" cy="4" r="1.2"/>
+            <circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/>
+            <circle cx="5" cy="12" r="1.2"/><circle cx="11" cy="12" r="1.2"/>
+          </svg>
+        </span>
+      </div>
+      <div class="card">
+        <span class="status-beacon" aria-hidden="true"></span>
+        <div class="status"></div>
+        <div class="actions">
+          <button type="button" class="btn btn-primary"></button>
+          <button type="button" class="btn btn-stop">Stop</button>
+        </div>
+      </div>
+    </div>
+  `.replace(/\s+/g, " ").trim();
+
+  return `(() => {
+    const HOST_ID = '__bwz-control-popup-host';
+    const col = ${JSON.stringify(color)};
+    const isAgent = ${isAgent};
+    const headerTitle = ${JSON.stringify(headerTitle)};
+    const statusText = ${JSON.stringify(statusText)};
+    const savedPos = ${posJson};
+
+    const sendAction = (payload) => {
+      if (typeof globalThis.__bwzOverlayAction === 'function') {
+        try { globalThis.__bwzOverlayAction(JSON.stringify(payload)); } catch {}
+      }
+    };
+
+    let host = document.getElementById(HOST_ID);
+    let shadow = host ? host.__bwzShadow : null;
+    if (!host) {
+      host = document.createElement('div');
+      host.id = HOST_ID;
+      shadow = host.attachShadow({ mode: 'closed' });
+      host.__bwzShadow = shadow;
+      shadow.innerHTML = ${JSON.stringify(innerMarkup)};
+      (document.body || document.documentElement).appendChild(host);
+
+      const shell = shadow.querySelector('.shell');
+      const hdr = shadow.querySelector('.hdr');
+      const primaryBtn = shadow.querySelector('.btn-primary');
+      const stopBtn = shadow.querySelector('.btn-stop');
+
+      primaryBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const act = primaryBtn.getAttribute('data-action');
+        if (act) sendAction({ type: act });
+      });
+      stopBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sendAction({ type: 'stop' });
+      });
+
+      let dragState = null;
+      hdr.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = shell.getBoundingClientRect();
+        dragState = {
+          offsetX: e.clientX - rect.left,
+          offsetY: e.clientY - rect.top
+        };
+        hdr.classList.add('dragging');
+        const onMove = (ev) => {
+          if (!dragState) return;
+          const maxX = Math.max(8, window.innerWidth - shell.offsetWidth - 8);
+          const maxY = Math.max(8, window.innerHeight - shell.offsetHeight - 8);
+          const nx = Math.max(8, Math.min(maxX, Math.round(ev.clientX - dragState.offsetX)));
+          const ny = Math.max(8, Math.min(maxY, Math.round(ev.clientY - dragState.offsetY)));
+          shell.style.left = nx + 'px';
+          shell.style.top = ny + 'px';
+          shell.style.transform = 'none';
+          host.__bwzDragged = { x: nx, y: ny };
+        };
+        const onUp = () => {
+          hdr.classList.remove('dragging');
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          if (dragState && host.__bwzDragged) {
+            sendAction({ type: 'drag', x: host.__bwzDragged.x, y: host.__bwzDragged.y });
+          }
+          dragState = null;
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+      });
+    }
+
+    const shell = shadow.querySelector('.shell');
+    const hdrLabel = shadow.querySelector('.hdr-label');
+    const statusEl = shadow.querySelector('.status');
+    const primaryBtn = shadow.querySelector('.btn-primary');
+
+    shell.style.setProperty('--c', col);
+    hdrLabel.textContent = headerTitle;
+    statusEl.textContent = statusText;
+    primaryBtn.textContent = isAgent ? 'Take over' : 'Hand back';
+    primaryBtn.setAttribute('data-action', isAgent ? 'take-over' : 'hand-back');
+    primaryBtn.className = 'btn btn-primary ' + (isAgent ? 'btn-takeover' : 'btn-handback');
+
+    if (!host.__bwzDragged) {
+      if (savedPos && typeof savedPos.x === 'number' && typeof savedPos.y === 'number') {
+        const maxX = Math.max(8, window.innerWidth - 340);
+        const maxY = Math.max(8, window.innerHeight - 90);
+        shell.style.left = Math.max(8, Math.min(maxX, savedPos.x)) + 'px';
+        shell.style.top = Math.max(8, Math.min(maxY, savedPos.y)) + 'px';
+        shell.style.transform = 'none';
+      } else {
+        shell.style.left = '50%';
+        shell.style.top = '12px';
+        shell.style.transform = 'translateX(-50%)';
+      }
+    }
+  })()`;
+}

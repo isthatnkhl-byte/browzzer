@@ -1,13 +1,6 @@
 import type { AdblockStats, ExtensionInfo, VpnWorkspaceStatus } from "../../../shared/types";
 
-export type StudioDocKind =
-  | "pdf"
-  | "pptx"
-  | "docx"
-  | "markdown"
-  | "csv"
-  | "json"
-  | "text";
+export type StudioDocKind = "pdf";
 
 export interface StudioAnnotationMark {
   id: string;

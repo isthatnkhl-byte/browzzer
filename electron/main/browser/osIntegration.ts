@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
+import { buildReaderUrl, isReaderSupportedDocument } from "../documents/filePreview";
 
 const SUPPORTED_LOCAL_EXTS = new Set([
   ".html",
@@ -13,10 +14,10 @@ const SUPPORTED_LOCAL_EXTS = new Set([
   ".mdx",
   ".pptx",
   ".docx",
+  ".xlsx",
   ".csv",
   ".tsv",
   ".json",
-  ".rtf",
   ".png",
   ".jpg",
   ".jpeg",
@@ -46,6 +47,9 @@ export function extractDeepLinkTargetFromArgv(argv: string[]): string | null {
         const resolved = path.resolve(raw);
         if (isStudioSupportedDocument(resolved)) {
           return buildStudioUrl(resolved);
+        }
+        if (isReaderSupportedDocument(resolved)) {
+          return buildReaderUrl(resolved);
         }
         return pathToFileURL(resolved).href;
       } catch {

@@ -7,7 +7,7 @@ import type {
 } from "../ports";
 import { applyStableRequestCache } from "./contextBudget";
 import { toModelRequestError } from "./failureTaxonomy";
-import { ClaudeAcpHost } from "./claudeAcpHost";
+import { ClaudeAcpHost, formatBrowzzerCliToolsSection } from "./claudeAcpHost";
 import type { CatalogModelSpec } from "./modelCatalog";
 
 export const localModelSilenceMs = 30 * 60_000;
@@ -65,6 +65,109 @@ export function extractTransportCause(error: unknown): string | undefined {
     cause = cause.cause;
   }
   return undefined;
+}
+
+/**
+ * Sanitizes JSON Schema parameter objects for Gemini `function_declarations`:
+ * - Requires string `enum` values (`TYPE_STRING`)
+ * - Ensures every `type: "array"` schema has a valid non-empty `items` schema
+ * - Fills empty `{}` schema nodes with `{ type: "string" }`
+ * - Normalizes JSON-Schema `type: ["string", "null"]` unions cleanly
+ * - Strips unsupported `$schema` / `$id` / `$defs` / `definitions` / `additionalProperties`
+ */
+export function sanitizeGeminiParametersSchema(schema: unknown): Record<string, unknown> {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map((item) => walk(item));
+    }
+    if (!node || typeof node !== "object") {
+      return node;
+    }
+    const obj = node as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (
+        k === "$schema" ||
+        k === "$id" ||
+        k === "$defs" ||
+        k === "definitions" ||
+        k === "additionalProperties"
+      ) {
+        continue;
+      }
+      if (k === "type" && Array.isArray(v)) {
+        const types = v.filter((t): t is string => typeof t === "string");
+        const nonNull = types.filter((t) => t !== "null");
+        if (types.includes("null")) out.nullable = true;
+        out.type = nonNull[0] ?? "string";
+        continue;
+      }
+      if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+        const propsOut: Record<string, unknown> = {};
+        for (const [propKey, propVal] of Object.entries(v as Record<string, unknown>)) {
+          propsOut[propKey] = walk(propVal);
+        }
+        out.properties = propsOut;
+        continue;
+      }
+      if (k === "items") {
+        const sanitizedItem = walk(v);
+        out.items =
+          sanitizedItem &&
+          typeof sanitizedItem === "object" &&
+          !Array.isArray(sanitizedItem) &&
+          Object.keys(sanitizedItem as Record<string, unknown>).length > 0
+            ? sanitizedItem
+            : { type: "string" };
+        continue;
+      }
+      if (k === "anyOf" || k === "oneOf" || k === "allOf") {
+        out[k] = walk(v);
+        continue;
+      }
+      if (k === "enum" && Array.isArray(v)) {
+        const hasNonString = v.some((item) => typeof item !== "string");
+        if (!hasNonString) {
+          out.enum = v;
+        } else if (obj.type === "string") {
+          out.enum = v.map((item) => String(item));
+        } else {
+          const nums = v.filter((item): item is number => typeof item === "number" && Number.isFinite(item));
+          if (nums.length === v.length && nums.length > 0 && (obj.type === "integer" || obj.type === "number")) {
+            if (out.minimum === undefined && obj.minimum === undefined) {
+              out.minimum = Math.min(...nums);
+            }
+            if (out.maximum === undefined && obj.maximum === undefined) {
+              out.maximum = Math.max(...nums);
+            }
+          }
+          const allowedNote = `Allowed values: ${v.map((item) => String(item)).join(", ")}.`;
+          const baseDesc = typeof out.description === "string" ? out.description : typeof obj.description === "string" ? obj.description : "";
+          out.description = baseDesc ? `${baseDesc} (${allowedNote})` : allowedNote;
+        }
+        continue;
+      }
+      out[k] = walk(v);
+    }
+
+    if (out.type === "array") {
+      const itemsObj =
+        out.items && typeof out.items === "object" && !Array.isArray(out.items)
+          ? (out.items as Record<string, unknown>)
+          : null;
+      if (!itemsObj || (!itemsObj.type && !itemsObj.anyOf && !itemsObj.oneOf)) {
+        out.items = { ...(itemsObj ?? {}), type: "string" };
+      }
+    }
+    if (!out.type && !out.anyOf && !out.oneOf && !out.allOf && Object.keys(out).length === 0) {
+      out.type = "string";
+    }
+    return out;
+  };
+  const sanitized = walk(schema);
+  return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
+    ? (sanitized as Record<string, unknown>)
+    : { type: "object", properties: {} };
 }
 
 /**
@@ -1048,12 +1151,14 @@ export async function* streamGeminiTurn(opts: {
   let responseStatus: number | undefined;
   let transportCause: string | undefined;
 
+  // Leave lightweight turns on native dynamic thinking (-1) so the model does not waste
+  // seconds generating forced thought tokens on straightforward tool calls.
   const thinkingBudgets: Record<string, number> = {
     off: 0,
-    minimal: 512,
+    minimal: 0,
     low: 1024,
-    medium: 4096,
-    high: 12288,
+    medium: -1,
+    high: 8192,
     xhigh: 16384,
     max: 24576,
   };
@@ -1070,21 +1175,32 @@ export async function* streamGeminiTurn(opts: {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: combinedSystem }] },
         contents,
-        ...(opts.ai.effort
+        ...(opts.ai.effort === "off"
           ? {
               generationConfig: {
                 thinkingConfig: {
-                  thinkingBudget: thinkingBudgets[opts.ai.effort] ?? 4096,
+                  thinkingBudget: 0,
+                  includeThoughts: false,
                 },
               },
             }
-          : {}),
+          : (() => {
+              const budget = thinkingBudgets[opts.ai.effort ?? "medium"] ?? -1;
+              return {
+                generationConfig: {
+                  thinkingConfig: {
+                    thinkingBudget: budget,
+                    includeThoughts: true,
+                  },
+                },
+              };
+            })()),
         tools: [
           {
             functionDeclarations: opts.tools.map((d) => ({
               name: d.name,
               description: d.description,
-              parameters: d.parameters,
+              parameters: sanitizeGeminiParametersSchema(d.parameters),
             })),
           },
         ],
@@ -1540,11 +1656,41 @@ export async function* streamProviderTurn(opts: {
     return;
   }
   if (opts.spec.api === "claude-acp" || opts.spec.api === "cli-agent") {
+    const serializedTurns = opts.turns.map((t) => {
+      const parts: string[] = [];
+      const header = t.role.toUpperCase();
+      if (t.text.trim()) {
+        parts.push(`${header}: ${t.text}`);
+      } else {
+        parts.push(`${header}:`);
+      }
+      if (t.screenshotBase64) {
+        parts.push("[Screenshot image attached in Browzzer session]");
+      }
+      if (t.toolCalls?.length) {
+        for (const tc of t.toolCalls) {
+          parts.push(
+            `\`\`\`browzzer_tool_call\n${JSON.stringify({ id: tc.id, name: tc.name, input: tc.input })}\n\`\`\``,
+          );
+        }
+      }
+      if (t.toolResults?.length) {
+        for (const tr of t.toolResults) {
+          parts.push(
+            `<browzzer_tool_result tool_call_id="${tr.id}" name="${tr.name}" status="${tr.isError ? "error" : "ok"}">\n${tr.output}\n</browzzer_tool_result>`,
+          );
+        }
+      }
+      return parts.join("\n");
+    });
+
     const promptText = [
       opts.systemText,
       opts.ownerContextText,
       opts.systemDynamicSuffix,
-      ...opts.turns.map((t) => `${t.role.toUpperCase()}: ${t.text}`),
+      formatBrowzzerCliToolsSection(opts.tools),
+      ...serializedTurns,
+      "ASSISTANT:",
     ]
       .filter(Boolean)
       .join("\n\n");

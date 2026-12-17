@@ -13,6 +13,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
   width: 100%;
   background: var(--bg-canvas);
   color: var(--text-primary);
@@ -280,15 +281,23 @@
 
 .doc-studio-stage {
   flex: 1;
-  overflow: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
   padding: 24px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 20px;
   background: var(--bg-canvas);
   position: relative;
-  scroll-behavior: smooth;
+}
+
+.doc-studio-stage > * {
+  flex-shrink: 0;
+  margin-inline: auto;
 }
 
 .doc-studio-page-frame {
@@ -306,6 +315,7 @@
 .doc-studio-paper-sheet {
   position: relative;
   width: 100%;
+  flex-shrink: 0;
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
@@ -562,4 +572,13 @@
   background: var(--bg-active);
   color: var(--text-primary);
   border-color: var(--border-default);
+}
+
+.doc-studio-native-pdf {
+  width: 100%;
+  height: calc(100vh - 110px);
+  min-height: 620px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: #ffffff;
 }

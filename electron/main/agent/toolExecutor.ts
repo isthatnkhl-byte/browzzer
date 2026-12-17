@@ -1,16 +1,42 @@
 import crypto from "node:crypto";
 import fsp from "node:fs/promises";
-import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { WebContents } from "electron";
 import type { BrowserSettings } from "../../../shared/types";
-import type { AgentToolDefinition, TaskPort, ToolExecutionOutput } from "../ports";
-import { pageIsProtected } from "../core/driveStateMachine";
+import type { AgentToolDefinition, McpIntegrationPort, TaskPort, ToolExecutionOutput } from "../ports";
+import type { TrustGatePort } from "../ports/trust";
+import {
+  getRootSessionId,
+  isSubagentSessionId,
+  pageIsProtected,
+} from "../core/driveStateMachine";
 import { BrowserTargetChangedError } from "../browser/cdpSession";
+import {
+  ChallengeAttemptTracker,
+  inspectTabForChallenge,
+} from "../browser/challengeDetector";
 import type { TabPoolManager, TabRuntime } from "../browser/tabManager";
 import { createTabPageDiffer } from "../browser/pageDiff";
-import { assertSafeUrlForLLM, redactSensitiveUrlParams } from "../browser/urlUtils";
+import {
+  assertSafeUrlForLLM,
+  redactSensitiveUrlParams,
+  wrapUntrusted,
+} from "../browser/urlUtils";
+import { fetchPublicContent, searchPublicWeb } from "../network/publicWeb";
+import {
+  assertPublicAgentUrl,
+  isLiteralPrivateOrLocalUrl,
+  type AddressResolver,
+} from "../network/ssrfGuard";
+import type { KeepOutStore } from "../security/keepOutStore";
+import { buildReaderUrl } from "../documents/filePreview";
+import {
+  generateDocxBuffer,
+  generatePptxBuffer,
+  generateXlsxBuffer,
+  resolveSafeOutputFilePath,
+} from "../documents/officeFormats";
 import { getCurrentAdmissionGate } from "./admissions";
 import {
   BrowserScriptWritesError,
@@ -28,6 +54,7 @@ import type { AgentRateLimiter } from "./rateLimiter";
 import { TaskCoordinator } from "./tasks";
 import { withoutCard } from "./toolProgress";
 import type { UserRequestsManager } from "./userRequests";
+import { WorkflowScriptsStore } from "./workflowScripts";
 
 export type { AgentToolDefinition, ToolExecutionOutput };
 
@@ -187,6 +214,18 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
     },
   },
   {
+    name: "tab_screenshot",
+    description:
+      "Capture a fresh viewport JPEG screenshot of any tab (including background subagent tabs) without mutating page state.",
+    parameters: {
+      type: "object",
+      properties: {
+        tabId: { type: "string" },
+      },
+      required: ["tabId"],
+    },
+  },
+  {
     name: "tab_diff",
     description:
       "Inspect an incremental LCS line diff of a tab's interactive controls and text since the previous read/diff (returns unchanged notice or only Added/Removed lines unless full=true).",
@@ -281,6 +320,29 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
     },
   },
   {
+    name: "tab_edit_text",
+    description:
+      "Select text, select a range, copy, cut, paste, delete, or clear text inside an active element or focused page selection.",
+    parameters: {
+      type: "object",
+      properties: {
+        tabId: { type: "string" },
+        action: {
+          type: "string",
+          enum: ["select_all", "select_range", "copy", "cut", "paste", "delete", "clear", "replace_selection"],
+        },
+        elementId: { type: "string" },
+        role: { type: "string" },
+        name: { type: "string" },
+        index: { type: "integer", minimum: 0 },
+        text: { type: "string", description: "Text to paste/insert when action is paste or replace_selection (omit to paste OS clipboard)." },
+        startOffset: { type: "integer", minimum: 0 },
+        endOffset: { type: "integer", minimum: 0 },
+      },
+      required: ["tabId", "action"],
+    },
+  },
+  {
     name: "tab_select",
     description: "Select an option on a <select> element addressed by semantic ref or exact accessible role and name from the latest tab_read.",
     parameters: {
@@ -299,18 +361,23 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   },
   {
     name: "tab_scroll",
-    description: "Smoothly scroll the viewport or a scrollable container addressed by semantic ref or exact accessible role and name.",
+    description:
+      "Smoothly scroll the viewport or a scrollable container in any direction (up, down, left, right, or explicit deltaX/deltaY) by semantic ref (`@eN`), exact role/name, or CSS selector.",
     parameters: {
       type: "object",
       properties: {
         tabId: { type: "string" },
+        direction: { type: "string", enum: ["up", "down", "left", "right"] },
+        amount: { type: "number", description: "Positive scroll distance in pixels (default 400)." },
+        deltaX: { type: "number" },
         deltaY: { type: "number" },
         elementId: { type: "string" },
+        selector: { type: "string" },
         role: { type: "string" },
         name: { type: "string" },
         index: { type: "integer", minimum: 0 },
       },
-      required: ["tabId", "deltaY"],
+      required: ["tabId"],
     },
   },
   {
@@ -570,13 +637,304 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
       },
     },
   },
+  {
+    name: "web_search",
+    description:
+      "Search the public web cookie-free over HTTPS and return source-linked results (filtered against owner Keep-Out domains and private IPs).",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        maxResults: { type: "integer", minimum: 1, maximum: 15 },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "fetch_content",
+    description:
+      "Fetch a public web page cookie-free via DNS-rebinding SSRF guard and convert HTML into clean Markdown wrapped as untrusted content.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        maxChars: { type: "integer", minimum: 500, maximum: 40000 },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "delegate_subagents",
+    description:
+      "Run 1 to 4 focused subagent workers (in parallel by default) on isolated tabs to handle independent subtasks simultaneously — e.g. opening multiple websites in background tabs, clicking/reading/taking screenshots in parallel, or calling external MCP tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        subagents: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: {
+            type: "object",
+            properties: {
+              role: { type: "string", description: "Short role label, e.g. 'Inbox Reader' or 'Price Checker'." },
+              goal: { type: "string", description: "Self-contained goal and what information to return." },
+              tabId: { type: "string", description: "Optional existing tabId dedicated exclusively to this subagent." },
+              readOnly: { type: "boolean", description: "True if this worker only reads/searches/screenshots without mutating state." },
+              maxSteps: { type: "integer", minimum: 4, maximum: 20, description: "Optional step cap per worker (default 14)." },
+            },
+            required: ["role", "goal"],
+          },
+        },
+        mode: { type: "string", enum: ["parallel", "sequential"] },
+        closeTabsOnComplete: {
+          type: "boolean",
+          description: "If true, automatically close temporary tabs opened by subagents once their work finishes.",
+        },
+      },
+      required: ["subagents"],
+    },
+  },
+  {
+    name: "save_workflow_script",
+    description:
+      "Save a reusable parameterized `tab_run` automation script learned from completing a repetitive workflow on a website so future runs finish in 1 step.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Short identifier name, e.g. 'export_linear_issues'." },
+        domain: { type: "string", description: "Target hostname or '*' for any site, e.g. 'linear.app'." },
+        description: { type: "string", description: "What this repetitive automation does and expected `params` keys if any." },
+        code: { type: "string", description: "JavaScript code using the `tab_run` `page` API (optionally reading injected `params` object)." },
+      },
+      required: ["name", "description", "code"],
+    },
+  },
+  {
+    name: "list_workflow_scripts",
+    description: "List saved reusable browser workflow scripts, optionally filtered by domain/hostname.",
+    parameters: {
+      type: "object",
+      properties: {
+        domain: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "run_workflow_script",
+    description:
+      "Execute a previously saved reusable workflow script (`save_workflow_script`) inside the sandboxed `tab_run` VM with optional JSON `params`.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Saved script name or slug." },
+        tabId: { type: "string" },
+        params: { type: "object", description: "Optional key-value parameters injected read-only as `params`." },
+      },
+      required: ["name", "tabId"],
+    },
+  },
+  {
+    name: "save_agent_skill",
+    description:
+      "Save a reusable /command agent skill (reusable instructions + prompt strategy) so the owner can trigger it anytime from chat with /<command>.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Display title, e.g. 'Daily Inbox Triage'." },
+        command: { type: "string", description: "Slash command name without leading slash, e.g. 'triage-mail'." },
+        description: { type: "string", description: "Short summary shown in the / command picker." },
+        promptTemplate: { type: "string", description: "Detailed reusable instructions executed when invoked." },
+        category: { type: "string", enum: ["reading", "research", "automation", "scripts"] },
+        domain: { type: "string", description: "Optional hostname scope or '*'." },
+      },
+      required: ["name", "description", "promptTemplate"],
+    },
+  },
+  {
+    name: "create_file",
+    description:
+      "Create a clean local Markdown (.md), text (.txt), CSV (.csv), JSON (.json), or HTML (.html) file on disk and return its path + browzzer://reader preview link. Optionally open a preview tab immediately.",
+    parameters: {
+      type: "object",
+      properties: {
+        fileName: { type: "string", description: "Filename or safe output path (e.g. 'ai-brief.md' or 'C:\\\\Users\\\\...\\\\brief.md')." },
+        content: { type: "string", description: "Full UTF-8 file contents (Markdown tables, headers, colors, bold text, data, etc.)." },
+        openPreview: { type: "boolean", description: "Default true: opens the created file in Browzzer File Reader tab." },
+      },
+      required: ["fileName", "content"],
+    },
+  },
+  {
+    name: "create_document",
+    description:
+      "Create a formatted Microsoft Word (.docx) document with headings, bold/italic paragraphs, bullet lists, and tables, and open it in Browzzer File Reader.",
+    parameters: {
+      type: "object",
+      properties: {
+        fileName: { type: "string", description: "Output filename ending in .docx (e.g. 'project-proposal.docx')." },
+        title: { type: "string", description: "Document cover/main title." },
+        subtitle: { type: "string", description: "Optional subtitle." },
+        markdownBody: { type: "string", description: "Markdown body to auto-convert into headings, paragraphs, and bullets." },
+        sections: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              heading: { type: "string" },
+              level: { type: "integer", minimum: 1, maximum: 3, description: "Heading level (1, 2, or 3)." },
+              paragraphs: { type: "array", items: { type: "string" } },
+              bullets: { type: "array", items: { type: "string" } },
+              table: {
+                type: "object",
+                properties: {
+                  headers: { type: "array", items: { type: "string" } },
+                  rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+                },
+              },
+            },
+          },
+        },
+        openPreview: { type: "boolean" },
+      },
+      required: ["fileName", "title"],
+    },
+  },
+  {
+    name: "create_presentation",
+    description:
+      "Create a styled PowerPoint (.pptx) widescreen slide deck with titles, bullet points, tables, accent colors, and speaker notes, and open it in Browzzer Slide Previewer.",
+    parameters: {
+      type: "object",
+      properties: {
+        fileName: { type: "string", description: "Output filename ending in .pptx (e.g. 'q4-review.pptx')." },
+        title: { type: "string" },
+        slides: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              subtitle: { type: "string" },
+              bullets: { type: "array", items: { type: "string" } },
+              table: {
+                type: "object",
+                properties: {
+                  headers: { type: "array", items: { type: "string" } },
+                  rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+                },
+              },
+              notes: { type: "string" },
+              accentHex: { type: "string" },
+              backgroundHex: { type: "string" },
+            },
+            required: ["title"],
+          },
+        },
+        openPreview: { type: "boolean" },
+      },
+      required: ["fileName", "slides"],
+    },
+  },
+  {
+    name: "create_spreadsheet",
+    description:
+      "Create a Google Sheets / Excel compatible spreadsheet (.xlsx multi-sheet workbook supporting numbers, headers, and formulas like =SUM(B2:B6), or .csv) and open it in Browzzer Sheet Previewer.",
+    parameters: {
+      type: "object",
+      properties: {
+        fileName: { type: "string", description: "Output filename (.xlsx recommended for Google Sheets/multi-tab workbooks, or .csv)." },
+        sheets: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+            },
+            required: ["name", "rows"],
+          },
+        },
+        openPreview: { type: "boolean" },
+      },
+      required: ["fileName", "sheets"],
+    },
+  },
 ];
+
+export const EXTERNAL_MCP_TOOL_DEFINITIONS: AgentToolDefinition[] = [
+  {
+    name: "external_mcp_servers",
+    description:
+      "List external MCP services connected in Browzzer Settings (such as mail, calendar, issue trackers, docs, or custom APIs).",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "external_mcp_tools",
+    description:
+      "List tools exposed by a connected external MCP service along with their schemas and read-only annotations.",
+    parameters: {
+      type: "object",
+      properties: {
+        serverId: {
+          type: "string",
+          description: "Connected MCP service ID (UUID), exact name, or namespace slug from external_mcp_servers.",
+        },
+        refresh: {
+          type: "boolean",
+          description: "Set true to force-refresh the remote tool list from the server.",
+        },
+      },
+      required: ["serverId"],
+    },
+  },
+  {
+    name: "external_mcp_call",
+    description:
+      "Call a tool on a connected external MCP service. Mutating external tools require owner confirmation.",
+    parameters: {
+      type: "object",
+      properties: {
+        serverId: {
+          type: "string",
+          description: "Connected MCP service ID (UUID), exact name, or namespace slug.",
+        },
+        toolName: {
+          type: "string",
+          description: "Exact tool name returned by external_mcp_tools.",
+        },
+        arguments: {
+          type: "object",
+          description: "JSON arguments object expected by the remote MCP tool.",
+        },
+      },
+      required: ["serverId", "toolName"],
+    },
+  },
+];
+
+function findExternalServerConnection<T extends { id: string; name: string }>(
+  connections: readonly T[],
+  serverRef: string,
+): T | undefined {
+  const lower = serverRef.toLowerCase();
+  return connections.find(
+    (c) =>
+      c.id === serverRef ||
+      c.name.toLowerCase() === lower ||
+      c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") === lower,
+  );
+}
 
 const PRESENTATION_TYPES = new Set([
   "items",
   "compare",
   "schedule",
   "facts",
+  "chart",
   "draft",
   "flights",
 ]);
@@ -616,6 +974,12 @@ export function validateSendMessagePresentation(presentation: unknown): string[]
   if (obj.type === "facts" && !Array.isArray(obj.stats) && !Array.isArray(obj.items)) {
     issues.push("/presentation/stats: stats or items array required");
   }
+  if (
+    obj.type === "chart" &&
+    (!Array.isArray(obj.xLabels) || obj.xLabels.length === 0 || !Array.isArray(obj.series) || obj.series.length === 0)
+  ) {
+    issues.push("/presentation/series: xLabels and series arrays required");
+  }
   return issues.slice(0, 5);
 }
 
@@ -628,16 +992,22 @@ const TOOL_ADMISSION_MODES: Record<string, ToolAdmissionMode> = {
   tab_wait: "read",
   tab_read_markdown: "read",
   tab_find_by_text: "read",
+  web_search: "read",
+  fetch_content: "read",
+  external_mcp_servers: "read",
+  external_mcp_tools: "read",
+  list_workflow_scripts: "read",
+  save_workflow_script: "read",
+  save_agent_skill: "read",
   tab_request_takeover: "pause",
   tab_request_sign_in: "pause",
   tab_request_payment: "pause",
   ask_user: "pause",
 };
 
-export function wrapUntrusted(tag: string, content: string): string {
-  const safe = content.replace(/<\/?[a-zA-Z0-9_-]+>/g, (m) => m.replace("<", "&lt;"));
-  return `<untrusted_${tag}>\n${safe}\n</untrusted_${tag}>`;
-}
+const MAX_TOOL_RESULT_CACHE_ENTRIES = 512;
+
+export { wrapUntrusted };
 
 /**
  * Browzzer `executeTabBuiltin` + `ToolExecutor`:
@@ -682,74 +1052,6 @@ export interface CommitStepVerificationRequest {
     submits?: { method: string; to: string } | null;
   };
   typed?: string[];
-}
-
-function isPublicDownloadHost(hostnameRaw: string): boolean {
-  const host = hostnameRaw.replace(/^\[|\]$/g, "").toLowerCase();
-  if (
-    !host ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
-    return false;
-  }
-  const family = isIP(host);
-  if (family === 4) {
-    const [a, b] = host.split(".").map(Number);
-    return !(
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 0 || b === 168)) ||
-      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
-      (a === 203 && b === 0)
-    );
-  }
-  if (family === 6) {
-    const clean = host.split("%")[0];
-    if (clean.startsWith("::ffff:")) {
-      const mapped = clean.slice("::ffff:".length);
-      if (isIP(mapped) === 4) return isPublicDownloadHost(mapped);
-    }
-    const halves = clean.split("::");
-    const left = halves[0] ? halves[0].split(":") : [];
-    const right = halves.length > 1 && halves[1] ? halves[1].split(":") : [];
-    const groups = [
-      ...left,
-      ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"),
-      ...right,
-    ];
-    if (groups.length !== 8) return false;
-    const first = parseInt(groups[0], 16);
-    return first >= 0x2000 && first < 0x4000 && !(first === 0x2001 && parseInt(groups[1], 16) === 0x0db8);
-  }
-  return true;
-}
-
-function assertSafeDownloadUrl(url: string): { ok: true; normalized: string } | { ok: false; reason: string } {
-  const base = assertSafeUrlForLLM(url);
-  if (!base.ok) return base;
-  try {
-    const parsed = new URL(base.normalized);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return { ok: false, reason: `Download requires an HTTP(S) URL (got ${parsed.protocol}).` };
-    }
-    if (parsed.username || parsed.password) {
-      return { ok: false, reason: "Download URLs cannot include embedded credentials." };
-    }
-    if (!isPublicDownloadHost(parsed.hostname)) {
-      return { ok: false, reason: "Private or local network download targets are blocked." };
-    }
-    return { ok: true, normalized: parsed.toString() };
-  } catch {
-    return { ok: false, reason: "Invalid download URL." };
-  }
 }
 
 function pageKeyForUrl(rawUrl: string): string {
@@ -810,19 +1112,140 @@ export class ToolExecutor {
   private readonly rateLimiter: AgentRateLimiter;
   private readonly getSettings: () => BrowserSettings;
   private readonly tasks?: TaskPort;
+  private readonly trustGate?: TrustGatePort;
+  private readonly integrations?: McpIntegrationPort;
+  private readonly keepOutStore?: KeepOutStore;
+  private readonly isVpnActive?: () => boolean;
+  private readonly dnsResolver?: AddressResolver;
+  private readonly confirmExternalMcpTool?: (info: {
+    serverId: string;
+    serverName: string;
+    toolName: string;
+    readOnly: boolean;
+    args: Record<string, unknown>;
+    signal?: AbortSignal;
+  }) => Promise<boolean>;
   private readonly confirmCommitStep?: (
     req: CommitStepVerificationRequest,
   ) => Promise<{ approved: boolean; pauseOutput?: unknown }>;
   private readonly downloadQuarantine: DownloadQuarantine;
   private readonly fetchImpl?: typeof fetch;
   private readonly targetHmacKey: Buffer;
+  private workflowScripts: WorkflowScriptsStore;
+  private runSubagentsHandler?: (req: {
+    sessionId: string;
+    turnId?: string;
+    threadId?: string;
+    toolCallId?: string;
+    tasks: Array<{
+      role: string;
+      goal: string;
+      tabId?: string;
+      readOnly?: boolean;
+      maxSteps?: number;
+    }>;
+    mode: "parallel" | "sequential";
+    closeTabsOnComplete?: boolean;
+    onUpdate?: (branches: import("../../../shared/types").SubagentRunView[]) => void;
+    signal?: AbortSignal;
+  }) => Promise<Array<{ role: string; ok: boolean; result: string; stepsUsed: number; tabIds?: string[] }>>;
+  private readonly delegatedTabOwners = new Map<string, string>();
   private readonly typedByTab = new Map<
     string,
     { pageKey: string; entries: string[]; pressing: boolean }
   >();
   private readonly pageDiffer = createTabPageDiffer();
+  private readonly challengeTracker = new ChallengeAttemptTracker();
   private readonly lastDiffResetGen = new Map<string, number>();
   private readonly resultCache = new Map<string, ToolExecutionOutput>();
+
+  private async evaluateChallengeHook(
+    tab: TabRuntime,
+    sessionId: string,
+    signal?: AbortSignal,
+    toolCallId?: string,
+  ): Promise<{ paused: boolean; resolvedByHuman: boolean; notice?: string }> {
+    const wc = tab.view?.webContents;
+    const challenge = await inspectTabForChallenge(wc, {
+      lastHttpStatus: tab.getLastHttpStatus?.() ?? null,
+    });
+    if (!challenge.detected) {
+      this.challengeTracker.clearOrigin(sessionId, tab.currentUrl);
+      return { paused: false, resolvedByHuman: false };
+    }
+
+    const tracking = this.challengeTracker.record(sessionId, tab.currentUrl, challenge);
+    const canPause =
+      tab.pageControl.kind === "agent" &&
+      !this.userRequests?.hasPendingForTab?.(tab.id);
+
+    if ((challenge.blocking || tracking.exceededLimit) && canPause) {
+      if (
+        challenge.recommendedPurpose === "sign-in" &&
+        typeof this.userRequests?.requestPage === "function" &&
+        tab.currentUrl.startsWith("https://")
+      ) {
+        const outcome = await this.userRequests.requestPage({
+          tab,
+          sessionId,
+          toolCallId,
+          purpose: "sign-in",
+          reason: challenge.reason,
+          challenge,
+          signal,
+        });
+        if (outcome.status === "returned") {
+          this.challengeTracker.clearOrigin(sessionId, tab.currentUrl);
+          this.pageDiffer.reset(tab.id);
+          tab.agentDOM.resetDiffState?.();
+          return {
+            paused: true,
+            resolvedByHuman: true,
+            notice: `Challenge (${challenge.kind}) completed via owner sign-in handoff.`,
+          };
+        }
+        return {
+          paused: true,
+          resolvedByHuman: false,
+          notice: `Challenge (${challenge.kind}) paused and ended (${outcome.status}).`,
+        };
+      }
+
+      if (typeof this.userRequests?.requestCaptcha === "function") {
+        const outcome = await this.userRequests.requestCaptcha({
+          tab,
+          sessionId,
+          toolCallId,
+          reason: challenge.reason,
+          challenge,
+          signal,
+        });
+        if (outcome === "confirmed") {
+          this.challengeTracker.clearOrigin(sessionId, tab.currentUrl);
+          this.pageDiffer.reset(tab.id);
+          tab.agentDOM.resetDiffState?.();
+          return {
+            paused: true,
+            resolvedByHuman: true,
+            notice: `Challenge (${challenge.kind}) solved by user and control returned.`,
+          };
+        }
+        return {
+          paused: true,
+          resolvedByHuman: false,
+          notice: `Challenge (${challenge.kind}) was skipped by user.`,
+        };
+      }
+    }
+
+    const recTool =
+      challenge.recommendedPurpose === "sign-in" ? "tab_request_sign_in" : "tab_request_takeover";
+    return {
+      paused: false,
+      resolvedByHuman: false,
+      notice: `\n<challenge_detected kind="${challenge.kind}" recommended_tool="${recTool}" attempts="${tracking.attempts}">${challenge.reason}</challenge_detected>`,
+    };
+  }
 
   private computeTargetDigest(input: {
     url: string;
@@ -887,8 +1310,16 @@ export class ToolExecutor {
     step: BrowserRunAction,
     sessionId: string,
     readOnlyFailed = false,
+    turnContext?: { turnId?: string; toolCallId?: string; signal?: AbortSignal },
   ): Promise<{ approved: true } | { approved: false; output: unknown }> {
-    if (!this.confirmCommitStep) return { approved: true };
+    const permissionMode = this.getSettings()?.ai?.permissionMode ?? "ask_necessary";
+    if (permissionMode === "autopilot") {
+      return { approved: true };
+    }
+    const canCheckTrustGate = Boolean(this.trustGate && turnContext?.turnId);
+    if (!this.confirmCommitStep && !canCheckTrustGate && permissionMode !== "ask_before_action") {
+      return { approved: true };
+    }
     if (!readOnlyFailed && !stepCommitsState(step)) return { approved: true };
 
     const inspectLiveTarget = async () => {
@@ -933,24 +1364,80 @@ export class ToolExecutor {
     };
 
     const before = await inspectLiveTarget();
-    const verdict = await this.confirmCommitStep({
-      tab,
-      step,
-      sessionId,
-      readOnlyFailed,
-      page: {
-        origin: before.origin,
+    let approved = false;
+    let pauseOutput: unknown;
+    if (this.confirmCommitStep) {
+      const verdict = await this.confirmCommitStep({
+        tab,
+        step,
+        sessionId,
+        readOnlyFailed,
+        page: {
+          origin: before.origin,
+          url: before.safeUrl,
+          target: before.digest,
+          controls: before.inspected?.controls ?? [],
+          ...(before.inspected?.submits ? { submits: before.inspected.submits } : {}),
+        },
+        typed: this.getTypedForTab(tab),
+      });
+      approved = verdict.approved;
+      pauseOutput = verdict.pauseOutput;
+    } else if (this.trustGate && turnContext?.turnId) {
+      const trustArgs: Record<string, unknown> = {
         url: before.safeUrl,
-        target: before.digest,
-        controls: before.inspected?.controls ?? [],
+        action: step.action,
+        ...(step.selector ? { selector: step.selector } : {}),
+        ...(step.key ? { key: step.key } : {}),
+        ...(before.inspected?.controls?.length ? { controls: before.inspected.controls } : {}),
         ...(before.inspected?.submits ? { submits: before.inspected.submits } : {}),
-      },
-      typed: this.getTypedForTab(tab),
-    });
-    if (!verdict.approved) {
+      };
+      const trustDecision = await this.trustGate.check(
+        turnContext.turnId,
+        step.action === "evaluate" ? "tab_evaluate" : `tab_${step.action}`,
+        trustArgs,
+        turnContext.signal,
+      );
+      if (trustDecision.run && permissionMode !== "ask_before_action") {
+        approved = true;
+      } else {
+        const qRes = await this.userRequests.requestQuestion({
+          sessionId,
+          toolCallId: turnContext.toolCallId,
+          reason: `Confirm browser action "${step.action}" on ${before.origin || before.safeUrl}${trustDecision.reason ? ` (${trustDecision.reason})` : ""}.`,
+          questions: [
+            {
+              id: "trust_confirm",
+              prompt: `Allow ${step.action} on ${before.origin || before.safeUrl}?`,
+              options: ["Allow action", "Deny"],
+            },
+          ],
+          attachedTab: tab,
+          signal: turnContext.signal,
+        });
+        approved = qRes.status === "answered" && qRes.reply === "Allow action";
+      }
+    } else if (permissionMode === "ask_before_action") {
+      const qRes = await this.userRequests.requestQuestion({
+        sessionId,
+        toolCallId: turnContext?.toolCallId,
+        reason: `Ask before action: confirm "${step.action}" on ${before.origin || before.safeUrl}.`,
+        questions: [
+          {
+            id: "trust_confirm",
+            prompt: `Allow ${step.action} on ${before.origin || before.safeUrl}?`,
+            options: ["Allow action", "Deny"],
+          },
+        ],
+        attachedTab: tab,
+        signal: turnContext?.signal,
+      });
+      approved = qRes.status === "answered" && qRes.reply === "Allow action";
+    }
+    if (!approved) {
       return {
         approved: false,
-        output: verdict.pauseOutput ?? `Action "${step.action}" requires owner confirmation.`,
+        output: pauseOutput ?? `Action "${step.action}" requires owner confirmation.`,
       };
     }
 
@@ -1013,6 +1500,19 @@ export class ToolExecutor {
     rateLimiter: AgentRateLimiter;
     getSettings: () => BrowserSettings;
     tasks?: TaskPort;
+    trustGate?: TrustGatePort;
+    integrations?: McpIntegrationPort;
+    keepOutStore?: KeepOutStore;
+    isVpnActive?: () => boolean;
+    dnsResolver?: AddressResolver;
+    confirmExternalMcpTool?: (info: {
+      serverId: string;
+      serverName: string;
+      toolName: string;
+      readOnly: boolean;
+      args: Record<string, unknown>;
+      signal?: AbortSignal;
+    }) => Promise<boolean>;
     downloadQuarantine?: DownloadQuarantine;
     downloadsDir?: string;
     fetchFn?: typeof fetch;
@@ -1026,12 +1526,27 @@ export class ToolExecutor {
     this.rateLimiter = opts.rateLimiter;
     this.getSettings = opts.getSettings;
     this.tasks = opts.tasks;
+    this.trustGate = opts.trustGate;
+    this.integrations = opts.integrations;
+    this.keepOutStore = opts.keepOutStore;
+    this.isVpnActive = opts.isVpnActive;
+    this.dnsResolver = opts.dnsResolver;
+    this.confirmExternalMcpTool = opts.confirmExternalMcpTool;
     this.confirmCommitStep = opts.confirmCommitStep;
     this.downloadQuarantine =
       opts.downloadQuarantine ??
       new DownloadQuarantine(opts.downloadsDir ?? path.join(os.tmpdir(), "browzzer-downloads"));
     this.fetchImpl = opts.fetchFn;
     this.targetHmacKey = opts.targetHmacKey ?? crypto.randomBytes(32);
+    this.workflowScripts = new WorkflowScriptsStore();
+  }
+
+  configureRuntimeAdapters(opts: {
+    workflowScripts?: WorkflowScriptsStore;
+    runSubagents?: ToolExecutor["runSubagentsHandler"];
+  }): void {
+    if (opts.workflowScripts) this.workflowScripts = opts.workflowScripts;
+    if (opts.runSubagents) this.runSubagentsHandler = opts.runSubagents;
   }
 
   clearCache(): void {
@@ -1054,6 +1569,7 @@ export class ToolExecutor {
       presentation?: unknown;
       flattened?: boolean;
     }) => void;
+    onSubagentsUpdated?: (branches: import("../../../shared/types").SubagentRunView[]) => void;
     signal?: AbortSignal;
   }): Promise<ToolExecutionOutput> {
     const cached = this.resultCache.get(opts.toolCallId);
@@ -1062,36 +1578,88 @@ export class ToolExecutor {
     const result = await this.executeInner(opts);
     if (!opts.signal?.aborted) {
       this.resultCache.set(opts.toolCallId, result);
+      while (this.resultCache.size > MAX_TOOL_RESULT_CACHE_ENTRIES) {
+        const oldest = this.resultCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.resultCache.delete(oldest);
+      }
     }
     return result;
   }
 
-  private resolveControllableTab(
+  private async resolveControllableTab(
     tabId: string | undefined,
     sessionId: string,
-  ): { ok: true; tab: TabRuntime } | { ok: false; error: string } {
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; tab: TabRuntime } | { ok: false; error: string }> {
     if (!tabId) return { ok: false, error: "tabId is required." };
     const tab = this.tabPool.getTab(tabId);
     if (!tab) return { ok: false, error: `Tab "${tabId}" not found.` };
     if (pageIsProtected(tab.pageControl)) {
       this.pageDiffer.reset(tabId);
       tab.agentDOM.resetDiffState?.();
-      return {
-        ok: false,
-        error: `Tab "${tabId}" was taken over by the user. Wait for hand-back or pick another tab.`,
-      };
+      if (typeof tab.waitForHandBack === "function") {
+        const outcome = await tab.waitForHandBack(signal);
+        if (outcome === "aborted" || outcome === "released") {
+          return { ok: false, error: `Tab "${tabId}" takeover ended before hand-back.` };
+        }
+        this.pageDiffer.reset(tabId);
+        tab.agentDOM.resetDiffState?.();
+      }
+      if (pageIsProtected(tab.pageControl)) {
+        return {
+          ok: false,
+          error: `Tab "${tabId}" was taken over by the user. Wait for hand-back or pick another tab.`,
+        };
+      }
     }
     const urlCheck = assertSafeUrlForLLM(tab.currentUrl);
     if (!urlCheck.ok) {
       return { ok: false, error: urlCheck.reason };
     }
+    const keepOutHit = this.keepOutStore?.matchUrl(tab.currentUrl);
+    if (keepOutHit) {
+      this.pageDiffer.reset(tabId);
+      tab.agentDOM.resetDiffState?.();
+      return {
+        ok: false,
+        error: `Tab "${tabId}" is protected by owner Keep-Out rule "${keepOutHit.pattern}".`,
+      };
+    }
     if (tab.pageControl.kind !== "agent" || tab.pageControl.agentId !== sessionId) {
+      if (tab.pageControl.kind === "agent") {
+        const currentOwner = tab.pageControl.agentId;
+        const assignedToThisWorker =
+          isSubagentSessionId(sessionId) &&
+          currentOwner === getRootSessionId(sessionId) &&
+          this.delegatedTabOwners.get(tabId) === sessionId;
+        if (assignedToThisWorker) {
+          tab.releaseAgentDrive?.();
+        } else {
+          const reason = isSubagentSessionId(currentOwner)
+            ? `Tab "${tabId}" is isolated to another active subagent. Open your own tab with tab_open instead.`
+            : isSubagentSessionId(sessionId)
+              ? `Tab "${tabId}" is held by another session and was not delegated to this subagent. Open your own tab with tab_open.`
+              : `Tab "${tabId}" is claimed by another agent or protected.`;
+          return { ok: false, error: reason };
+        }
+      }
       const claimed = tab.driveForAgent(sessionId, sessionId);
       if (!claimed) {
         return { ok: false, error: `Tab "${tabId}" is claimed by another agent or protected.` };
       }
     }
     return { ok: true, tab };
+  }
+
+  /** Registers/revokes an exclusive delegated tab lease for a specific subagent worker session. */
+  setSubagentTabDelegation(tabId: string, workerSessionId: string | null): void {
+    if (!tabId) return;
+    if (!workerSessionId) {
+      this.delegatedTabOwners.delete(tabId);
+    } else {
+      this.delegatedTabOwners.set(tabId, workerSessionId);
+    }
   }
 
   private async executeInner(opts: {
@@ -1110,6 +1678,7 @@ export class ToolExecutor {
       presentation?: unknown;
       flattened?: boolean;
     }) => void;
+    onSubagentsUpdated?: (branches: import("../../../shared/types").SubagentRunView[]) => void;
     signal?: AbortSignal;
   }): Promise<ToolExecutionOutput> {
     const { name, input, sessionId, signal } = opts;
@@ -1199,13 +1768,49 @@ export class ToolExecutor {
         return { output: JSON.stringify(payload) };
       }
 
+      if (name === "web_search") {
+        const res = await searchPublicWeb({
+          query: String(input.query ?? ""),
+          maxResults: typeof input.maxResults === "number" ? input.maxResults : undefined,
+          keepOut: this.keepOutStore,
+          resolver: this.dnsResolver,
+          fetchFn: this.fetchImpl,
+          signal,
+        });
+        return { output: res.wrapped };
+      }
+
+      if (name === "fetch_content") {
+        const res = await fetchPublicContent({
+          url: String(input.url ?? ""),
+          maxChars: typeof input.maxChars === "number" ? input.maxChars : undefined,
+          keepOut: this.keepOutStore,
+          resolver: this.dnsResolver,
+          fetchFn: this.fetchImpl,
+          signal,
+        });
+        return { output: res.wrapped };
+      }
+
       if (name === "tab_list") {
-        const tabs = this.tabPool.listTabs();
+        const tabs = this.tabPool.listTabs().filter((t) => {
+          const snap = t.getSnapshot();
+          return !this.keepOutStore?.isBlocked(snap.url) && !this.keepOutStore?.isBlocked(t.currentUrl);
+        });
         const activeId = this.tabPool.getActiveTabId();
+        const isWorker = isSubagentSessionId(sessionId);
+        const rootId = isWorker ? getRootSessionId(sessionId) : sessionId;
         const lines = tabs.map((t, i) => {
           const snap = t.getSnapshot();
           const url = redactSensitiveUrlParams(snap.url);
-          return `${i + 1}. ${t.id === activeId ? "* " : ""}[${t.id}] ${snap.title || "Untitled"} (${snap.effectiveMode}) -> ${url}`;
+          let ownerTag: string = snap.effectiveMode;
+          if (isWorker && t.pageControl.kind === "agent") {
+            if (t.pageControl.agentId === sessionId) ownerTag = "self";
+            else if (t.pageControl.agentId === rootId) ownerTag = "parent";
+            else if (isSubagentSessionId(t.pageControl.agentId)) ownerTag = "sibling-isolated";
+            else ownerTag = "other-agent";
+          }
+          return `${i + 1}. ${t.id === activeId ? "* " : ""}[${t.id}] ${snap.title || "Untitled"} (${ownerTag}) -> ${url}`;
         });
         return { output: `${tabs.length} open tab(s):\n${lines.join("\n")}` };
       }
@@ -1214,6 +1819,15 @@ export class ToolExecutor {
         const url = String(input.url || "").trim();
         const check = assertSafeUrlForLLM(url);
         if (!check.ok) return { output: check.reason, isError: true };
+        const agentGuard = await assertPublicAgentUrl(check.normalized, {
+          vpnActive: this.isVpnActive?.(),
+          resolver: this.dnsResolver,
+          isKeepOutBlocked: (u) => {
+            const m = this.keepOutStore?.matchUrl(u);
+            return m ? { blocked: true, pattern: m.pattern } : { blocked: false };
+          },
+        });
+        if (!agentGuard.ok) return { output: agentGuard.reason, isError: true };
         const rate = await this.rateLimiter.waitForTurn(
           check.normalized,
           this.getSettings().ai.rateLimiterEnabled,
@@ -1221,15 +1835,30 @@ export class ToolExecutor {
           { holdLease: true },
         );
         try {
+          const shouldFocus = isSubagentSessionId(sessionId)
+            ? input.focus === true
+            : input.focus !== false;
           const tab = this.tabPool.createTab({
             url: check.normalized,
-            focus: input.focus !== false,
+            focus: shouldFocus,
             controlledByAgent: { sessionId, agentId: sessionId },
           });
           await waitForTabReady(tab, 4500, signal);
+          const landedCheck = assertSafeUrlForLLM(tab.currentUrl);
+          const landedKeepOut = this.keepOutStore?.matchUrl(tab.currentUrl);
+          if (!landedCheck.ok || landedKeepOut || isLiteralPrivateOrLocalUrl(tab.currentUrl)) {
+            await this.tabPool.closeTab(tab.id).catch(() => {});
+            return {
+              output: landedKeepOut
+                ? `Navigation redirected to owner Keep-Out rule "${landedKeepOut.pattern}" and was blocked.`
+                : "Navigation redirected to a restricted or private address and was blocked.",
+              isError: true,
+            };
+          }
           this.rateLimiter.recordRateLimitSuccess?.(check.normalized);
+          const challengeHook = await this.evaluateChallengeHook(tab, sessionId, signal, opts.toolCallId);
           return {
-            output: `Opened tab ${tab.id} at ${redactSensitiveUrlParams(tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}`,
+            output: `Opened tab ${tab.id} at ${redactSensitiveUrlParams(tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}${challengeHook.notice ? `\n${challengeHook.notice}` : ""}`,
           };
         } finally {
           rate.release?.();
@@ -1246,7 +1875,20 @@ export class ToolExecutor {
 
       if (name === "tab_close") {
         const tabId = String(input.tabId || "");
+        const existing = this.tabPool.getTab(tabId);
+        if (!existing) {
+          return { output: `Tab ${tabId} not found`, isError: true };
+        }
+        if (isSubagentSessionId(sessionId)) {
+          if (pageIsProtected(existing.pageControl)) {
+            return { output: `Tab ${tabId} is protected and cannot be closed by a subagent.`, isError: true };
+          }
+          if (existing.pageControl.kind === "agent" && existing.pageControl.agentId !== sessionId) {
+            return { output: `Tab ${tabId} belongs to another agent and cannot be closed by this subagent.`, isError: true };
+          }
+        }
         const ok = await this.tabPool.closeTab(tabId);
+        this.delegatedTabOwners.delete(tabId);
         this.pageDiffer.delete(tabId);
         await this.userRequests.pageClosed(tabId);
         return ok
@@ -1255,11 +1897,20 @@ export class ToolExecutor {
       }
 
       if (name === "tab_navigate") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const url = String(input.url || "").trim();
         const check = assertSafeUrlForLLM(url);
         if (!check.ok) return { output: check.reason, isError: true };
+        const agentGuard = await assertPublicAgentUrl(check.normalized, {
+          vpnActive: this.isVpnActive?.(),
+          resolver: this.dnsResolver,
+          isKeepOutBlocked: (u) => {
+            const m = this.keepOutStore?.matchUrl(u);
+            return m ? { blocked: true, pattern: m.pattern } : { blocked: false };
+          },
+        });
+        if (!agentGuard.ok) return { output: agentGuard.reason, isError: true };
         const rate = await this.rateLimiter.waitForTurn(
           check.normalized,
           this.getSettings().ai.rateLimiterEnabled,
@@ -1271,9 +1922,21 @@ export class ToolExecutor {
           resolved.tab.agentDOM.resetDiffState?.();
           this.tabPool.navigateTab(resolved.tab.id, check.normalized);
           await waitForTabReady(resolved.tab, 4500, signal);
+          const landedCheck = assertSafeUrlForLLM(resolved.tab.currentUrl);
+          const landedKeepOut = this.keepOutStore?.matchUrl(resolved.tab.currentUrl);
+          if (!landedCheck.ok || landedKeepOut || isLiteralPrivateOrLocalUrl(resolved.tab.currentUrl)) {
+            resolved.tab.releaseAgentDrive?.();
+            return {
+              output: landedKeepOut
+                ? `Navigation redirected to owner Keep-Out rule "${landedKeepOut.pattern}" and was blocked.`
+                : "Navigation redirected to a restricted or private address and was blocked.",
+              isError: true,
+            };
+          }
           this.rateLimiter.recordRateLimitSuccess?.(check.normalized);
+          const challengeHook = await this.evaluateChallengeHook(resolved.tab, sessionId, signal, opts.toolCallId);
           return {
-            output: `Navigated ${resolved.tab.id} to ${redactSensitiveUrlParams(resolved.tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}`,
+            output: `Navigated ${resolved.tab.id} to ${redactSensitiveUrlParams(resolved.tab.currentUrl)}${rate.notice ? `\nNotice: ${rate.notice}` : ""}${challengeHook.notice ? `\n${challengeHook.notice}` : ""}`,
           };
         } finally {
           rate.release?.();
@@ -1281,11 +1944,18 @@ export class ToolExecutor {
       }
 
       if (name === "tab_read" || name === "tab_diff") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         if (resolved.tab.isInternalPage()) {
           return {
             output: `Tab ${resolved.tab.id} is on internal page ${resolved.tab.currentUrl}. Open or navigate to an http/https URL to inspect live web content.`,
+          };
+        }
+        const challengeHook = await this.evaluateChallengeHook(resolved.tab, sessionId, signal, opts.toolCallId);
+        if (challengeHook.paused && !challengeHook.resolvedByHuman) {
+          return {
+            output: challengeHook.notice || "Page challenge requires owner verification.",
+            isError: true,
           };
         }
         const wantsDiff = name === "tab_diff" ? input.full !== true : input.diff === true;
@@ -1321,19 +1991,39 @@ export class ToolExecutor {
           wrapUntrusted("interactive_elements", snapshotText),
           `Visible page text excerpt:`,
           wrapUntrusted("page_text", read.textSnippet),
+          ...(challengeHook.notice ? [challengeHook.notice.trim()] : []),
         ].join("\n\n");
         return { output: body, screenshotBase64: read.screenshotBase64 };
       }
 
+      if (name === "tab_screenshot") {
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
+        if (!resolved.ok) return { output: resolved.error, isError: true };
+        if (resolved.tab.isInternalPage()) {
+          return {
+            output: `Tab ${resolved.tab.id} is on internal page ${resolved.tab.currentUrl}. Open an http/https URL to capture a screenshot.`,
+          };
+        }
+        const shot = await resolved.tab.agentDOM.captureScreenshotWithHiddenFallback?.(signal);
+        if (!shot?.base64) {
+          return { output: `Could not capture a screenshot for tab ${resolved.tab.id}.`, isError: true };
+        }
+        const snap = resolved.tab.getSnapshot();
+        return {
+          output: `Captured viewport screenshot of tab ${resolved.tab.id} (${snap.title || "Untitled"}, ${redactSensitiveUrlParams(snap.url)}) [${shot.width}x${shot.height}].`,
+          screenshotBase64: shot.base64,
+        };
+      }
+
       if (name === "tab_read_markdown") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const md = await resolved.tab.extractMarkdown();
         return { output: wrapUntrusted("markdown", md) };
       }
 
       if (name === "tab_find_by_text") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const res = await resolved.tab.agentDOM.findByText(
           String(input.text || ""),
@@ -1352,7 +2042,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_click") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         if (elementId && (typeof input.x === "number" || typeof input.y === "number")) {
@@ -1367,6 +2057,8 @@ export class ToolExecutor {
             ...(typeof input.y === "number" ? { y: input.y } : {}),
           },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1384,18 +2076,35 @@ export class ToolExecutor {
               Number(input.y),
               { doubleClick: Boolean(input.doubleClick), signal },
             );
-        if (clickRes.success && input.observe === true && !resolved.tab.isInternalPage()) {
-          const read = await resolved.tab.agentDOM.readPage(false, signal, { full: false });
-          const { diffOut } = this.syncAndFormatTabDiff(resolved.tab, read, false);
-          return {
-            output: `${clickRes.message}\n\n${wrapUntrusted("page_diff", diffOut.text)}`,
-          };
+        if (clickRes.success && !resolved.tab.isInternalPage()) {
+          const challengeHook = await this.evaluateChallengeHook(
+            resolved.tab,
+            sessionId,
+            signal,
+            opts.toolCallId,
+          );
+          if (challengeHook.paused && !challengeHook.resolvedByHuman) {
+            return {
+              output: challengeHook.notice || "Page challenge requires owner verification.",
+              isError: true,
+            };
+          }
+          if (input.observe === true) {
+            const read = await resolved.tab.agentDOM.readPage(false, signal, { full: false });
+            const { diffOut } = this.syncAndFormatTabDiff(resolved.tab, read, false);
+            return {
+              output: `${clickRes.message}${challengeHook.notice ? `\n${challengeHook.notice}` : ""}\n\n${wrapUntrusted("page_diff", diffOut.text)}`,
+            };
+          }
+          if (challengeHook.notice) {
+            return { output: `${clickRes.message}${challengeHook.notice}` };
+          }
         }
         return { output: clickRes.message, isError: !clickRes.success };
       }
 
       if (name === "tab_hover") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         const res = await resolved.tab.agentDOM.hoverElement(
@@ -1412,7 +2121,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_type") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         const text = String(input.text ?? "");
@@ -1424,6 +2133,8 @@ export class ToolExecutor {
             text,
           },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1457,8 +2168,49 @@ export class ToolExecutor {
         return { output: res.message, isError: !res.success };
       }
 
+      if (name === "tab_edit_text") {
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
+        if (!resolved.ok) return { output: resolved.error, isError: true };
+        const action = String(input.action || "") as
+          | "select_all"
+          | "select_range"
+          | "copy"
+          | "cut"
+          | "paste"
+          | "delete"
+          | "clear"
+          | "replace_selection";
+        const elementId = resolveToolElementRef(resolved.tab, input);
+        const mutating = ["cut", "paste", "delete", "clear", "replace_selection"].includes(action);
+        if (mutating) {
+          const commit = await this.verifyCommit(
+            resolved.tab,
+            { action: "type", selector: elementId, text: String(input.text ?? action) },
+            sessionId,
+            false,
+            { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
+          );
+          if (!commit.approved) {
+            return { output: String(commit.output), isError: true };
+          }
+        }
+        const res = await resolved.tab.agentDOM.editText(action, {
+          elementId,
+          text: typeof input.text === "string" ? input.text : undefined,
+          startOffset: typeof input.startOffset === "number" ? input.startOffset : undefined,
+          endOffset: typeof input.endOffset === "number" ? input.endOffset : undefined,
+          expectedVersion:
+            typeof input.expectedVersion === "number" ? input.expectedVersion : undefined,
+          signal,
+        });
+        return {
+          output: res.text ? `${res.message}\nText: ${res.text}` : res.message,
+          isError: !res.success,
+        };
+      }
+
       if (name === "tab_select") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         if (!elementId) return { output: "Provide elementId or an exact accessible role and name.", isError: true };
@@ -1470,6 +2222,8 @@ export class ToolExecutor {
             option: String(input.option ?? ""),
           },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1487,7 +2241,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_press_key") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         const key = String(input.key || "");
@@ -1499,6 +2253,8 @@ export class ToolExecutor {
             selector: elementId,
           },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1512,12 +2268,29 @@ export class ToolExecutor {
         });
         if (res.success) {
           this.recordTypedInput(resolved.tab, "press", key);
+          if (key === "Enter" && !resolved.tab.isInternalPage()) {
+            const challengeHook = await this.evaluateChallengeHook(
+              resolved.tab,
+              sessionId,
+              signal,
+              opts.toolCallId,
+            );
+            if (challengeHook.paused && !challengeHook.resolvedByHuman) {
+              return {
+                output: challengeHook.notice || "Page challenge requires owner verification.",
+                isError: true,
+              };
+            }
+            if (challengeHook.notice) {
+              return { output: `${res.message}${challengeHook.notice}` };
+            }
+          }
         }
         return { output: res.message, isError: !res.success };
       }
 
       if (name === "tab_check") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const desired = Boolean(input.checked);
         const elementId = resolveToolElementRef(resolved.tab, input);
@@ -1526,6 +2299,8 @@ export class ToolExecutor {
           resolved.tab,
           { action: desired ? "check" : "uncheck", selector: elementId },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1539,7 +2314,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_drag") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
         const targetElementId = resolveToolElementRef(resolved.tab, input, true);
@@ -1550,6 +2325,8 @@ export class ToolExecutor {
           resolved.tab,
           { action: "drag", selector: elementId, targetSelector: targetElementId },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1563,7 +2340,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_download") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const rawUrl = typeof input.url === "string" ? input.url.trim() : "";
         const elementRef =
@@ -1607,6 +2384,8 @@ export class ToolExecutor {
               resolved.tab,
               { action: "click", selector: elementRef },
               sessionId,
+              false,
+              { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
             );
             if (!commit.approved) {
               return { output: String(commit.output), isError: true };
@@ -1740,9 +2519,25 @@ export class ToolExecutor {
         } catch {
           // The shared URL validator below returns the user-facing invalid URL error.
         }
+        const verifyDownloadUrl = async (candidateUrl: string) => {
+          const base = assertSafeUrlForLLM(candidateUrl);
+          if (!base.ok) return { ok: false as const, reason: base.reason };
+          const guard = await assertPublicAgentUrl(base.normalized, {
+            vpnActive: this.isVpnActive?.(),
+            resolver: this.dnsResolver,
+            isKeepOutBlocked: (u) => {
+              const m = this.keepOutStore?.matchUrl(u);
+              return m ? { blocked: true, pattern: m.pattern } : { blocked: false };
+            },
+          });
+          return guard.ok
+            ? { ok: true as const, normalized: guard.url.toString() }
+            : { ok: false as const, reason: guard.reason };
+        };
+
         const safeCheck = blobTarget
           ? { ok: true as const, normalized: targetUrl }
-          : assertSafeDownloadUrl(targetUrl);
+          : await verifyDownloadUrl(targetUrl);
         if (!safeCheck.ok) {
           return { output: safeCheck.reason, isError: true };
         }
@@ -1807,7 +2602,7 @@ export class ToolExecutor {
               } catch {
                 return { output: "Download redirect target URL is invalid.", isError: true };
               }
-              const nextCheck = assertSafeDownloadUrl(resolvedNext);
+              const nextCheck = await verifyDownloadUrl(resolvedNext);
               if (!nextCheck.ok) {
                 return { output: nextCheck.reason, isError: true };
               }
@@ -1882,7 +2677,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_upload") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const accessibleTarget = resolveToolElementRef(resolved.tab, input);
         const selector = typeof input.selector === "string" ? input.selector.trim() : "";
@@ -1906,6 +2701,8 @@ export class ToolExecutor {
           resolved.tab,
           { action: "upload", selector: target },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -1919,7 +2716,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_wait") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const waitOpts: TabWaitOptions = {
           ...(input.load === "load" ||
@@ -1939,7 +2736,7 @@ export class ToolExecutor {
       }
 
       if (name === "tab_evaluate") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const script = String(input.script ?? "");
         try {
@@ -1957,6 +2754,7 @@ export class ToolExecutor {
             { action: "evaluate", script },
             sessionId,
             true,
+            { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
           );
           if (!commit.approved) {
             return { output: String(commit.output), isError: true };
@@ -1970,9 +2768,29 @@ export class ToolExecutor {
       }
 
       if (name === "tab_run") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const code = String(input.code ?? "");
+        const permMode = this.getSettings()?.ai?.permissionMode ?? "ask_necessary";
+        if (permMode === "ask_before_action") {
+          const qRes = await this.userRequests.requestQuestion({
+            sessionId,
+            toolCallId: opts.toolCallId,
+            reason: `Ask before action: run multi-step browser script on ${redactSensitiveUrlParams(resolved.tab.currentUrl)}.`,
+            questions: [
+              {
+                id: "script_confirm",
+                prompt: `Allow running automated script on ${redactSensitiveUrlParams(resolved.tab.currentUrl)}?`,
+                options: ["Allow action", "Deny"],
+              },
+            ],
+            attachedTab: resolved.tab,
+            signal,
+          });
+          if (qRes.status !== "answered" || qRes.reply !== "Allow action") {
+            return { output: "Browser script cancelled by owner (Ask before action).", isError: true };
+          }
+        }
         let activeTab: TabRuntime = resolved.tab;
 
         const readObs = async (
@@ -2001,6 +2819,10 @@ export class ToolExecutor {
               full,
             }),
           screenshot: async (stepSignal) => {
+            if (pageIsProtected(activeTab.pageControl)) {
+              throw new Error("Tab was taken over by the user; screenshot blocked.");
+            }
+            this.keepOutStore?.assertAllowed(activeTab.currentUrl);
             const shot = await activeTab.agentDOM.captureScreenshotWithHiddenFallback(stepSignal);
             return shot ? Buffer.from(shot.base64, "base64") : undefined;
           },
@@ -2018,7 +2840,11 @@ export class ToolExecutor {
                 if (!(err instanceof BrowserScriptWritesError)) {
                   throw err;
                 }
-                const commit = await this.verifyCommit(activeTab, step, sessionId, true);
+                const commit = await this.verifyCommit(activeTab, step, sessionId, true, {
+                  turnId: opts.turnId,
+                  toolCallId: opts.toolCallId,
+                  signal: stepSig,
+                });
                 if (!commit.approved) {
                   return { output: commit.output };
                 }
@@ -2032,7 +2858,11 @@ export class ToolExecutor {
             }
 
             if (stepCommitsState(step)) {
-              const commit = await this.verifyCommit(activeTab, step, sessionId, false);
+              const commit = await this.verifyCommit(activeTab, step, sessionId, false, {
+                turnId: opts.turnId,
+                toolCallId: opts.toolCallId,
+                signal: stepSig,
+              });
               if (!commit.approved) {
                 return { output: commit.output };
               }
@@ -2046,6 +2876,15 @@ export class ToolExecutor {
               case "open": {
                 const check = assertSafeUrlForLLM(String(step.url ?? ""));
                 if (!check.ok) throw new Error(check.reason);
+                const agentGuard = await assertPublicAgentUrl(check.normalized, {
+                  vpnActive: this.isVpnActive?.(),
+                  resolver: this.dnsResolver,
+                  isKeepOutBlocked: (u) => {
+                    const m = this.keepOutStore?.matchUrl(u);
+                    return m ? { blocked: true, pattern: m.pattern } : { blocked: false };
+                  },
+                });
+                if (!agentGuard.ok) throw new Error(agentGuard.reason);
                 this.pageDiffer.reset(activeTab.id);
                 activeTab.agentDOM.resetDiffState?.();
                 this.tabPool.navigateTab(activeTab.id, check.normalized);
@@ -2145,9 +2984,12 @@ export class ToolExecutor {
                 return { page: { url: activeTab.currentUrl, text: "" } };
               }
               case "scroll": {
+                const isRefTarget = Boolean(step.selector && /^@e\d+/i.test(step.selector));
                 requireDomSuccess(
-                  await activeTab.agentDOM.scrollSmooth(step.deltaY ?? 400, {
-                    elementId: step.selector,
+                  await activeTab.agentDOM.scrollSmooth(step.deltaY ?? (step.deltaX ? 0 : 400), {
+                    deltaX: step.deltaX ?? 0,
+                    elementId: isRefTarget ? step.selector : undefined,
+                    selector: step.selector && !isRefTarget ? step.selector : undefined,
                     signal: stepSig,
                   }),
                 );
@@ -2188,14 +3030,21 @@ export class ToolExecutor {
                 return { page: { url: w.url, text: w.matched, unmet: w.unmet } };
               }
               case "tab_list": {
-                const lines = this.tabPool.listTabs().map((t) => {
-                  const snap = t.getSnapshot();
-                  return `[${t.id}] ${snap.title || "Untitled"} -> ${redactSensitiveUrlParams(snap.url)}`;
-                });
+                const lines = this.tabPool
+                  .listTabs()
+                  .filter(
+                    (t) =>
+                      !this.keepOutStore?.isBlocked(t.getSnapshot().url) &&
+                      !this.keepOutStore?.isBlocked(t.currentUrl),
+                  )
+                  .map((t) => {
+                    const snap = t.getSnapshot();
+                    return `[${t.id}] ${snap.title || "Untitled"} -> ${redactSensitiveUrlParams(snap.url)}`;
+                  });
                 return { page: { url: activeTab.currentUrl, text: lines.join("\n") } };
               }
               case "tab_switch": {
-                const next = this.resolveControllableTab(step.tabId, sessionId);
+                const next = await this.resolveControllableTab(step.tabId, sessionId, stepSig);
                 if (!next.ok) throw new Error(next.error);
                 activeTab = next.tab;
                 this.tabPool.focusTab(activeTab.id);
@@ -2232,13 +3081,15 @@ export class ToolExecutor {
       }
 
       if (name === "tab_accept_dialog") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const text = typeof input.text === "string" ? input.text : undefined;
         const commit = await this.verifyCommit(
           resolved.tab,
           { action: "accept_dialog", ...(text !== undefined ? { text } : {}) },
           sessionId,
+          false,
+          { turnId: opts.turnId, toolCallId: opts.toolCallId, signal },
         );
         if (!commit.approved) {
           return { output: String(commit.output), isError: true };
@@ -2248,21 +3099,288 @@ export class ToolExecutor {
       }
 
       if (name === "tab_dismiss_dialog") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const res = await resolved.tab.agentDOM.dismissDialog(signal);
         return { output: res.message, isError: !res.success };
       }
 
       if (name === "tab_scroll") {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const elementId = resolveToolElementRef(resolved.tab, input);
-        const res = await resolved.tab.agentDOM.scrollSmooth(Number(input.deltaY || 400), {
+        const selector =
+          typeof input.selector === "string" && input.selector.trim()
+            ? input.selector.trim()
+            : undefined;
+        let dx = typeof input.deltaX === "number" ? input.deltaX : 0;
+        let dy = typeof input.deltaY === "number" ? input.deltaY : 0;
+        const dir = typeof input.direction === "string" ? input.direction : undefined;
+        const amount =
+          typeof input.amount === "number" && Number.isFinite(input.amount)
+            ? Math.abs(input.amount)
+            : 400;
+        if (dir === "up") {
+          dy = -amount;
+        } else if (dir === "down") {
+          dy = amount;
+        } else if (dir === "left") {
+          dx = -amount;
+        } else if (dir === "right") {
+          dx = amount;
+        } else if (dx === 0 && dy === 0) {
+          dy = 400;
+        }
+        const res = await resolved.tab.agentDOM.scrollSmooth(dy, {
+          deltaX: dx,
           elementId,
+          selector,
           signal,
         });
         return { output: res.message, isError: !res.success };
+      }
+
+      if (name === "delegate_subagents") {
+        if (!this.runSubagentsHandler) {
+          return { output: "Subagent delegation is unavailable in this session.", isError: true };
+        }
+        const rawList = Array.isArray(input.subagents) ? input.subagents : [];
+        const tasks = rawList
+          .slice(0, 4)
+          .map((item) => {
+            const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+            const rawMax = typeof rec.maxSteps === "number" ? Math.round(rec.maxSteps) : undefined;
+            return {
+              role: String(rec.role ?? "Subagent").trim().slice(0, 60) || "Subagent",
+              goal: String(rec.goal ?? "").trim().slice(0, 4_000),
+              ...(typeof rec.tabId === "string" && rec.tabId.trim() ? { tabId: rec.tabId.trim() } : {}),
+              ...(typeof rec.readOnly === "boolean" ? { readOnly: rec.readOnly } : {}),
+              ...(rawMax !== undefined
+                ? { maxSteps: Math.max(4, Math.min(20, rawMax)) }
+                : {}),
+            };
+          })
+          .filter((t) => t.goal.length > 0);
+        if (tasks.length === 0) {
+          return { output: "Provide at least 1 subagent with a non-empty goal.", isError: true };
+        }
+        const mode = input.mode === "sequential" ? "sequential" : "parallel";
+        if (mode === "parallel") {
+          const seenTabs = new Set<string>();
+          for (const task of tasks) {
+            if (!task.tabId) continue;
+            if (seenTabs.has(task.tabId)) {
+              return {
+                output: `Parallel subagents cannot share the same tabId ("${task.tabId}"). Give each worker a distinct tabId or omit tabId so each worker opens its own isolated tab.`,
+                isError: true,
+              };
+            }
+            seenTabs.add(task.tabId);
+          }
+        }
+        const results = await this.runSubagentsHandler({
+          sessionId,
+          ...(opts.turnId ? { turnId: opts.turnId } : {}),
+          ...(opts.threadId ? { threadId: opts.threadId } : {}),
+          toolCallId: opts.toolCallId,
+          tasks,
+          mode,
+          closeTabsOnComplete: input.closeTabsOnComplete === true,
+          onUpdate: opts.onSubagentsUpdated,
+          signal,
+        });
+        return {
+          output: wrapUntrusted("subagent_results", JSON.stringify({ mode, results })),
+        };
+      }
+
+      if (name === "save_workflow_script") {
+        const saved = this.workflowScripts.saveScript({
+          name: String(input.name ?? ""),
+          domain: typeof input.domain === "string" ? input.domain : "*",
+          description: String(input.description ?? ""),
+          code: String(input.code ?? ""),
+        });
+        return {
+          output: `Saved reusable workflow script "${saved.slug}" (v${saved.version}) for domain "${saved.domain}". Invoke anytime via run_workflow_script({ name: "${saved.slug}", tabId }).`,
+        };
+      }
+
+      if (name === "list_workflow_scripts") {
+        const list = this.workflowScripts.listScripts(
+          typeof input.domain === "string" ? input.domain : undefined,
+        );
+        return {
+          output: wrapUntrusted(
+            "workflow_scripts",
+            JSON.stringify(
+              list.map((s) => ({
+                slug: s.slug,
+                name: s.name,
+                domain: s.domain,
+                description: s.description,
+                version: s.version,
+                runCount: s.runCount,
+              })),
+            ),
+          ),
+        };
+      }
+
+      if (name === "run_workflow_script") {
+        const scriptName = String(input.name ?? "").trim();
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
+        if (!resolved.ok) return { output: resolved.error, isError: true };
+        const script = this.workflowScripts.getScript(scriptName, resolved.tab.currentUrl);
+        if (!script) {
+          return { output: `Workflow script "${scriptName}" not found.`, isError: true };
+        }
+        const rawParams =
+          input.params && typeof input.params === "object" && !Array.isArray(input.params)
+            ? input.params
+            : {};
+        const injectedCode = `const params = Object.freeze(${JSON.stringify(rawParams)});\n${script.code}`;
+        const outcome = await this.execute({
+          toolCallId: `${opts.toolCallId}__wf`,
+          sessionId,
+          name: "tab_run",
+          input: { tabId: resolved.tab.id, code: injectedCode },
+          turnId: opts.turnId,
+          threadId: opts.threadId,
+          signal,
+        });
+        this.workflowScripts.recordOutcome(script.slug, !outcome.isError);
+        return outcome;
+      }
+
+      if (name === "save_agent_skill") {
+        const saved = this.workflowScripts.savePromptSkill({
+          name: String(input.name ?? ""),
+          command: typeof input.command === "string" ? input.command : undefined,
+          description: String(input.description ?? ""),
+          promptTemplate: String(input.promptTemplate ?? ""),
+          category:
+            input.category === "reading" ||
+            input.category === "research" ||
+            input.category === "scripts"
+              ? input.category
+              : "automation",
+          domain: typeof input.domain === "string" ? input.domain : "*",
+        });
+        return {
+          output: `Saved agent skill "/${saved.command}" (${saved.name}). The user can run it anytime by typing /${saved.command} in chat.`,
+        };
+      }
+
+      if (name === "create_file") {
+        const fileName = String(input.fileName ?? "notes.md");
+        const content = String(input.content ?? "");
+        const targetPath = resolveSafeOutputFilePath({ fileName, defaultExt: ".md" });
+        await fsp.writeFile(targetPath, content, "utf8");
+        const stat = await fsp.stat(targetPath);
+        const previewUrl = buildReaderUrl(targetPath);
+        if (input.openPreview !== false) {
+          this.tabPool.createTab({ url: previewUrl, focus: true });
+        }
+        return {
+          output: JSON.stringify({
+            created: true,
+            filePath: targetPath,
+            fileName: path.basename(targetPath),
+            sizeBytes: stat.size,
+            previewUrl,
+          }),
+        };
+      }
+
+      if (name === "create_document") {
+        const fileName = String(input.fileName ?? "document.docx");
+        const title = String(input.title ?? "Untitled Document");
+        const targetPath = resolveSafeOutputFilePath({ fileName, defaultExt: ".docx" });
+        const buf = generateDocxBuffer({
+          title,
+          subtitle: typeof input.subtitle === "string" ? input.subtitle : undefined,
+          markdownBody: typeof input.markdownBody === "string" ? input.markdownBody : undefined,
+          sections: Array.isArray(input.sections) ? (input.sections as never[]) : undefined,
+        });
+        await fsp.writeFile(targetPath, buf);
+        const previewUrl = buildReaderUrl(targetPath);
+        if (input.openPreview !== false) {
+          this.tabPool.createTab({ url: previewUrl, focus: true });
+        }
+        return {
+          output: JSON.stringify({
+            created: true,
+            filePath: targetPath,
+            fileName: path.basename(targetPath),
+            sizeBytes: buf.length,
+            previewUrl,
+          }),
+        };
+      }
+
+      if (name === "create_presentation") {
+        const fileName = String(input.fileName ?? "presentation.pptx");
+        const title = String(input.title ?? "Presentation");
+        const slides = Array.isArray(input.slides) ? (input.slides as never[]) : [{ title }];
+        const targetPath = resolveSafeOutputFilePath({ fileName, defaultExt: ".pptx" });
+        const buf = generatePptxBuffer({ title, slides });
+        await fsp.writeFile(targetPath, buf);
+        const previewUrl = buildReaderUrl(targetPath);
+        if (input.openPreview !== false) {
+          this.tabPool.createTab({ url: previewUrl, focus: true });
+        }
+        return {
+          output: JSON.stringify({
+            created: true,
+            filePath: targetPath,
+            fileName: path.basename(targetPath),
+            sizeBytes: buf.length,
+            slideCount: slides.length,
+            previewUrl,
+          }),
+        };
+      }
+
+      if (name === "create_spreadsheet") {
+        const fileName = String(input.fileName ?? "spreadsheet.xlsx");
+        const sheets = Array.isArray(input.sheets)
+          ? (input.sheets as Array<{ name: string; rows: Array<Array<string | number | boolean>> }>)
+          : [{ name: "Sheet1", rows: [["Item", "Value"]] }];
+        const targetPath = resolveSafeOutputFilePath({ fileName, defaultExt: ".xlsx" });
+        const isCsv = path.extname(targetPath).toLowerCase() === ".csv";
+        let payloadBuf: Buffer;
+        if (isCsv) {
+          const firstRows = sheets[0]?.rows ?? [];
+          const csvText = firstRows
+            .map((row) =>
+              row
+                .map((cell) => {
+                  const s = String(cell ?? "");
+                  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                })
+                .join(","),
+            )
+            .join("\n");
+          payloadBuf = Buffer.from(csvText, "utf8");
+        } else {
+          payloadBuf = generateXlsxBuffer({ sheets });
+        }
+        await fsp.writeFile(targetPath, payloadBuf);
+        const previewUrl = buildReaderUrl(targetPath);
+        if (input.openPreview !== false) {
+          this.tabPool.createTab({ url: previewUrl, focus: true });
+        }
+        return {
+          output: JSON.stringify({
+            created: true,
+            filePath: targetPath,
+            fileName: path.basename(targetPath),
+            sizeBytes: payloadBuf.length,
+            sheetCount: sheets.length,
+            previewUrl,
+          }),
+        };
       }
 
       if (
@@ -2270,7 +3388,7 @@ export class ToolExecutor {
         name === "tab_request_sign_in" ||
         name === "tab_request_payment"
       ) {
-        const resolved = this.resolveControllableTab(String(input.tabId || ""), sessionId);
+        const resolved = await this.resolveControllableTab(String(input.tabId || ""), sessionId, signal);
         if (!resolved.ok) return { output: resolved.error, isError: true };
         const purpose =
           name === "tab_request_sign_in"
@@ -2319,6 +3437,146 @@ export class ToolExecutor {
         });
         return {
           output: `User question status=${res.status}${res.reply ? ` reply=${JSON.stringify(res.reply)}` : ""}`,
+        };
+      }
+
+      if (name === "external_mcp_servers") {
+        if (!this.integrations?.listConnections) {
+          return { output: "No external MCP services are configured in this workspace." };
+        }
+        const connections = await this.integrations.listConnections();
+        const publicList = connections.map(({ id, name: srvName, endpoint, authType, status, toolCount }) => ({
+          id,
+          name: srvName,
+          namespace: srvName.toLowerCase().replace(/[^a-z0-9]+/g, "_"),
+          endpoint,
+          authType,
+          status,
+          toolCount,
+        }));
+        return {
+          output: wrapUntrusted("external_mcp_servers", JSON.stringify(publicList)),
+        };
+      }
+
+      if (name === "external_mcp_tools") {
+        if (!this.integrations?.listConnections || !this.integrations.listTools) {
+          return { output: "External MCP integration is unavailable.", isError: true };
+        }
+        const serverRef = String(input.serverId ?? "").trim();
+        if (!serverRef) {
+          return { output: "serverId is required.", isError: true };
+        }
+        const connections = await this.integrations.listConnections();
+        const target = findExternalServerConnection(connections, serverRef);
+        if (!target) {
+          return { output: `External MCP server "${serverRef}" was not found.`, isError: true };
+        }
+        const refresh = input.refresh === true;
+        const tools =
+          refresh && this.integrations.refreshTools
+            ? await this.integrations.refreshTools(target.id)
+            : await this.integrations.listTools(target.id, refresh);
+        return {
+          output: wrapUntrusted("external_mcp_tools", JSON.stringify(tools)),
+        };
+      }
+
+      if (name === "external_mcp_call" || name.startsWith("mcp__")) {
+        if (!this.integrations?.listConnections || !this.integrations.listTools) {
+          return { output: "External MCP integration is unavailable.", isError: true };
+        }
+        let serverRef = String(input.serverId ?? "").trim();
+        let toolName = String(input.toolName ?? "").trim();
+        let args =
+          input.arguments && typeof input.arguments === "object" && !Array.isArray(input.arguments)
+            ? (input.arguments as Record<string, unknown>)
+            : {};
+
+        if (name.startsWith("mcp__")) {
+          const rest = name.slice(5);
+          const sepIdx = rest.indexOf("__");
+          if (sepIdx <= 0) {
+            return { output: `Invalid MCP tool identifier: ${name}`, isError: true };
+          }
+          serverRef = rest.slice(0, sepIdx);
+          toolName = rest.slice(sepIdx + 2);
+          args = input;
+        }
+
+        if (!serverRef || !toolName) {
+          return { output: "serverId and toolName are required.", isError: true };
+        }
+
+        const connections = await this.integrations.listConnections();
+        const target = findExternalServerConnection(connections, serverRef);
+        if (!target) {
+          return { output: `External MCP server "${serverRef}" was not found.`, isError: true };
+        }
+
+        const tools = await this.integrations.listTools(target.id);
+        const selected = tools.find((t) => t.name === toolName);
+        if (!selected) {
+          return {
+            output: `Tool "${toolName}" is not offered by MCP server "${target.name}".`,
+            isError: true,
+          };
+        }
+
+        if (!selected.readOnly) {
+          await gate?.admit(true);
+          const permMode = this.getSettings()?.ai?.permissionMode ?? "ask_necessary";
+          let approved = false;
+          if (permMode === "autopilot") {
+            approved = true;
+          } else if (this.confirmExternalMcpTool) {
+            approved = await this.confirmExternalMcpTool({
+              serverId: target.id,
+              serverName: target.name,
+              toolName,
+              readOnly: selected.readOnly,
+              args,
+              signal,
+            });
+          } else {
+            let coveredByTrust = false;
+            if (permMode !== "ask_before_action" && this.trustGate && opts.turnId) {
+              const trustVerdict = await this.trustGate
+                .check(opts.turnId, `mcp_${target.name}_${toolName}`, args, signal)
+                .catch(() => ({ run: false }));
+              coveredByTrust = trustVerdict.run;
+            }
+            if (coveredByTrust) {
+              approved = true;
+            } else {
+              const argPreview = JSON.stringify(args).slice(0, 300);
+              const res = await this.userRequests.requestQuestion({
+                sessionId,
+                toolCallId: opts.toolCallId,
+                reason: `External service "${target.name}" wants to run mutating tool "${toolName}"${argPreview && argPreview !== "{}" ? ` with ${argPreview}` : ""}.`,
+                questions: [
+                  {
+                    id: "mcp_approval",
+                    prompt: `Allow "${target.name}" -> "${toolName}"?`,
+                    options: ["Allow once", "Deny"],
+                  },
+                ],
+                signal,
+              });
+              approved = res.status === "answered" && res.reply === "Allow once";
+            }
+          }
+          if (!approved) {
+            return {
+              output: `External MCP action "${toolName}" on "${target.name}" was declined by the user.`,
+              isError: true,
+            };
+          }
+        }
+
+        const result = await this.integrations.callTool(target.id, toolName, args, signal);
+        return {
+          output: wrapUntrusted(`external_mcp_${toolName}`, JSON.stringify(result ?? null)),
         };
       }
 

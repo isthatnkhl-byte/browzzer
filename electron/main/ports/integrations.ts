@@ -57,12 +57,66 @@ export interface ActivityReader {
 
 export interface McpIntegrationPort {
   listConnectedServers(): Promise<Array<{ slug: string; name: string; status: string }>>;
+  listTools?(serverSlug: string, forceRefresh?: boolean): Promise<Array<{
+    name: string;
+    description?: string;
+    inputSchema: Record<string, unknown>;
+    readOnly: boolean;
+  }>>;
+  refreshTools?(serverSlug: string): Promise<Array<{
+    name: string;
+    description?: string;
+    inputSchema: Record<string, unknown>;
+    readOnly: boolean;
+  }>>;
+  getCachedTools?(serverSlug: string): Array<{
+    name: string;
+    description?: string;
+    inputSchema: Record<string, unknown>;
+    readOnly: boolean;
+  }>;
   callTool(
     serverSlug: string,
     toolName: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown>;
+  listConnections?(): Promise<Array<{
+    id: string;
+    name: string;
+    endpoint: string;
+    transport?: "http" | "stdio";
+    authType: "none" | "bearer" | "oauth";
+    status: string;
+    toolCount: number;
+    error?: string;
+  }>>;
+  connectServer?(input: {
+    id?: string;
+    name: string;
+    transport?: "http" | "stdio";
+    endpoint?: string;
+    authType: "none" | "bearer" | "oauth";
+    secret?: string;
+    scopes?: string;
+    clientId?: string;
+    clientSecret?: string;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+  }): Promise<{
+    id: string;
+    name: string;
+    endpoint: string;
+    transport?: "http" | "stdio";
+    authType: "none" | "bearer" | "oauth";
+    status: string;
+    toolCount: number;
+  }>;
+  removeServer?(id: string): Promise<boolean>;
+  cancelPendingOAuth?(): number;
+  probeLocalN8n?(): Promise<{ found: boolean; endpoint: string }>;
   activity?: Readonly<Record<string, ActivityReader>>;
   close(): Promise<void>;
 }

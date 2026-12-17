@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import type { AiEffortLevel, CliAgentProviderKind } from "../../../shared/types";
 import type { AgentToolDefinition, ModelStreamEvent } from "../ports";
@@ -35,6 +36,7 @@ export interface CliAgentPreset {
   readonly defaultModel: string;
   readonly apiKeyEnvVar?: string;
   buildArgs(opts: ClaudeAcpRunOptions): string[];
+  formatStdinInput?(prompt: string, opts: ClaudeAcpRunOptions): string;
 }
 
 const VALID_CLI_EFFORT: Record<string, string | undefined> = {
@@ -59,8 +61,7 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
     defaultModel: "gemini-2.5-pro",
     apiKeyEnvVar: "GEMINI_API_KEY",
     buildArgs(opts) {
-      const args = ["-p"];
-      args.push("--output-format", opts.streamEvents ? "stream-json" : "text");
+      const args = ["--input-format", "stream-json", "--output-format", "stream-json"];
       if (opts.model?.trim()) {
         args.push("--model", opts.model.trim());
       }
@@ -71,7 +72,14 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
       if (opts.mcpConfigPath?.trim()) {
         args.push("--settings", opts.mcpConfigPath.trim());
       }
+      args.push("-p=");
       return args;
+    },
+    formatStdinInput(prompt) {
+      return `${JSON.stringify({
+        event: "user",
+        message: { role: "user", content: prompt },
+      })}\n`;
     },
   },
   "claude-acp": {
@@ -82,7 +90,7 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
     apiKeyEnvVar: "ANTHROPIC_API_KEY",
     buildArgs(opts) {
       const tools = opts.tools ?? AGENT_TOOL_DEFINITIONS;
-      const args = ["-p"];
+      const args: string[] = [];
       if (opts.streamEvents) {
         args.push("--output-format", "stream-json", "--verbose");
       } else {
@@ -109,6 +117,7 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
           tools.map((t) => `mcp__browzzer__${t.name}`).join(","),
         );
       }
+      args.push("-p");
       return args;
     },
   },
@@ -137,13 +146,14 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
     defaultModel: "gemini-2.5-pro",
     apiKeyEnvVar: "GEMINI_API_KEY",
     buildArgs(opts) {
-      const args = ["-p", ""];
+      const args: string[] = [];
       if (opts.streamEvents) {
         args.push("--output-format", "stream-json");
       }
       if (opts.model?.trim()) {
         args.push("--model", opts.model.trim());
       }
+      args.push("-p=");
       return args;
     },
   },
@@ -211,12 +221,161 @@ export function formatBrowzzerMcpToolAppendix(
 }
 
 /**
+ * Formats Browzzer's browser control tool schemas cleanly for local CLI agent bots
+ * so they invoke real Browzzer tab/browser/task tools across multi-step turns via
+ * structured `browzzer_tool_call` blocks instead of claiming they lack tab access.
+ */
+export function formatBrowzzerCliToolsSection(
+  tools: readonly AgentToolDefinition[] = [],
+): string {
+  if (!tools || tools.length === 0) return "";
+  const compactTools = tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+  return [
+    "<browzzer_cli_tools>",
+    "IMPORTANT: You are connected directly to Browzzer (a live desktop Chromium browser) and HAVE FULL LIVE CONTROL over browser tabs, pages, DOM elements, clicks, typing, scrolling, screenshots, and background tasks via the Browzzer tools listed below.",
+    "RULES:",
+    "1. NEVER claim you do not have browser-tab tools or cannot inspect/open/control live tabs. You DO have them here.",
+    "2. Whenever a task requires opening a website, searching Google/Maps/web, reading the current page, clicking, typing, scrolling, waiting, or running multi-step page actions, ALWAYS call Browzzer tools below instead of guessing or substituting external shell/workspace tools.",
+    "3. To invoke one or more Browzzer tools, output a fenced block with tag `browzzer_tool_call` containing valid JSON `{ \"name\": \"<tool_name>\", \"input\": { ... } }` (or a JSON array of calls), and then STOP your message immediately so Browzzer executes them and returns `<browzzer_tool_result>` on the next turn:",
+    "```browzzer_tool_call",
+    '{"name": "tab_open", "input": {"url": "https://www.google.com"}}',
+    "```",
+    "4. Only write your final user-facing answer once no further Browzzer tool calls are needed.",
+    "",
+    "AVAILABLE BROWZZER TOOLS:",
+    JSON.stringify(compactTools),
+    "</browzzer_cli_tools>",
+  ].join("\n");
+}
+
+export interface ParsedCliToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+/**
+ * Extracts structured Browzzer tool calls emitted by CLI agents (`browzzer_tool_call`
+ * code fences, `<browzzer_tool_call>` XML blocks, or `json` blocks referencing known tools)
+ * and strips those tool-call blocks cleanly from visible assistant prose.
+ */
+export function parseCliToolCallsFromText(
+  rawText: string,
+  allowedToolNames?: ReadonlySet<string>,
+): { cleanText: string; toolCalls: ParsedCliToolCall[] } {
+  const toolCalls: ParsedCliToolCall[] = [];
+  if (!rawText) return { cleanText: "", toolCalls };
+
+  const normalizeCallItem = (item: unknown): ParsedCliToolCall | null => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const obj = item as Record<string, unknown>;
+    const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!rawName) return null;
+    const isDynamicMcpTool =
+      rawName.startsWith("mcp__") && Boolean(allowedToolNames?.has("external_mcp_call"));
+    if (
+      allowedToolNames &&
+      allowedToolNames.size > 0 &&
+      !allowedToolNames.has(rawName) &&
+      !isDynamicMcpTool
+    ) {
+      return null;
+    }
+    const rawInput =
+      obj.input && typeof obj.input === "object" && !Array.isArray(obj.input)
+        ? (obj.input as Record<string, unknown>)
+        : obj.arguments && typeof obj.arguments === "object" && !Array.isArray(obj.arguments)
+          ? (obj.arguments as Record<string, unknown>)
+          : {};
+    const id =
+      typeof obj.id === "string" && obj.id.trim()
+        ? obj.id.trim()
+        : `cli-tc-${crypto.randomUUID().slice(0, 8)}`;
+    return { id, name: rawName, input: rawInput };
+  };
+
+  const tryParseJsonCalls = (body: string): ParsedCliToolCall[] => {
+    const trimmed = body.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.map(normalizeCallItem).filter((c): c is ParsedCliToolCall => Boolean(c));
+      }
+      const single = normalizeCallItem(parsed);
+      return single ? [single] : [];
+    } catch {
+      const multi: ParsedCliToolCall[] = [];
+      for (const line of trimmed.split(/\r?\n/)) {
+        const l = line.trim();
+        if (!l.startsWith("{")) continue;
+        try {
+          const single = normalizeCallItem(JSON.parse(l));
+          if (single) multi.push(single);
+        } catch {
+          // Ignore malformed partial line
+        }
+      }
+      return multi;
+    }
+  };
+
+  let cleaned = rawText.replace(
+    /```(?:browzzer_tool_call|browzzer-tool-call|tool_call)\s*\r?\n([\s\S]*?)```/gi,
+    (full, body: string) => {
+      const calls = tryParseJsonCalls(body);
+      if (calls.length > 0) {
+        toolCalls.push(...calls);
+        return "";
+      }
+      return full;
+    },
+  );
+
+  cleaned = cleaned.replace(
+    /<browzzer_tool_call>([\s\S]*?)<\/browzzer_tool_call>/gi,
+    (full, body: string) => {
+      const calls = tryParseJsonCalls(body);
+      if (calls.length > 0) {
+        toolCalls.push(...calls);
+        return "";
+      }
+      return full;
+    },
+  );
+
+  if (allowedToolNames && allowedToolNames.size > 0) {
+    cleaned = cleaned.replace(
+      /```json\s*\r?\n([\s\S]*?)```/gi,
+      (full, body: string) => {
+        const calls = tryParseJsonCalls(body);
+        if (calls.length > 0) {
+          toolCalls.push(...calls);
+          return "";
+        }
+        return full;
+      },
+    );
+  }
+
+  return {
+    cleanText: cleaned.replace(/\n{3,}/g, "\n\n").trim(),
+    toolCalls,
+  };
+}
+
+/**
  * Normalizes NDJSON/JSONL output lines across Antigravity (`agy`), Claude Code,
  * Codex CLI, Gemini CLI, and OpenCode CLI into incremental text deltas or final results.
  */
 export function extractCliStreamEvent(line: string): {
   delta?: string;
   finalResult?: string;
+  error?: string;
 } {
   const trimmed = line.trim();
   if (!trimmed) return {};
@@ -224,17 +383,64 @@ export function extractCliStreamEvent(line: string): {
     const ev = JSON.parse(trimmed) as {
       type?: string;
       role?: string;
+      name?: unknown;
+      input?: unknown;
+      arguments?: unknown;
       content?: unknown;
       text?: unknown;
       delta?: unknown;
       result?: unknown;
-      event?: { delta?: { type?: string; text?: string } };
+      event?: string | { delta?: { type?: string; text?: string } };
+      step_update?: { step_type?: string; text_delta?: unknown };
       item?: { type?: string; text?: unknown; content?: Array<{ text?: string }> };
       part?: { type?: string; text?: unknown };
     };
 
-    // 1) Antigravity CLI / Claude CLI Anthropic-style delta
-    if (ev.event?.delta?.type === "text_delta" && typeof ev.event.delta.text === "string") {
+    // -1) Preserve single-line JSON tool-call payloads inside ```browzzer_tool_call blocks
+    if (
+      typeof ev.name === "string" &&
+      ev.name.trim().length > 0 &&
+      (ev.input !== undefined || ev.arguments !== undefined) &&
+      !ev.event &&
+      !ev.type
+    ) {
+      return { delta: `${line}\n` };
+    }
+
+    // 0) Antigravity CLI (`agy --output-format stream-json`) envelope
+    if (typeof ev.event === "string") {
+      if (ev.event === "step_update") {
+        if (
+          ev.step_update?.step_type === "agent_response" &&
+          typeof ev.step_update.text_delta === "string" &&
+          ev.step_update.text_delta.length > 0
+        ) {
+          return { delta: ev.step_update.text_delta };
+        }
+        return {};
+      }
+      if (ev.event === "result" && ev.result && typeof ev.result === "object") {
+        const resObj = ev.result as { status?: string; response?: unknown; error?: unknown };
+        if (resObj.status === "ERROR" && typeof resObj.error === "string" && resObj.error) {
+          return { error: resObj.error };
+        }
+        if (typeof resObj.response === "string") {
+          return { finalResult: resObj.response };
+        }
+        return {};
+      }
+      if (ev.event === "init") {
+        return {};
+      }
+    }
+
+    // 1) Claude CLI / nested Anthropic-style delta
+    if (
+      ev.event &&
+      typeof ev.event === "object" &&
+      ev.event.delta?.type === "text_delta" &&
+      typeof ev.event.delta.text === "string"
+    ) {
       return { delta: ev.event.delta.text };
     }
     if (typeof ev.delta === "string" && ev.delta) {
@@ -307,17 +513,32 @@ export class ClaudeAcpHost {
     const preset = resolveCliPreset(opts.agentProvider);
     const exe = this.resolveExecutable(opts);
     const args = this.buildCliArgs(opts);
-    const fullPrompt =
-      opts.mcpServer || opts.mcpConfigPath
-        ? `${formatBrowzzerMcpToolAppendix(opts.tools)}\n\n${opts.prompt}`
-        : opts.prompt;
+    let fullPrompt = opts.prompt;
+    if (
+      (opts.mcpServer || opts.mcpConfigPath) &&
+      !fullPrompt.includes("<browzzer_mcp_tools")
+    ) {
+      fullPrompt = `${formatBrowzzerMcpToolAppendix(opts.tools)}\n\n${fullPrompt}`;
+    } else if (
+      opts.tools &&
+      opts.tools.length > 0 &&
+      !fullPrompt.includes("<browzzer_cli_tools>")
+    ) {
+      fullPrompt = `${formatBrowzzerCliToolsSection(opts.tools)}\n\n${fullPrompt}`;
+    }
 
     return new Promise((resolve, reject) => {
       const env: NodeJS.ProcessEnv = { ...process.env };
       if (opts.apiKey?.trim() && preset.apiKeyEnvVar) {
         env[preset.apiKeyEnvVar] = opts.apiKey.trim();
       }
-      const child = spawn(exe, args, {
+      const spawnArgs =
+        process.platform === "win32"
+          ? args.map((arg) =>
+              /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg,
+            )
+          : args;
+      const child = spawn(exe, spawnArgs, {
         env,
         shell: process.platform === "win32",
         stdio: ["pipe", "pipe", "pipe"],
@@ -326,7 +547,10 @@ export class ClaudeAcpHost {
       let stdout = "";
       let lineBuf = "";
       let streamedText = "";
+      let finalResultText = "";
+      let streamResultError = "";
       let stderr = "";
+      const parseNdjsonLines = Boolean(opts.streamEvents || preset.id === "antigravity-cli");
       let silenceTimedOut = false;
       let silenceTimer: ReturnType<typeof setTimeout> | undefined;
       const timeoutMs = opts.silenceTimeoutMs ?? CLI_STREAM_SILENCE_MS;
@@ -352,26 +576,36 @@ export class ClaudeAcpHost {
         silenceTimer.unref?.();
       };
 
+      const processNdjsonLine = (line: string) => {
+        if (!line.trim()) return;
+        const parsed = extractCliStreamEvent(line);
+        if (parsed.error) {
+          streamResultError = parsed.error;
+        }
+        if (parsed.delta) {
+          streamedText += parsed.delta;
+          if (opts.streamEvents) opts.onDelta?.(parsed.delta);
+        } else if (parsed.finalResult) {
+          finalResultText = parsed.finalResult;
+          if (!streamedText && opts.streamEvents) {
+            streamedText = parsed.finalResult;
+            opts.onDelta?.(parsed.finalResult);
+          }
+        }
+      };
+
       armSilence();
 
       child.stdout.on("data", (d) => {
         armSilence();
         const chunk = d.toString();
         stdout += chunk;
-        if (!opts.streamEvents) return;
+        if (!parseNdjsonLines) return;
         lineBuf += chunk;
         const lines = lineBuf.split(/\r?\n/);
         lineBuf = lines.pop() ?? "";
         for (const line of lines) {
-          if (!line.trim()) continue;
-          const parsed = extractCliStreamEvent(line);
-          if (parsed.delta) {
-            streamedText += parsed.delta;
-            opts.onDelta?.(parsed.delta);
-          } else if (parsed.finalResult && !streamedText) {
-            streamedText = parsed.finalResult;
-            opts.onDelta?.(parsed.finalResult);
-          }
+          processNdjsonLine(line);
         }
       });
 
@@ -402,15 +636,8 @@ export class ClaudeAcpHost {
       child.on("close", (code) => {
         clearSilence();
         opts.signal?.removeEventListener("abort", onAbort);
-        if (lineBuf.trim() && opts.streamEvents) {
-          const tail = extractCliStreamEvent(lineBuf);
-          if (tail.delta) {
-            streamedText += tail.delta;
-            opts.onDelta?.(tail.delta);
-          } else if (tail.finalResult && !streamedText) {
-            streamedText = tail.finalResult;
-            opts.onDelta?.(tail.finalResult);
-          }
+        if (lineBuf.trim() && parseNdjsonLines) {
+          processNdjsonLine(lineBuf);
         }
         if (silenceTimedOut) {
           reject(
@@ -422,13 +649,13 @@ export class ClaudeAcpHost {
           );
           return;
         }
-        if (code === 0) {
-          const finalText = (streamedText || stdout).trim();
+        if (code === 0 && !streamResultError) {
+          const finalText = (streamedText || finalResultText || (parseNdjsonLines ? "" : stdout)).trim();
           resolve(finalText || `(Empty ${preset.label} response)`);
         } else {
           reject(
             toModelRequestError(
-              stderr.trim() || `${preset.label} exited with code ${code}`,
+              streamResultError || stderr.trim() || `${preset.label} exited with code ${code}`,
               false,
               secrets,
             ),
@@ -437,7 +664,10 @@ export class ClaudeAcpHost {
       });
 
       try {
-        child.stdin.end(fullPrompt);
+        const stdinPayload = preset.formatStdinInput
+          ? preset.formatStdinInput(fullPrompt, opts)
+          : fullPrompt;
+        child.stdin.end(stdinPayload);
       } catch {
         // Ignore broken pipe; child close handler will report error
       }
@@ -447,30 +677,164 @@ export class ClaudeAcpHost {
   async *streamPrompt(opts: ClaudeAcpRunOptions): AsyncGenerator<ModelStreamEvent> {
     const preset = resolveCliPreset(opts.agentProvider);
     const modelName = opts.model?.trim() || preset.defaultModel;
+    const allowedTools = opts.tools?.length
+      ? new Set(opts.tools.map((t) => t.name))
+      : undefined;
     yield {
       type: "start",
       provider: preset.id,
       model: modelName,
     };
-    const buffered: string[] = [];
-    const text = await this.runPrompt({
+
+    const queue: Array<
+      | ModelStreamEvent
+      | { type: "__error__"; error: unknown }
+      | { type: "__end__"; rawText: string }
+    > = [];
+    let notify: (() => void) | null = null;
+    const wake = () => {
+      const fn = notify;
+      notify = null;
+      fn?.();
+    };
+
+    // Stream prose tokens live while suppressing raw ```browzzer_tool_call / <browzzer_tool_call> fences
+    const openMarkers = [
+      "```browzzer_tool_call",
+      "```browzzer-tool-call",
+      "```tool_call",
+      "<browzzer_tool_call>",
+    ];
+    let rawAccum = "";
+    let pending = "";
+    let inFence = false;
+    let fenceEnd = "```";
+    let emittedTextLen = 0;
+
+    const pushProseDelta = (chunk: string) => {
+      if (!chunk) return;
+      emittedTextLen += chunk.length;
+      queue.push({ type: "text_delta", textDelta: chunk });
+      opts.onDelta?.(chunk);
+      wake();
+    };
+
+    const maxTrailingPrefixLen = (text: string): number => {
+      const maxCheck = Math.min(text.length, 24);
+      for (let len = maxCheck; len >= 1; len -= 1) {
+        const suffix = text.slice(text.length - len);
+        if (openMarkers.some((m) => m.startsWith(suffix))) {
+          return len;
+        }
+      }
+      return 0;
+    };
+
+    const flushStreamingFilter = (finalFlush = false) => {
+      while (pending.length > 0) {
+        if (!inFence) {
+          let earliestIdx = -1;
+          let matchedMarker = "";
+          for (const marker of openMarkers) {
+            const idx = pending.indexOf(marker);
+            if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+              earliestIdx = idx;
+              matchedMarker = marker;
+            }
+          }
+          if (earliestIdx !== -1) {
+            if (earliestIdx > 0) {
+              pushProseDelta(pending.slice(0, earliestIdx));
+            }
+            inFence = true;
+            fenceEnd = matchedMarker.startsWith("<") ? "</browzzer_tool_call>" : "```";
+            pending = pending.slice(earliestIdx + matchedMarker.length);
+            continue;
+          }
+          if (finalFlush) {
+            pushProseDelta(pending);
+            pending = "";
+            break;
+          }
+          const holdLen = maxTrailingPrefixLen(pending);
+          if (holdLen < pending.length) {
+            pushProseDelta(pending.slice(0, pending.length - holdLen));
+            pending = pending.slice(pending.length - holdLen);
+          }
+          break;
+        } else {
+          const endIdx = pending.indexOf(fenceEnd);
+          if (endIdx !== -1) {
+            pending = pending.slice(endIdx + fenceEnd.length);
+            inFence = false;
+            continue;
+          }
+          if (finalFlush) {
+            pending = "";
+          }
+          break;
+        }
+      }
+    };
+
+    void this.runPrompt({
       ...opts,
       streamEvents: opts.streamEvents ?? true,
       onDelta: (delta) => {
-        buffered.push(delta);
-        opts.onDelta?.(delta);
+        if (!delta) return;
+        rawAccum += delta;
+        pending += delta;
+        flushStreamingFilter(false);
       },
-    });
-    if (buffered.length > 0) {
-      for (const delta of buffered) {
-        yield { type: "text_delta", textDelta: delta };
+    })
+      .then((text) => {
+        flushStreamingFilter(true);
+        queue.push({ type: "__end__", rawText: rawAccum || text });
+        wake();
+      })
+      .catch((error) => {
+        queue.push({ type: "__error__", error });
+        wake();
+      });
+
+    let parsedCalls: ParsedCliToolCall[] = [];
+
+    while (true) {
+      if (queue.length === 0) {
+        await new Promise<void>((resolve) => {
+          notify = resolve;
+        });
       }
-    } else if (text) {
-      yield { type: "text_delta", textDelta: text };
+      const next = queue.shift();
+      if (!next) continue;
+      if (next.type === "__error__") {
+        throw next.error;
+      }
+      if (next.type === "__end__") {
+        const parsed = parseCliToolCallsFromText(next.rawText, allowedTools);
+        parsedCalls = parsed.toolCalls;
+        if (emittedTextLen === 0 && parsed.cleanText) {
+          yield { type: "text_delta", textDelta: parsed.cleanText };
+        }
+        break;
+      }
+      yield next;
     }
+
+    for (const tc of parsedCalls) {
+      yield {
+        type: "tool_call",
+        toolCall: {
+          id: tc.id,
+          name: tc.name,
+          input: tc.input,
+        },
+      };
+    }
+
     yield {
       type: "done",
-      stopReason: "end_turn",
+      stopReason: parsedCalls.length > 0 ? "tool_use" : "end_turn",
       provider: preset.id,
       model: modelName,
     };

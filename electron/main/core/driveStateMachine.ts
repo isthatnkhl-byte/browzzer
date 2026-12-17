@@ -7,6 +7,15 @@ import type {
   TabDrive,
 } from "../../../shared/types";
 
+export function isSubagentSessionId(sessionId: string | undefined): boolean {
+  return typeof sessionId === "string" && sessionId.includes("::subagent:");
+}
+
+export function getRootSessionId(sessionId: string): string {
+  const idx = sessionId.indexOf("::subagent:");
+  return idx >= 0 ? sessionId.slice(0, idx) : sessionId;
+}
+
 /**
  * `pageIsProtected(control)`:
  * Protected states isolate page DOM/screenshots from agents and block new grants.
@@ -183,6 +192,10 @@ export class DriveController {
 
   getPageControl(): PageControl {
     return this.current?.control ?? { kind: "available" };
+  }
+
+  getDriverId(): string | undefined {
+    return this.current?.driver;
   }
 
   move(event: DriveEvent, fenceToken?: number): NextDriveResult {

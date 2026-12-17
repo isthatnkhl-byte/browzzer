@@ -16,6 +16,15 @@ export interface VaultUseToken {
   consumedAt?: number;
 }
 
+export interface StoredMcpConnection {
+  id: string;
+  name: string;
+  endpoint: string;
+  authType: "none" | "bearer" | "oauth";
+  secret: string;
+  updatedAt: number;
+}
+
 export interface VaultPort {
   isEncryptionAvailable(): boolean;
   listEntries(workspaceId?: string): VaultEntryView[];
@@ -30,5 +39,8 @@ export interface VaultPort {
   clearWorkspace(workspaceId: string): void;
   setTotpSecret(entryId: string, rawSecretOrUri: string): boolean;
   getTotpCode(entryId: string): { code: string; remainingSec: number } | null;
+  listMcpConnections?(): StoredMcpConnection[];
+  saveMcpConnection?(connection: StoredMcpConnection): void;
+  deleteMcpConnection?(id: string): boolean;
   createSavePrompt?(input: Omit<PendingVaultSavePrompt, "id">): PendingVaultSavePrompt;
 }

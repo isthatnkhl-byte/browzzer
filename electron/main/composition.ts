@@ -64,6 +64,8 @@ import { createArtifactService } from "./storage/artifacts";
 import { openBrowzzerDatabase } from "./storage/database";
 import { createSqliteModelTraces } from "./storage/traces";
 import { VaultStore } from "./storage/vaultStore";
+import { createKeepOutStore, type KeepOutStore } from "./security/keepOutStore";
+import { createFailClosedBaselineReview, createTrustGate } from "./trust/trust";
 
 export type ApplicationLifecycleState =
   | "created"
@@ -184,11 +186,16 @@ export interface BrowzzerApplicationAdapters<
   vpn: VpnTunnelPort;
   adblock: AdblockPort;
   extensions: ExtensionHostPort;
+  keepOutStore: KeepOutStore;
+  isVpnActive: () => boolean;
   createToolExecutor: (deps: {
     tabPool: TabPoolManager;
     userRequests: TUserRequests;
     rateLimiter: TRateLimiter;
     getSettings: () => BrowserSettings;
+    integrations?: McpIntegrationPort;
+    keepOutStore?: KeepOutStore;
+    isVpnActive?: () => boolean;
   }) => ToolExecutorPort;
   createAiLoop: (deps: {
     tabPool: TabPoolManager;
@@ -196,6 +203,8 @@ export interface BrowzzerApplicationAdapters<
     rateLimiter: TRateLimiter;
     getSettings: () => BrowserSettings;
     onStateChanged: (state: ChatLoopState) => void;
+    integrations?: McpIntegrationPort;
+    keepOutStore?: KeepOutStore;
   }) => AgentLoopPort;
 }
 
@@ -266,6 +275,7 @@ export interface BrowzzerApplication<
   readonly vpn?: VpnTunnelPort;
   readonly adblock?: AdblockPort;
   readonly extensions?: ExtensionHostPort;
+  readonly keepOutStore: KeepOutStore;
   getState(): ApplicationLifecycleState;
   getHealthReport(): AppHealthReport;
   getAgentRuntime(): AttachedAgentRuntime | null;
@@ -396,6 +406,7 @@ export function createBrowzzerApplication<
 
   const vault = (overrides.vault ??
     new VaultStore(options.dataDir, { database })) as TVault;
+  const keepOutStore = overrides.keepOutStore ?? createKeepOutStore({ database });
   const docStudioStore = (overrides.docStudioStore ??
     new DocumentStudioStore(options.dataDir)) as TDocStudio;
   const artifacts =
@@ -404,6 +415,14 @@ export function createBrowzzerApplication<
       dataDir: options.dataDir,
       database,
     });
+  const trustGate =
+    overrides.trustGate ??
+    (database
+      ? createTrustGate({
+          database,
+          review: createFailClosedBaselineReview(),
+        })
+      : undefined);
 
   const rateLimiter = (overrides.rateLimiter ??
     new AgentRateLimiter(store as unknown as AppStore)) as TRateLimiter;
@@ -422,6 +441,10 @@ export function createBrowzzerApplication<
         rateLimiter: deps.rateLimiter as unknown as AgentRateLimiter,
         getSettings: deps.getSettings,
         tasks,
+        trustGate,
+        integrations: deps.integrations ?? overrides.integrations,
+        keepOutStore: deps.keepOutStore ?? keepOutStore,
+        isVpnActive: deps.isVpnActive ?? overrides.isVpnActive,
       }));
 
   const defaultModelBackend: ModelBackendPort = {
@@ -503,6 +526,8 @@ export function createBrowzzerApplication<
         threadQueue,
         traces,
         tasks,
+        integrations: deps.integrations ?? overrides.integrations,
+        keepOutStore: deps.keepOutStore ?? keepOutStore,
         database,
         dataDir: options.dataDir,
       }));
@@ -654,6 +679,9 @@ export function createBrowzzerApplication<
       userRequests,
       rateLimiter,
       getSettings: () => store.getSettings(),
+      integrations: overrides.integrations,
+      keepOutStore,
+      isVpnActive: overrides.isVpnActive,
     });
     const aiLoop = createAiLoop({
       tabPool: deps.tabPool,
@@ -661,6 +689,8 @@ export function createBrowzzerApplication<
       rateLimiter,
       getSettings: () => store.getSettings(),
       onStateChanged: deps.onChatStateChanged,
+      integrations: overrides.integrations,
+      keepOutStore,
     });
     if (tasks instanceof TaskCoordinator && aiLoop.runBackgroundTaskTurn) {
       const runBg = aiLoop.runBackgroundTaskTurn.bind(aiLoop);
@@ -863,7 +893,7 @@ export function createBrowzzerApplication<
     failureLog,
     computer: overrides.computer,
     modelBackend: overrides.modelBackend ?? defaultModelBackend,
-    trustGate: overrides.trustGate,
+    trustGate,
     approvals: overrides.approvals,
     memoryCurator: overrides.memoryCurator,
     memoryRecall: overrides.memoryRecall,
@@ -880,6 +910,7 @@ export function createBrowzzerApplication<
     vpn: overrides.vpn,
     adblock: overrides.adblock,
     extensions: overrides.extensions,
+    keepOutStore,
     getState: () => lifecycle,
     getHealthReport,
     getAgentRuntime: () => attached,

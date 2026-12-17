@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { safeStorage } from "electron";
 import type { VaultEntryView } from "../../../shared/types";
 import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { StoredMcpConnection } from "../ports/vault";
 import { openBrowzzerDatabase } from "./database";
 import {
   auditVaultPasswords,
@@ -304,6 +305,87 @@ export class VaultStore {
     } catch {
       return "";
     }
+  }
+
+  listMcpConnections(): StoredMcpConnection[] {
+    return this.withDatabase((db) => {
+      const rows = db.primary.all<{
+        id: string;
+        name: string;
+        endpoint: string;
+        auth_type: string;
+        credentials_ciphertext: string;
+        updated_at: number;
+      }>(
+        `SELECT id,name,endpoint,auth_type,credentials_ciphertext,updated_at
+         FROM mcp_connections WHERE owner_id=? ORDER BY updated_at DESC`,
+        this.ownerId,
+      );
+      const result: StoredMcpConnection[] = [];
+      for (const row of rows) {
+        if (row.auth_type !== "none" && row.auth_type !== "bearer" && row.auth_type !== "oauth") continue;
+        const plain = this.decrypt(row.credentials_ciphertext);
+        try {
+          const value = JSON.parse(plain) as { ownerId?: string; connectionId?: string; secret?: string };
+          if (
+            value.ownerId !== this.ownerId ||
+            value.connectionId !== row.id ||
+            typeof value.secret !== "string"
+          ) continue;
+          result.push({
+            id: row.id,
+            name: row.name,
+            endpoint: row.endpoint,
+            authType: row.auth_type,
+            secret: value.secret,
+            updatedAt: Number(row.updated_at) || 0,
+          });
+        } catch {
+          // Corrupt or undecryptable connector secrets are omitted and must be reconnected.
+        }
+      }
+      return result;
+    });
+  }
+
+  saveMcpConnection(connection: StoredMcpConnection): void {
+    if (!this.isEncryptionAvailable()) {
+      throw new Error("OS encryption is unavailable. Browzzer cannot store MCP credentials securely.");
+    }
+    const timestamp = Date.now();
+    const ciphertext = this.encrypt(JSON.stringify({
+      ownerId: this.ownerId,
+      connectionId: connection.id,
+      secret: connection.secret,
+    }));
+    this.withDatabase((db) => {
+      db.primary.run(
+        `INSERT INTO mcp_connections(id,owner_id,name,endpoint,auth_type,credentials_ciphertext,updated_at)
+         VALUES(?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,endpoint=excluded.endpoint,
+           auth_type=excluded.auth_type,credentials_ciphertext=excluded.credentials_ciphertext,
+           updated_at=excluded.updated_at
+         WHERE mcp_connections.owner_id=excluded.owner_id`,
+        connection.id,
+        this.ownerId,
+        connection.name,
+        connection.endpoint,
+        connection.authType,
+        ciphertext,
+        timestamp,
+      );
+    });
+  }
+
+  deleteMcpConnection(id: string): boolean {
+    return this.withDatabase((db) => {
+      const result = db.primary.run(
+        "DELETE FROM mcp_connections WHERE owner_id=? AND id=?",
+        this.ownerId,
+        id,
+      );
+      return result.changes > 0;
+    });
   }
 
   listEntries(workspaceId?: string): VaultEntryView[] {

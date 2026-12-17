@@ -436,8 +436,26 @@ export class AdblockEngine {
   private killSwitchGuard:
     | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
     | null = null;
+  private agentNetworkGuard:
+    | ((
+        session: Session,
+        details: { url: string; resourceType?: string; webContentsId?: number },
+      ) => boolean | Promise<boolean>)
+    | null = null;
+  private strictNetworkGuard:
+    | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
+    | null = null;
+  private agentResolvedIpGuard:
+    | ((
+        session: Session,
+        details: { url: string; ip?: string; resourceType?: string; webContentsId?: number },
+      ) => void)
+    | null = null;
   private onionLocationListener:
     | ((wcId: number, onionUrl: string, pageUrl: string) => void)
+    | null = null;
+  private mainFrameStatusListener:
+    | ((wcId: number, statusCode: number, url: string) => void)
     | null = null;
 
   setKillSwitchGuard(
@@ -448,10 +466,46 @@ export class AdblockEngine {
     this.killSwitchGuard = guard;
   }
 
+  setAgentNetworkGuard(
+    guard:
+      | ((
+          session: Session,
+          details: { url: string; resourceType?: string; webContentsId?: number },
+        ) => boolean | Promise<boolean>)
+      | null,
+  ): void {
+    this.agentNetworkGuard = guard;
+  }
+
+  setStrictNetworkGuard(
+    guard:
+      | ((session: Session, details: { url: string; resourceType?: string; webContentsId?: number }) => boolean)
+      | null,
+  ): void {
+    this.strictNetworkGuard = guard;
+  }
+
+  setAgentResolvedIpGuard(
+    guard:
+      | ((
+          session: Session,
+          details: { url: string; ip?: string; resourceType?: string; webContentsId?: number },
+        ) => void)
+      | null,
+  ): void {
+    this.agentResolvedIpGuard = guard;
+  }
+
   setOnionLocationListener(
     listener: ((wcId: number, onionUrl: string, pageUrl: string) => void) | null,
   ): void {
     this.onionLocationListener = listener;
+  }
+
+  setMainFrameStatusListener(
+    listener: ((wcId: number, statusCode: number, url: string) => void) | null,
+  ): void {
+    this.mainFrameStatusListener = listener;
   }
 
   private scheduleStatsNotification(wcId: number | null, pageUrl: string): void {
@@ -651,65 +705,132 @@ export class AdblockEngine {
         return;
       }
 
-      if (!this.enabled || details.resourceType === "mainFrame") {
-        callback({ cancel: false });
-        return;
-      }
-
-      const wcId = details.webContentsId;
-      const detailsInitiator = (details as { initiator?: string }).initiator;
-      const pageUrl =
-        details.referrer ||
-        detailsInitiator ||
-        (typeof wcId === "number" ? this.tabPageUrlByWcId.get(wcId) : undefined) ||
-        "";
-
-      const match = this.matchNetworkRule(details.url, pageUrl, details.resourceType);
-      if (match.blocked) {
-        this.blockedTotal += 1;
-        if (typeof wcId === "number") {
-          this.blockedCountByWcId.set(wcId, (this.blockedCountByWcId.get(wcId) ?? 0) + 1);
-          try {
-            const host = new URL(details.url).hostname;
-            let set = this.blockedHostsByWcId.get(wcId);
-            if (!set) {
-              set = new Set();
-              this.blockedHostsByWcId.set(wcId, set);
-            }
-            if (set.size < 25) set.add(host);
-
-            let logs = this.blockedLogsByWcId.get(wcId);
-            if (!logs) {
-              logs = [];
-              this.blockedLogsByWcId.set(wcId, logs);
-            }
-            logs.unshift({
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              url: details.url,
-              host,
-              resourceType: details.resourceType || "other",
-              rule: match.rule || "matched-filter",
-              timestamp: Date.now(),
-            });
-            if (logs.length > 60) logs.length = 60;
-          } catch {
-            // Ignore malformed URL
-          }
-        }
-        this.scheduleStatsNotification(wcId ?? null, pageUrl);
-        // Always cancel blocked requests directly rather than redirecting XHR/fetch/CORS chains
-        // to data: URLs via webRequest.onBeforeRequest (which triggers a native Chromium
-        // ProxyingURLLoaderFactory EXCEPTION_ACCESS_VIOLATION crash on YouTube follow_on/ad redirects).
+      // Owner opt-in strict Keep-Out rules apply to manual tabs too
+      if (this.strictNetworkGuard?.(session, details)) {
         callback({ cancel: true });
         return;
       }
-      callback({ cancel: false });
+
+      const continueAfterAgentGuard = () => {
+        if (!this.enabled || details.resourceType === "mainFrame") {
+          callback({ cancel: false });
+          return;
+        }
+
+        const wcId = details.webContentsId;
+        const detailsInitiator = (details as { initiator?: string }).initiator;
+        const pageUrl =
+          details.referrer ||
+          detailsInitiator ||
+          (typeof wcId === "number" ? this.tabPageUrlByWcId.get(wcId) : undefined) ||
+          "";
+
+        const match = this.matchNetworkRule(details.url, pageUrl, details.resourceType);
+        if (match.blocked) {
+          this.blockedTotal += 1;
+          if (typeof wcId === "number") {
+            this.blockedCountByWcId.set(wcId, (this.blockedCountByWcId.get(wcId) ?? 0) + 1);
+            try {
+              const host = new URL(details.url).hostname;
+              let set = this.blockedHostsByWcId.get(wcId);
+              if (!set) {
+                set = new Set();
+                this.blockedHostsByWcId.set(wcId, set);
+              }
+              if (set.size < 25) set.add(host);
+
+              let logs = this.blockedLogsByWcId.get(wcId);
+              if (!logs) {
+                logs = [];
+                this.blockedLogsByWcId.set(wcId, logs);
+              }
+              logs.unshift({
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                url: details.url,
+                host,
+                resourceType: details.resourceType || "other",
+                rule: match.rule || "matched-filter",
+                timestamp: Date.now(),
+              });
+              if (logs.length > 60) logs.length = 60;
+            } catch {
+              // Ignore malformed URL
+            }
+          }
+          this.scheduleStatsNotification(wcId ?? null, pageUrl);
+          // Always cancel blocked requests directly rather than redirecting XHR/fetch/CORS chains
+          // to data: URLs via webRequest.onBeforeRequest (which triggers a native Chromium
+          // ProxyingURLLoaderFactory EXCEPTION_ACCESS_VIOLATION crash on YouTube follow_on/ad redirects).
+          callback({ cancel: true });
+          return;
+        }
+        callback({ cancel: false });
+      };
+
+      if (
+        typeof details.webContentsId === "number" &&
+        this.agentControlledWcIds.has(details.webContentsId) &&
+        this.agentNetworkGuard
+      ) {
+        let verdict: boolean | Promise<boolean>;
+        try {
+          verdict = this.agentNetworkGuard(session, details);
+        } catch {
+          callback({ cancel: true });
+          return;
+        }
+        if (typeof verdict === "boolean") {
+          if (verdict) {
+            callback({ cancel: true });
+            return;
+          }
+          continueAfterAgentGuard();
+          return;
+        }
+        void Promise.resolve(verdict)
+          .then((blocked) => {
+            if (blocked) {
+              callback({ cancel: true });
+              return;
+            }
+            continueAfterAgentGuard();
+          })
+          .catch(() => {
+            callback({ cancel: true });
+          });
+        return;
+      }
+
+      continueAfterAgentGuard();
+    });
+
+    session.webRequest.onResponseStarted?.((details) => {
+      if (
+        typeof details.webContentsId === "number" &&
+        this.agentControlledWcIds.has(details.webContentsId) &&
+        this.agentResolvedIpGuard
+      ) {
+        this.agentResolvedIpGuard(session, details as {
+          url: string;
+          ip?: string;
+          resourceType?: string;
+          webContentsId?: number;
+        });
+      }
     });
 
     // Allow UI shell chrome to display cross-origin website favicons blocked by CORP: same-origin,
     // inspect mainFrame Onion-Location headers, plus CSP relaxation for AI-controlled code pages
     session.webRequest.onHeadersReceived((details, callback) => {
       const wcId = details.webContentsId;
+      if (
+        this.mainFrameStatusListener &&
+        typeof wcId === "number" &&
+        details.resourceType === "mainFrame" &&
+        typeof details.statusCode === "number"
+      ) {
+        this.mainFrameStatusListener(wcId, details.statusCode, details.url);
+      }
       if (
         this.onionLocationListener &&
         typeof wcId === "number" &&

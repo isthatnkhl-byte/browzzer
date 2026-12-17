@@ -84,6 +84,7 @@ export interface BrowserRunAction {
   tabId?: string;
   x?: number;
   y?: number;
+  deltaX?: number;
   deltaY?: number;
   offset?: number;
   full?: boolean;
@@ -522,24 +523,41 @@ function buildAction(
       return { step: { action: "drag", selector, targetSelector }, observe: false };
     }
     case "scroll": {
-      let deltaY = 400;
+      let deltaX = 0;
+      let deltaY = 0;
       let selector: string | undefined;
-      if (args[0] === "up" || args[0] === "down") {
+      if (args[0] === "up" || args[0] === "down" || args[0] === "left" || args[0] === "right") {
         const opts = optObj(args[1]);
         const mag = Math.abs(asOptionalNumber(opts.amount) ?? 400);
-        deltaY = args[0] === "up" ? -mag : mag;
+        if (args[0] === "up") deltaY = -mag;
+        else if (args[0] === "down") deltaY = mag;
+        else if (args[0] === "left") deltaX = -mag;
+        else deltaX = mag;
         selector = asOptionalString(opts.selector);
       } else if (typeof args[0] === "number" && Number.isFinite(args[0])) {
         deltaY = args[0];
         selector = asOptionalString(optObj(args[1]).selector);
       } else {
         const opts = optObj(args[0]);
-        deltaY = asOptionalNumber(opts.deltaY) ?? asOptionalNumber(opts.amount) ?? 400;
-        if (opts.direction === "up") deltaY = -Math.abs(deltaY);
         selector = asOptionalString(opts.selector);
+        if (opts.direction === "up" || opts.direction === "down" || opts.direction === "left" || opts.direction === "right") {
+          const mag = Math.abs(asOptionalNumber(opts.amount) ?? asOptionalNumber(opts.deltaX) ?? asOptionalNumber(opts.deltaY) ?? 400);
+          if (opts.direction === "up") deltaY = -mag;
+          else if (opts.direction === "down") deltaY = mag;
+          else if (opts.direction === "left") deltaX = -mag;
+          else deltaX = mag;
+        } else {
+          deltaX = asOptionalNumber(opts.deltaX) ?? 0;
+          deltaY = asOptionalNumber(opts.deltaY) ?? (deltaX === 0 ? asOptionalNumber(opts.amount) ?? 400 : 0);
+        }
       }
       return {
-        step: { action: "scroll", deltaY, ...(selector ? { selector } : {}) },
+        step: {
+          action: "scroll",
+          ...(deltaX ? { deltaX } : {}),
+          deltaY,
+          ...(selector ? { selector } : {}),
+        },
         observe: false,
       };
     }

@@ -4,12 +4,28 @@ import { join } from "node:path";
 import type {
   AiProviderConfig,
   BrowserSettings,
+  ChatAttachmentSummary,
   ChatLoopState,
   ChatMessageView,
+  CreatedFileAttachment,
+  GenerativePresentation,
+  LiveTabPreview,
+  LongTaskContinuePrompt,
+  SubagentRunView,
   ToolCallLog,
 } from "../../../shared/types";
+import {
+  BUILTIN_AGENT_SKILLS,
+  expandAgentSkillPrompt,
+  parseLeadingSlashCommand,
+  type AgentSkillCategory,
+  type AgentSkillItem,
+} from "../../../shared/agentSkills";
+import { formatAttachmentsForModel } from "./attachments";
 import type {
+  AgentToolDefinition,
   BrowzzerDatabasePort,
+  McpIntegrationPort,
   MemoryBrief,
   ModelTracesPort,
   TaskPort,
@@ -31,11 +47,7 @@ import {
   SessionCheckpointStore,
   type CheckpointMessage,
 } from "./checkpoint";
-import {
-  ClaudeAcpHost,
-  CLI_AGENT_PRESETS,
-  isCliAgentProvider,
-} from "./claudeAcpHost";
+import { isCliAgentProvider } from "./claudeAcpHost";
 import {
   cacheRetentionForIdle,
   isContextExhausted,
@@ -79,11 +91,14 @@ import {
   type SentMemoryStore,
 } from "./sentMemory";
 import type { AgentRateLimiter } from "./rateLimiter";
+import type { KeepOutStore } from "../security/keepOutStore";
 import {
   AGENT_TOOL_DEFINITIONS,
+  EXTERNAL_MCP_TOOL_DEFINITIONS,
   type ToolExecutor,
   wrapUntrusted,
 } from "./toolExecutor";
+import { WorkflowScriptsStore } from "./workflowScripts";
 import {
   CoordinatorHandoffGuard,
   CoordinatorHandoffLockedError,
@@ -94,6 +109,83 @@ import { cancelTurnOperations, withTurnCancellation } from "./turnCancellation";
 export type { ConversationTurn, GeminiCandidatePart };
 export { buildGeminiContents, parseGeminiCandidateParts };
 
+export const MUTATING_TAB_STEPS = new Set([
+  "tab_navigate",
+  "tab_click",
+  "tab_type",
+  "tab_edit_text",
+  "tab_select",
+  "tab_check",
+  "tab_uncheck",
+  "tab_drag",
+  "tab_press_key",
+  "tab_press",
+  "tab_back",
+  "tab_forward",
+  "tab_reload",
+  "tab_run",
+  "run_workflow_script",
+  "tab_accept_dialog",
+  "tab_dismiss_dialog",
+  "tab_upload",
+]);
+
+export function isTabLaneToolName(name: string): boolean {
+  return name.startsWith("tab_") || name === "run_workflow_script";
+}
+
+export interface PlannedToolCallLanes {
+  lanes: number[][];
+  callLanes: string[];
+  skipPreviewIndices: Set<number>;
+}
+
+/**
+ * Partition a turn's tool calls into ordered execution lanes so same-tab UI actions
+ * run strictly in emitted order while non-tab tools and distinct explicit tabs run in parallel.
+ */
+export function planToolCallExecutionLanes(
+  toolCalls: ReadonlyArray<{ name: string; input?: Record<string, unknown> }>,
+  focusTabId?: string | null,
+): PlannedToolCallLanes {
+  const hasDynamicFocusChange = toolCalls.some(
+    (c) => c.name === "tab_open" || c.name === "tab_focus" || c.name === "tab_switch",
+  );
+  const callLanes = toolCalls.map((c, idx) => {
+    if (!isTabLaneToolName(c.name)) return `parallel:${idx}`;
+    const explicitTabId =
+      typeof c.input?.tabId === "string" && c.input.tabId.trim()
+        ? c.input.tabId.trim()
+        : "";
+    if (explicitTabId && c.name !== "tab_focus" && c.name !== "tab_switch") {
+      return hasDynamicFocusChange ? "tab:__focus_seq__" : `tab:${explicitTabId}`;
+    }
+    return hasDynamicFocusChange ? "tab:__focus_seq__" : `tab:${focusTabId ?? "__focus__"}`;
+  });
+
+  const lastTabIdxByLane = new Map<string, number>();
+  const laneBuckets = new Map<string, number[]>();
+  callLanes.forEach((lane, idx) => {
+    if (lane.startsWith("tab:")) lastTabIdxByLane.set(lane, idx);
+    const bucket = laneBuckets.get(lane) ?? [];
+    bucket.push(idx);
+    laneBuckets.set(lane, bucket);
+  });
+
+  const skipPreviewIndices = new Set<number>();
+  callLanes.forEach((lane, idx) => {
+    if (lane.startsWith("tab:") && lastTabIdxByLane.get(lane) !== idx) {
+      skipPreviewIndices.add(idx);
+    }
+  });
+
+  return {
+    lanes: Array.from(laneBuckets.values()),
+    callLanes,
+    skipPreviewIndices,
+  };
+}
+
 export interface ModelToolCall {
   id: string;
   name: string;
@@ -102,16 +194,71 @@ export interface ModelToolCall {
 }
 
 const MAX_AGENT_STEPS = 25;
+export const LONG_TASK_CHECKIN_INTERVAL_MS = 5 * 60_000;
 
 const READ_ONLY_TURN_TOOLS = new Set([
   "tab_list",
   "tab_read",
   "tab_diff",
+  "tab_screenshot",
   "tab_wait",
   "tab_read_markdown",
   "tab_find_by_text",
+  "web_search",
+  "fetch_content",
+  "external_mcp_servers",
+  "external_mcp_tools",
   "task",
   "send_message",
+]);
+
+const SUBAGENT_ACCENT_COLORS = [
+  "#60a5fa",
+  "#34d399",
+  "#f472b6",
+  "#fbbf24",
+  "#a78bfa",
+  "#2dd4bf",
+];
+
+const SUBAGENT_SCREENSHOT_REFRESH_TOOLS = new Set([
+  "tab_open",
+  "tab_navigate",
+  "tab_click",
+  "tab_hover",
+  "tab_type",
+  "tab_edit_text",
+  "tab_select",
+  "tab_check",
+  "tab_drag",
+  "tab_scroll",
+  "tab_press_key",
+  "tab_wait",
+  "run_workflow_script",
+]);
+
+const SUBAGENT_TAB_TOOLS = new Set([
+  "tab_open",
+  "tab_navigate",
+  "tab_read",
+  "tab_diff",
+  "tab_screenshot",
+  "tab_read_markdown",
+  "tab_find_by_text",
+  "tab_click",
+  "tab_hover",
+  "tab_type",
+  "tab_edit_text",
+  "tab_select",
+  "tab_check",
+  "tab_drag",
+  "tab_scroll",
+  "tab_press_key",
+  "tab_wait",
+  "tab_evaluate",
+  "tab_run",
+  "tab_focus",
+  "run_workflow_script",
 ]);
 
 function delayAbortable(ms: number, signal: AbortSignal): Promise<void> {
@@ -131,12 +278,22 @@ function delayAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const CASUAL_ACTION_RE =
+  /\b(?:tab|tabs|page|pages|site|url|browser|screen|click|open|read|scroll|fill|search|find|check|summarize|summary|file|files|mcp|email|mail|form|login|download|book|run|code|extract|list|this|current|remember|memory|save|schedule|task|workspace|extension)\b|https?:\/\/|[a-z0-9-]+\.(?:com|org|net|io|dev|ai|co)\b/i;
+
+function isCasualConversationPrompt(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean || clean.length > 42) return false;
+  return !CASUAL_ACTION_RE.test(clean);
+}
+
 export interface SendMessageRunOptions {
   scheduleCache?: "short" | "long";
   observerSources?: string;
   memoryBrief?: MemoryBrief;
   proactivity?: PromptContextInput["proactivity"];
   retryDelayMs?: number;
+  attachments?: ChatAttachmentSummary[];
 }
 
 /**
@@ -148,12 +305,15 @@ export class AiAgentLoop {
   private readonly toolExecutor: ToolExecutor;
   private readonly rateLimiter: AgentRateLimiter;
   private readonly getSettings: () => BrowserSettings;
-  private readonly claudeAcp = new ClaudeAcpHost();
   private readonly onStateChanged: (state: ChatLoopState) => void;
   private readonly threadQueue?: ThreadQueue;
   private readonly traces?: ModelTracesPort;
   private readonly database?: BrowzzerDatabasePort;
   private readonly tasks?: TaskPort;
+  private readonly integrations?: McpIntegrationPort;
+  private readonly keepOutStore?: KeepOutStore;
+  private readonly workflowScripts: WorkflowScriptsStore;
+  private readonly hydratedMcpServers = new Set<string>();
   private readonly recallMemory?: (
     query: string,
     sessionId: string,
@@ -165,13 +325,34 @@ export class AiAgentLoop {
   private readonly sentMemory: SentMemoryStore = new Map();
   private readonly contextOutput: ReturnType<typeof createContextOutput>;
   private readonly checkpoints: SessionCheckpointStore;
+  private readonly chatSessions = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      createdAt: number;
+      updatedAt: number;
+      messages: ChatMessageView[];
+      liveTabPreview?: LiveTabPreview;
+      error?: string;
+      status: ChatLoopState["status"];
+    }
+  >();
 
   private sessionId = `chat-${crypto.randomUUID().slice(0, 8)}`;
   private messages: ChatMessageView[] = [];
+  private liveTabPreview: LiveTabPreview | undefined;
   private status: ChatLoopState["status"] = "idle";
   private error: string | undefined;
   private activeAbort: AbortController | null = null;
   private activeTurnId: string | null = null;
+  private readonly subagentAborts = new Map<string, AbortController>();
+  private subagentColorSeq = 0;
+  private readonly longTaskCheckInMs: number;
+  private continuePrompt: LongTaskContinuePrompt | null = null;
+  private continueWaiter: ((continueRunning: boolean) => void) | null = null;
+  private continueCheckInTimer: ReturnType<typeof setTimeout> | null = null;
+  private onContinueResolvedHook?: (continueRunning: boolean) => void;
   private pendingSteer: string | null = null;
   private requestStartedAt = Date.now();
   private lastActivityAt = Date.now();
@@ -188,8 +369,11 @@ export class AiAgentLoop {
     threadQueue?: ThreadQueue;
     traces?: ModelTracesPort;
     tasks?: TaskPort;
+    integrations?: McpIntegrationPort;
+    keepOutStore?: KeepOutStore;
     database?: BrowzzerDatabasePort;
     dataDir?: string;
+    longTaskCheckInMs?: number;
     recallMemory?: (
       query: string,
       sessionId: string,
@@ -204,7 +388,13 @@ export class AiAgentLoop {
     this.threadQueue = opts.threadQueue;
     this.traces = opts.traces;
     this.database = opts.database;
+    this.integrations = opts.integrations;
+    this.keepOutStore = opts.keepOutStore;
     this.recallMemory = opts.recallMemory;
+    this.longTaskCheckInMs =
+      typeof opts.longTaskCheckInMs === "number" && opts.longTaskCheckInMs > 0
+        ? opts.longTaskCheckInMs
+        : LONG_TASK_CHECKIN_INTERVAL_MS;
     const baseDataDir = opts.dataDir || join(os.tmpdir(), "browzzer-agent");
     this.tasks =
       opts.tasks ??
@@ -216,6 +406,11 @@ export class AiAgentLoop {
         : undefined);
     this.contextOutput = createContextOutput(join(baseDataDir, "outputs"));
     this.checkpoints = new SessionCheckpointStore(join(baseDataDir, "sessions"));
+    this.workflowScripts = new WorkflowScriptsStore({ database: opts.database });
+    this.toolExecutor.configureRuntimeAdapters?.({
+      workflowScripts: this.workflowScripts,
+      runSubagents: (req) => this.runDelegatedSubagents(req),
+    });
   }
 
   getTasks(): TaskPort | undefined {
@@ -268,6 +463,7 @@ export class AiAgentLoop {
         pruned,
         ctx.signal,
         {
+          tools: taskCtxPrompt.turnTools,
           stableCache: taskCtxPrompt.stableCache,
           moveOwnerFirst: taskCtxPrompt.moveOwnerFirst,
         },
@@ -511,15 +707,346 @@ export class AiAgentLoop {
     }
   }
 
+  private syncCurrentSessionSnapshot(statusOverride?: ChatLoopState["status"]): void {
+    const now = Date.now();
+    const existing = this.chatSessions.get(this.sessionId);
+    const firstUser = this.messages.find((m) => m.role === "user")?.text.trim();
+    const derivedTitle =
+      existing && existing.title !== "New Chat"
+        ? existing.title
+        : firstUser
+          ? firstUser.replace(/\s+/g, " ").slice(0, 44) + (firstUser.length > 44 ? "..." : "")
+          : "New Chat";
+    this.chatSessions.set(this.sessionId, {
+      id: this.sessionId,
+      title: derivedTitle,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      messages: this.messages,
+      ...(this.liveTabPreview ? { liveTabPreview: this.liveTabPreview } : {}),
+      error: this.error,
+      status: statusOverride ?? this.status,
+    });
+  }
+
   getState(): ChatLoopState {
+    this.syncCurrentSessionSnapshot();
+    const sessions = [...this.chatSessions.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((s) => {
+        const lastMsg = s.messages[s.messages.length - 1];
+        return {
+          id: s.id,
+          title: s.title,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+          messageCount: s.messages.length,
+          ...(lastMsg?.text ? { preview: lastMsg.text.slice(0, 80) } : {}),
+          status: s.id === this.sessionId ? this.status : s.status,
+        };
+      });
     return {
       sessionId: this.sessionId,
       status: this.status,
       error: this.error,
       activeTabId: this.tabPool.getActiveTabId(),
       messages: this.messages,
+      sessions,
+      ...(this.liveTabPreview ? { liveTabPreview: this.liveTabPreview } : {}),
+      continuePrompt: this.continuePrompt,
       rateNotices: [],
     };
+  }
+
+  private resolveTabSafely(tabId?: string | null) {
+    if (tabId) {
+      const byId = this.tabPool.getTab?.(tabId);
+      if (byId) return byId;
+    }
+    const activeId = this.tabPool.getActiveTabId?.();
+    if (activeId) {
+      const active = this.tabPool.getTab?.(activeId);
+      if (active) return active;
+    }
+    return this.tabPool.getActiveTab?.() ?? this.tabPool.listTabs?.()?.[0];
+  }
+
+  listAgentSkills(domain?: string): AgentSkillItem[] {
+    const activeUrl = domain ?? this.resolveTabSafely()?.currentUrl;
+    return this.workflowScripts.listAllSkillsCatalog(activeUrl);
+  }
+
+  saveAgentSkill(input: {
+    name: string;
+    command?: string;
+    description?: string;
+    promptTemplate: string;
+    category?: AgentSkillCategory;
+    modeHint?: "converse" | "research" | "automate";
+    domain?: string;
+  }) {
+    return this.workflowScripts.savePromptSkill(input);
+  }
+
+  deleteAgentSkill(idOrSlug: string): boolean {
+    return this.workflowScripts.deleteSkillOrScript(idOrSlug);
+  }
+
+  private formatTabPreviewActionLabel(toolName: string): string {
+    switch (toolName) {
+      case "tab_open":
+        return "Opening tab...";
+      case "tab_navigate":
+        return "Loading webpage...";
+      case "tab_read":
+      case "tab_diff":
+      case "tab_read_markdown":
+      case "tab_find_by_text":
+        return "Reading a background tab";
+      case "tab_screenshot":
+        return "Capturing tab preview";
+      case "tab_click":
+      case "tab_hover":
+        return "Clicking on page";
+      case "tab_type":
+      case "tab_edit_text":
+      case "tab_select":
+      case "tab_check":
+        return "Interacting with form";
+      case "tab_scroll":
+        return "Scrolling page";
+      case "tab_run":
+      case "run_workflow_script":
+        return "Running page actions";
+      default:
+        return "Working on tab";
+    }
+  }
+
+  private updateMessageTabPreviewState(
+    msg: ChatMessageView | undefined,
+    tab: ReturnType<TabPoolManager["getTab"]> | undefined,
+    opts?: {
+      url?: string;
+      title?: string;
+      faviconUrl?: string;
+      statusText?: string;
+      screenshotBase64?: string;
+      clearScreenshot?: boolean;
+    },
+  ): void {
+    const snap = tab?.getSnapshot();
+    const rawUrl = snap?.url || opts?.url;
+    const safeUrl = rawUrl ? redactSensitiveUrlParams(rawUrl) : undefined;
+    if (safeUrl && (safeUrl.startsWith("browzzer://") || this.keepOutStore?.isBlocked(safeUrl))) {
+      return;
+    }
+    const resolvedTabId = tab?.id;
+    const resolvedTitle = snap?.title || opts?.title;
+    const resolvedFavicon = snap?.faviconUrl || opts?.faviconUrl;
+    const existingList = msg?.tabPreviews ? [...msg.tabPreviews] : [];
+    const matchIdx = existingList.findIndex(
+      (entry) =>
+        (resolvedTabId && entry.tabId === resolvedTabId) ||
+        (!resolvedTabId && safeUrl && entry.url === safeUrl),
+    );
+    const prevEntry = matchIdx >= 0 ? existingList[matchIdx] : undefined;
+    const fallbackPrevShot =
+      prevEntry?.screenshotDataUrl ??
+      (resolvedTabId && msg?.tabPreview?.tabId === resolvedTabId ? msg.tabPreview.screenshotDataUrl : undefined);
+    const screenshotDataUrl = opts?.screenshotBase64
+      ? `data:image/jpeg;base64,${opts.screenshotBase64}`
+      : opts?.clearScreenshot
+        ? undefined
+        : fallbackPrevShot;
+
+    const nextEntry: LiveTabPreview = {
+      ...(resolvedTabId || prevEntry?.tabId ? { tabId: resolvedTabId ?? prevEntry?.tabId } : {}),
+      ...(safeUrl || prevEntry?.url ? { url: safeUrl ?? prevEntry?.url } : {}),
+      ...(resolvedTitle || prevEntry?.title ? { title: resolvedTitle ?? prevEntry?.title } : {}),
+      ...(resolvedFavicon || prevEntry?.faviconUrl
+        ? { faviconUrl: resolvedFavicon ?? prevEntry?.faviconUrl }
+        : {}),
+      ...(opts?.statusText !== undefined ? { statusText: opts.statusText } : {}),
+      ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+      updatedAt: Date.now(),
+    };
+
+    if (msg) {
+      if (matchIdx >= 0) {
+        existingList[matchIdx] = nextEntry;
+      } else if (nextEntry.tabId || nextEntry.url || nextEntry.screenshotDataUrl) {
+        existingList.push(nextEntry);
+      }
+      if (existingList.length > 0) {
+        msg.tabPreviews = existingList;
+      }
+      msg.tabPreview = nextEntry;
+    }
+
+    if (screenshotDataUrl) {
+      this.liveTabPreview = nextEntry;
+    }
+  }
+
+  private recordCreatedFileFromToolOutput(
+    msg: ChatMessageView | undefined,
+    toolName: string,
+    rawOutput: string,
+  ): void {
+    if (!msg) return;
+    if (
+      toolName !== "create_file" &&
+      toolName !== "create_document" &&
+      toolName !== "create_presentation" &&
+      toolName !== "create_spreadsheet"
+    ) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(rawOutput) as {
+        created?: boolean;
+        filePath?: string;
+        fileName?: string;
+        sizeBytes?: number;
+        previewUrl?: string;
+        slideCount?: number;
+        sheetCount?: number;
+      };
+      if (!parsed?.created || !parsed.filePath || !parsed.previewUrl) return;
+      const extMatch = /\.([a-z0-9]+)$/i.exec(parsed.fileName || parsed.filePath);
+      const ext = (extMatch?.[1] || "").toLowerCase();
+      let kind: CreatedFileAttachment["kind"] = "file";
+      if (toolName === "create_document" || ext === "docx") kind = "docx";
+      else if (toolName === "create_presentation" || ext === "pptx") kind = "pptx";
+      else if (toolName === "create_spreadsheet" || ext === "xlsx" || ext === "csv") kind = "sheet";
+      else if (ext === "md" || ext === "markdown") kind = "markdown";
+      else if (ext === "pdf") kind = "pdf";
+
+      const item: CreatedFileAttachment = {
+        filePath: parsed.filePath,
+        fileName: parsed.fileName || parsed.filePath.split(/[\\/]/).pop() || "document",
+        ...(typeof parsed.sizeBytes === "number" ? { sizeBytes: parsed.sizeBytes } : {}),
+        previewUrl: parsed.previewUrl,
+        kind,
+        ...(typeof parsed.slideCount === "number" ? { slideCount: parsed.slideCount } : {}),
+        ...(typeof parsed.sheetCount === "number" ? { sheetCount: parsed.sheetCount } : {}),
+      };
+      const existing = msg.createdFiles ? [...msg.createdFiles] : [];
+      const idx = existing.findIndex((f) => f.filePath === item.filePath);
+      if (idx >= 0) existing[idx] = item;
+      else existing.push(item);
+      msg.createdFiles = existing;
+    } catch {
+      // Ignore malformed JSON outputs from tool calls
+    }
+  }
+
+  private updateLiveTabPreview(
+    tab: ReturnType<TabPoolManager["getTab"]> | undefined,
+    screenshotBase64: string,
+    msg?: ChatMessageView,
+  ): void {
+    if (!screenshotBase64) return;
+    this.updateMessageTabPreviewState(msg, tab, { screenshotBase64 });
+  }
+
+  private async refreshLiveTabPreviewAsync(
+    tabId: string | undefined,
+    expectedSessionId: string,
+    signal?: AbortSignal,
+    msg?: ChatMessageView,
+    statusText?: string,
+  ): Promise<void> {
+    if (signal?.aborted) return;
+    const tab = this.resolveTabSafely(tabId);
+    if (!tab || tab.isInternalPage()) return;
+    if (this.keepOutStore?.isBlocked(tab.currentUrl)) return;
+    const shot = await tab.agentDOM.captureScreenshotWithHiddenFallback?.(signal).catch(() => null);
+    if (!shot?.base64 || signal?.aborted || this.sessionId !== expectedSessionId) return;
+    this.updateMessageTabPreviewState(msg, tab, {
+      screenshotBase64: shot.base64,
+      ...(statusText !== undefined ? { statusText } : {}),
+    });
+    this.publish();
+  }
+
+  newChat(): ChatLoopState {
+    const prevId = this.sessionId;
+    const prevEmpty = this.messages.length === 0;
+    this.stop();
+    if (prevEmpty) {
+      this.chatSessions.delete(prevId);
+    } else {
+      this.syncCurrentSessionSnapshot("idle");
+    }
+    forgetSentMemory(prevId, this.sentMemory);
+    this.sessionId = `chat-${crypto.randomUUID().slice(0, 8)}`;
+    this.messages = [];
+    this.liveTabPreview = undefined;
+    this.error = undefined;
+    this.status = "idle";
+    this.requestStartedAt = Date.now();
+    this.lastContextUsedTokens = 0;
+    this.lastCachedProvider = undefined;
+    this.lastCachedModel = undefined;
+    this.coordinatorGuard.markReplied();
+    this.toolExecutor.clearCache();
+    this.syncCurrentSessionSnapshot("idle");
+    this.publish();
+    return this.getState();
+  }
+
+  selectChat(sessionId: string): boolean {
+    const target = this.chatSessions.get(sessionId);
+    if (!target) return false;
+    if (this.sessionId === sessionId) {
+      this.publish();
+      return true;
+    }
+    const prevId = this.sessionId;
+    const prevEmpty = this.messages.length === 0;
+    this.stop();
+    if (prevEmpty) {
+      this.chatSessions.delete(prevId);
+    } else {
+      this.syncCurrentSessionSnapshot("idle");
+    }
+    this.sessionId = target.id;
+    this.messages = target.messages;
+    this.liveTabPreview = target.liveTabPreview;
+    this.error = target.error;
+    this.status = "idle";
+    this.requestStartedAt = Date.now();
+    this.lastContextUsedTokens = 0;
+    this.lastCachedProvider = undefined;
+    this.lastCachedModel = undefined;
+    this.coordinatorGuard.markReplied();
+    this.toolExecutor.clearCache();
+    this.syncCurrentSessionSnapshot("idle");
+    this.publish();
+    return true;
+  }
+
+  deleteChat(sessionId: string): void {
+    this.chatSessions.delete(sessionId);
+    if (this.sessionId === sessionId) {
+      const remaining = [...this.chatSessions.values()].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      );
+      if (remaining[0]) {
+        this.sessionId = remaining[0].id;
+        this.messages = remaining[0].messages;
+        this.liveTabPreview = remaining[0].liveTabPreview;
+        this.error = remaining[0].error;
+        this.status = "idle";
+        this.publish();
+        return;
+      }
+      this.newChat();
+      return;
+    }
+    this.publish();
   }
 
   clearSession(): void {
@@ -528,8 +1055,10 @@ export class AiAgentLoop {
       void this.threadQueue.clearChat().catch(() => {});
     }
     forgetSentMemory(this.sessionId, this.sentMemory);
+    this.chatSessions.delete(this.sessionId);
     this.sessionId = `chat-${crypto.randomUUID().slice(0, 8)}`;
     this.messages = [];
+    this.liveTabPreview = undefined;
     this.error = undefined;
     this.requestStartedAt = Date.now();
     this.lastContextUsedTokens = 0;
@@ -557,10 +1086,59 @@ export class AiAgentLoop {
     this.publish();
   }
 
+  private clearLongTaskCheckIn(): void {
+    if (this.continueCheckInTimer) {
+      clearTimeout(this.continueCheckInTimer);
+      this.continueCheckInTimer = null;
+    }
+    this.continuePrompt = null;
+    this.continueWaiter = null;
+    this.onContinueResolvedHook = undefined;
+  }
+
+  resolveContinuePrompt(promptId: string, continueRunning: boolean): boolean {
+    if (!this.continuePrompt || this.continuePrompt.promptId !== promptId) {
+      return false;
+    }
+    const waiter = this.continueWaiter;
+    const onResolved = this.onContinueResolvedHook;
+    this.continuePrompt = null;
+    this.continueWaiter = null;
+    this.onContinueResolvedHook = undefined;
+    if (waiter) {
+      if (continueRunning) {
+        this.status = "running";
+      }
+      waiter(continueRunning);
+      this.publish();
+      return true;
+    }
+    if (!continueRunning) {
+      this.stop();
+    } else {
+      onResolved?.(true);
+      this.publish();
+    }
+    return true;
+  }
+
   stop(): void {
     if (this.activeTurnId) {
       cancelTurnOperations([this.activeTurnId]);
     }
+    if (this.continueCheckInTimer) {
+      clearTimeout(this.continueCheckInTimer);
+      this.continueCheckInTimer = null;
+    }
+    const waiter = this.continueWaiter;
+    this.continuePrompt = null;
+    this.continueWaiter = null;
+    this.onContinueResolvedHook = undefined;
+    waiter?.(false);
+    for (const ac of this.subagentAborts.values()) {
+      ac.abort(new DOMException("Stopped by user", "AbortError"));
+    }
+    this.subagentAborts.clear();
     if (this.activeAbort) {
       this.activeAbort.abort(new DOMException("Stopped by user", "AbortError"));
       this.activeAbort = null;
@@ -577,12 +1155,25 @@ export class AiAgentLoop {
     this.publish();
   }
 
+  stopSubagent(subagentId: string): boolean {
+    const cleanId = String(subagentId ?? "").trim();
+    if (!cleanId) return false;
+    const ac = this.subagentAborts.get(cleanId);
+    if (!ac) return false;
+    ac.abort(new DOMException("Subagent stopped by user", "AbortError"));
+    return true;
+  }
+
   async sendUserMessage(
     prompt: string,
     explicitTabId?: string | null,
     runOpts?: SendMessageRunOptions,
   ): Promise<void> {
-    const trimmed = prompt.trim();
+    const attachments = runOpts?.attachments?.length ? runOpts.attachments : undefined;
+    const rawTrimmed = prompt.trim();
+    const trimmed =
+      rawTrimmed ||
+      (attachments ? `Inspect the attached ${attachments.length === 1 ? "item" : "items"}.` : "");
     if (!trimmed) return;
     const cmd = trimmed.toLowerCase();
     if (cmd === "/stop") {
@@ -623,8 +1214,65 @@ export class AiAgentLoop {
       }
       return;
     }
+
+    const slashCmd = parseLeadingSlashCommand(trimmed);
+    const activeTabUrl = this.resolveTabSafely(explicitTabId)?.currentUrl;
+
+    if (slashCmd?.command === "skills") {
+      const catalog = this.workflowScripts.listAllSkillsCatalog(activeTabUrl);
+      const formatted = catalog
+        .map((sk) => `/${sk.command} — ${sk.name}: ${sk.description}`)
+        .join("\n");
+      this.messages.push({
+        id: crypto.randomUUID(),
+        role: "system",
+        text: `Available / commands & agent skills (${catalog.length}):\n${formatted}`,
+        timestamp: Date.now(),
+      });
+      this.publish();
+      return;
+    }
+
+    let modelPrompt = trimmed;
+    if (slashCmd) {
+      const customSkill = this.workflowScripts.getPromptSkill(slashCmd.command, activeTabUrl);
+      const savedScript = customSkill
+        ? undefined
+        : this.workflowScripts.getScript(slashCmd.command, activeTabUrl);
+      const builtinSkill =
+        customSkill || savedScript
+          ? undefined
+          : BUILTIN_AGENT_SKILLS.find((s) => s.command === slashCmd.command);
+
+      if (customSkill) {
+        modelPrompt = expandAgentSkillPrompt(
+          {
+            command: customSkill.command,
+            name: customSkill.name,
+            promptTemplate: customSkill.promptTemplate,
+            kind: "skill",
+            domain: customSkill.domain,
+          },
+          slashCmd.args,
+        );
+      } else if (savedScript) {
+        modelPrompt = expandAgentSkillPrompt(
+          {
+            command: savedScript.slug,
+            name: savedScript.name,
+            promptTemplate: "",
+            kind: "script",
+            domain: savedScript.domain,
+          },
+          slashCmd.args,
+        );
+      } else if (builtinSkill && builtinSkill.promptTemplate) {
+        modelPrompt = expandAgentSkillPrompt(builtinSkill, slashCmd.args);
+      }
+    }
+
     if (this.activeAbort) {
-      this.steer(trimmed);
+      this.steer(modelPrompt);
       return;
     }
 
@@ -638,6 +1286,7 @@ export class AiAgentLoop {
       id: userMsgId,
       role: "user",
       text: trimmed,
+      ...(attachments ? { attachments } : {}),
       timestamp: userTimestamp,
     });
     this.persistSqlMessage({
@@ -657,57 +1306,11 @@ export class AiAgentLoop {
       const settings = this.getSettings();
       const targetTabId = explicitTabId ?? this.tabPool.getActiveTabId();
 
-      if (isCliAgentProvider(settings.ai.provider)) {
-        const preset = CLI_AGENT_PRESETS[settings.ai.provider];
-        const ctx = await this.buildPromptContext(targetTabId, controller.signal);
-        const liveMsg: ChatMessageView = {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: "",
-          modelUsed: settings.ai.model || preset.defaultModel,
-          streaming: true,
-          timestamp: Date.now(),
-        };
-        this.messages.push(liveMsg);
-        this.publish();
-        let lastPush = 0;
-        const reply = await this.claudeAcp.runPrompt({
-          agentProvider: settings.ai.provider,
-          executablePath:
-            settings.ai.cliExecutablePath || settings.ai.claudeExecutablePath,
-          model: settings.ai.model,
-          effort: settings.ai.effort,
-          apiKey: settings.ai.apiKey,
-          prompt: `${ctx.systemText}\n${ctx.ownerContextText}\n${ctx.dynamicSystemSuffix}\n\nUser request:\n${trimmed}`,
-          tools: AGENT_TOOL_DEFINITIONS,
-          streamEvents: true,
-          onDelta: (delta) => {
-            liveMsg.text += delta;
-            const now = Date.now();
-            if (now - lastPush >= 60) {
-              lastPush = now;
-              this.publish();
-            }
-          },
-          signal: controller.signal,
-        });
-        liveMsg.text = reply;
-        liveMsg.streaming = false;
-        this.persistSqlMessage({
-          id: liveMsg.id,
-          role: "assistant",
-          text: liveMsg.text,
-          turnId,
-          createdAt: liveMsg.timestamp,
-        });
-        this.publish();
-        return;
-      }
-
       if (
         !settings.ai.apiKey.trim() &&
         settings.ai.provider !== "ollama" &&
-        settings.ai.provider !== "compatible"
+        settings.ai.provider !== "compatible" &&
+        !isCliAgentProvider(settings.ai.provider)
       ) {
         this.messages.push({
           id: crypto.randomUUID(),
@@ -722,7 +1325,7 @@ export class AiAgentLoop {
 
       await withTurnCancellation(
         turnId,
-        (cancelSignal) => this.runToolLoop(settings.ai, targetTabId, cancelSignal, trimmed, runOpts),
+        (cancelSignal) => this.runToolLoop(settings.ai, targetTabId, cancelSignal, modelPrompt, runOpts),
         controller.signal,
       );
     } catch (err) {
@@ -776,6 +1379,12 @@ export class AiAgentLoop {
       if (this.status !== "error") {
         this.status = "idle";
       }
+      this.tabPool.setCompanionActivity?.("idle");
+      for (const tab of this.tabPool.listTabs()) {
+        if (tab.pageControl && tab.pageControl.kind !== "available") {
+          tab.releaseAgentDrive?.();
+        }
+      }
       this.publish();
     }
   }
@@ -807,9 +1416,21 @@ export class AiAgentLoop {
 
     for (const msg of this.messages) {
       if (msg.role === "user" || msg.role === "assistant") {
+        const attachmentXml =
+          msg.role === "user" ? formatAttachmentsForModel(msg.attachments) : "";
+        const images =
+          msg.role === "user" && msg.attachments?.length
+            ? msg.attachments
+                .filter((att) => att.kind === "image" && Boolean(att.imageBase64))
+                .map((att) => ({
+                  mimeType: att.mimeType || "image/png",
+                  data: att.imageBase64!,
+                }))
+            : undefined;
         scratchConversation.push({
           role: msg.role,
-          text: msg.text,
+          text: attachmentXml ? `${msg.text}\n\n${attachmentXml}` : msg.text,
+          ...(images && images.length > 0 ? { images } : {}),
           timestamp: msg.timestamp,
         });
       }
@@ -819,21 +1440,124 @@ export class AiAgentLoop {
       userPromptText ??
       ([...scratchConversation].reverse().find((m) => m.role === "user")?.text || "");
 
+    const repetitionCounts = new Map<string, number>();
+    let pendingRepetitionHint: string | undefined;
+    let lastStepRanTabTool = false;
+    let workedOnTabInTurn = false;
+    const turnTabIds = new Set<string>();
+    const turnAssistantMsgs: ChatMessageView[] = [];
+    const turnStartedAt = Date.now();
+    let checkInElapsedSteps = 0;
+    let nextCheckInAt = turnStartedAt + this.longTaskCheckInMs;
+
+    const scheduleNextCheckInTimer = () => {
+      if (this.continueCheckInTimer) {
+        clearTimeout(this.continueCheckInTimer);
+        this.continueCheckInTimer = null;
+      }
+      if (signal.aborted) return;
+      const delayMs = Math.max(50, nextCheckInAt - Date.now());
+      this.continueCheckInTimer = setTimeout(() => {
+        if (signal.aborted || this.continuePrompt) return;
+        const elapsedMs = Date.now() - turnStartedAt;
+        this.continuePrompt = {
+          promptId: `cont-${crypto.randomUUID().slice(0, 8)}`,
+          startedAt: turnStartedAt,
+          elapsedMs,
+          stepCount: checkInElapsedSteps,
+          message:
+            "This task has been running for over 5 minutes. Continue running it, or stop to prevent stale processes and extra token usage?",
+        };
+        this.onContinueResolvedHook = (cont) => {
+          if (cont) {
+            nextCheckInAt = Date.now() + this.longTaskCheckInMs;
+            scheduleNextCheckInTimer();
+          }
+        };
+        this.publish();
+      }, delayMs);
+    };
+    scheduleNextCheckInTimer();
+
+    try {
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
       if (signal.aborted) break;
-      const ctx = await this.buildPromptContext(focusTabId, signal, ai, {
+      checkInElapsedSteps = step + 1;
+      if (this.continuePrompt || Date.now() >= nextCheckInAt) {
+        const promptObj =
+          this.continuePrompt ??
+          ({
+            promptId: `cont-${crypto.randomUUID().slice(0, 8)}`,
+            startedAt: turnStartedAt,
+            elapsedMs: Date.now() - turnStartedAt,
+            stepCount: checkInElapsedSteps,
+            message:
+              "This task has been running for over 5 minutes. Continue running it, or stop to prevent stale processes and extra token usage?",
+          } satisfies LongTaskContinuePrompt);
+        this.continuePrompt = promptObj;
+        this.status = "waiting_user";
+        this.publish();
+        const shouldContinue = await new Promise<boolean>((resolve) => {
+          if (signal.aborted) {
+            resolve(false);
+            return;
+          }
+          const onAbort = () => resolve(false);
+          signal.addEventListener("abort", onAbort, { once: true });
+          this.continueWaiter = (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          };
+        });
+        if (!shouldContinue || signal.aborted) {
+          const activeMsg = [...this.messages]
+            .reverse()
+            .find((m) => m.role === "assistant" && m.streaming);
+          if (activeMsg && !activeMsg.text.trim()) {
+            activeMsg.text = "Paused and stopped after 5-minute check-in to save tokens.";
+          } else if (!activeMsg) {
+            this.messages.push({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              text: "Paused and stopped after 5-minute check-in to save tokens.",
+              timestamp: Date.now(),
+            });
+          }
+          break;
+        }
+        nextCheckInAt = Date.now() + this.longTaskCheckInMs;
+        scheduleNextCheckInTimer();
+      }
+      const activeAiForStep =
+        step === 0 &&
+        !runOpts?.scheduleCache &&
+        !runOpts?.attachments?.length &&
+        isCasualConversationPrompt(latestInstruction)
+          ? {
+              ...ai,
+              effort: ai.effort && ["high", "xhigh", "max"].includes(ai.effort) ? ai.effort : ("minimal" as const),
+            }
+          : ai;
+      const ctx = await this.buildPromptContext(focusTabId, signal, activeAiForStep, {
         prompt: latestInstruction,
         step,
+        skipTabPreRead: lastStepRanTabTool,
+        repetitionHint: pendingRepetitionHint,
         scheduleCache: runOpts?.scheduleCache,
         observerSources: runOpts?.observerSources,
         memoryBrief: runOpts?.memoryBrief,
         proactivity: runOpts?.proactivity,
       });
+      pendingRepetitionHint = undefined;
       if (ctx.activeScreenshotBase64 && scratchConversation.length > 0) {
         const lastUser = [...scratchConversation].reverse().find((m) => m.role === "user");
         if (lastUser && !lastUser.screenshotBase64) {
           lastUser.screenshotBase64 = ctx.activeScreenshotBase64;
         }
+        const previewTab = this.resolveTabSafely(focusTabId);
+        const latestTurnMsg = turnAssistantMsgs[turnAssistantMsgs.length - 1];
+        this.updateLiveTabPreview(previewTab, ctx.activeScreenshotBase64, latestTurnMsg);
+        this.publish();
       }
 
       if (this.pendingSteer) {
@@ -851,33 +1575,45 @@ export class AiAgentLoop {
       const { turns: prunedTurns } = pruneRecentImages(timePruned);
       this.lastActivityAt = Date.now();
 
+      const prevTurnMsg = turnAssistantMsgs[turnAssistantMsgs.length - 1];
       const assistantMsg: ChatMessageView = {
         id: crypto.randomUUID(),
         role: "assistant",
         text: "",
         streaming: true,
+        ...(prevTurnMsg?.tabPreview ? { tabPreview: prevTurnMsg.tabPreview } : {}),
+        ...(prevTurnMsg?.tabPreviews ? { tabPreviews: [...prevTurnMsg.tabPreviews] } : {}),
+        ...(prevTurnMsg?.createdFiles ? { createdFiles: [...prevTurnMsg.createdFiles] } : {}),
         timestamp: Date.now(),
       };
+      if (prevTurnMsg) {
+        delete prevTurnMsg.tabPreview;
+        delete prevTurnMsg.tabPreviews;
+        delete prevTurnMsg.createdFiles;
+      }
+      turnAssistantMsgs.push(assistantMsg);
       this.messages.push(assistantMsg);
       this.publish();
+      this.tabPool.setCompanionActivity?.("thinking", focusTabId ?? undefined);
 
       let lastStreamPush = 0;
       let modelReply: ModelTurnResponse;
       try {
         modelReply = await this.callProvider(
-          ai,
+          activeAiForStep,
           ctx.systemText,
           ctx.ownerContextText,
           ctx.dynamicSystemSuffix,
           prunedTurns,
           signal,
           {
+            tools: ctx.turnTools,
             stableCache: ctx.stableCache,
             moveOwnerFirst: ctx.moveOwnerFirst,
             onTextDelta: (accumulated) => {
               assistantMsg.text = accumulated;
               const now = Date.now();
-              if (now - lastStreamPush >= 60) {
+              if (lastStreamPush === 0 || now - lastStreamPush >= 12) {
                 lastStreamPush = now;
                 this.publish();
               }
@@ -885,7 +1621,7 @@ export class AiAgentLoop {
             onThinkingDelta: (accumulatedThinking) => {
               assistantMsg.thinkingText = accumulatedThinking;
               const now = Date.now();
-              if (now - lastStreamPush >= 90) {
+              if (lastStreamPush === 0 || now - lastStreamPush >= 24) {
                 lastStreamPush = now;
                 this.publish();
               }
@@ -939,13 +1675,14 @@ export class AiAgentLoop {
       ctx.commitMemory?.();
       assistantMsg.streaming = false;
       assistantMsg.modelUsed = modelReply.model ?? ai.model;
-      assistantMsg.thinkingText = modelReply.thinkingText;
+      assistantMsg.thinkingText = modelReply.thinkingText || assistantMsg.thinkingText;
 
       if (modelReply.text.trim().length > 0) {
         this.coordinatorGuard.markReplied();
       }
 
       if (modelReply.toolCalls.length === 0) {
+        this.tabPool.setCompanionActivity?.("idle", focusTabId ?? undefined);
         const suppressDuplicateHandoff =
           handedOffToTask &&
           !deliveredFinalMessage &&
@@ -959,6 +1696,33 @@ export class AiAgentLoop {
           return;
         }
         assistantMsg.text = modelReply.text || "(Done)";
+        if (workedOnTabInTurn || assistantMsg.tabPreview || (assistantMsg.tabPreviews?.length ?? 0) > 0) {
+          if (focusTabId) turnTabIds.add(focusTabId);
+          if (assistantMsg.tabPreview?.tabId) turnTabIds.add(assistantMsg.tabPreview.tabId);
+          const refreshTargets = [...turnTabIds];
+          if (refreshTargets.length > 0) {
+            await Promise.race([
+              Promise.allSettled(
+                refreshTargets.map((tid) =>
+                  this.refreshLiveTabPreviewAsync(tid, this.sessionId, signal, assistantMsg, undefined),
+                ),
+              ),
+              new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+            ]).catch(() => {});
+          }
+          if (assistantMsg.tabPreview) {
+            assistantMsg.tabPreview = {
+              ...assistantMsg.tabPreview,
+              statusText: undefined,
+            };
+          }
+          if (assistantMsg.tabPreviews && assistantMsg.tabPreviews.length > 0) {
+            assistantMsg.tabPreviews = assistantMsg.tabPreviews.map((p) => ({
+              ...p,
+              statusText: undefined,
+            }));
+          }
+        }
         this.coordinatorGuard.markReplied();
         if (this.activeTurnId && this.tasks instanceof TaskCoordinator) {
           this.tasks.settleTurn(this.activeTurnId, assistantMsg.text, assistantMsg.id);
@@ -1044,6 +1808,57 @@ export class AiAgentLoop {
           };
         }
         const tc = modelReply.toolCalls[i]!;
+        const isBrowserTabAction = [
+          "tab_open",
+          "tab_navigate",
+          "tab_focus",
+          "tab_read",
+          "tab_diff",
+          "tab_screenshot",
+          "tab_read_markdown",
+          "tab_find_by_text",
+          "tab_click",
+          "tab_hover",
+          "tab_type",
+          "tab_edit_text",
+          "tab_select",
+          "tab_check",
+          "tab_drag",
+          "tab_scroll",
+          "tab_press_key",
+          "tab_run",
+          "run_workflow_script",
+        ].includes(tc.name);
+        if (isBrowserTabAction) {
+          workedOnTabInTurn = true;
+          const reqTabId =
+            typeof tc.input?.tabId === "string" && tc.input.tabId.trim()
+              ? tc.input.tabId.trim()
+              : tc.name === "tab_open"
+                ? undefined
+                : focusTabId ?? undefined;
+          const reqUrl = typeof tc.input?.url === "string" ? tc.input.url.trim() : undefined;
+          const reqTab = this.resolveTabSafely(reqTabId);
+          if (reqTab?.id) turnTabIds.add(reqTab.id);
+          else if (reqTabId) turnTabIds.add(reqTabId);
+          const cursorAct =
+            tc.name === "web_search" || tc.name === "tab_search"
+              ? "searching"
+              : tc.name === "tab_type" || tc.name === "tab_edit_text"
+                ? "typing"
+                : tc.name === "tab_read" || tc.name === "tab_snapshot" || tc.name === "tab_screenshot" || tc.name === "fetch_content"
+                  ? "reading"
+                  : tc.name === "tab_click" || tc.name === "tab_select" || tc.name === "tab_check"
+                    ? "clicking"
+                    : "idle";
+          this.tabPool.setCompanionActivity?.(cursorAct, reqTabId);
+          this.updateMessageTabPreviewState(assistantMsg, reqTab, {
+            ...(reqUrl ? { url: reqUrl } : {}),
+            statusText: this.formatTabPreviewActionLabel(tc.name),
+            clearScreenshot: tc.name === "tab_open" || tc.name === "tab_navigate",
+          });
+          this.publish();
+        }
         const isTakeoverTool =
           tc.name === "tab_request_takeover" ||
           tc.name === "tab_request_sign_in" ||
@@ -1072,6 +1887,52 @@ export class AiAgentLoop {
               priorText: modelReply.text,
               priorHandoff: handedOffToTask,
               flattenPresentationOnRetry: toolProgress.rejected(tc.name),
+              onSubagentsUpdated: (branches) => {
+                const batchId = branches[0]?.batchId || tc.id;
+                const incoming = branches.map((b) => ({
+                  ...b,
+                  batchId: b.batchId ?? batchId,
+                }));
+                const prev = assistantMsg.subagents ?? [];
+                const next: SubagentRunView[] = [];
+                let inserted = false;
+                for (const item of prev) {
+                  if (item.batchId === batchId) {
+                    if (!inserted) {
+                      next.push(...incoming);
+                      inserted = true;
+                    }
+                  } else {
+                    next.push(item);
+                  }
+                }
+                if (!inserted) {
+                  next.push(...incoming);
+                }
+                assistantMsg.subagents = next;
+                const workerPreviewTargets = incoming.filter((b) => b.screenshotDataUrl || b.tabId || b.tabUrl);
+                if (workerPreviewTargets.length > 0) {
+                  workedOnTabInTurn = true;
+                  for (const worker of workerPreviewTargets) {
+                    const wTab = worker.tabId
+                      ? this.resolveTabSafely(worker.tabId)
+                      : undefined;
+                    const existingShot = worker.screenshotDataUrl?.replace(
+                      /^data:image\/jpeg;base64,/,
+                      "",
+                    );
+                    this.updateMessageTabPreviewState(assistantMsg, wTab, {
+                      ...(worker.tabUrl ? { url: worker.tabUrl } : {}),
+                      ...(worker.tabTitle ? { title: worker.tabTitle } : {}),
+                      ...(worker.status === "running"
+                        ? { statusText: worker.activeAction || "Working on background tab" }
+                        : {}),
+                      ...(existingShot ? { screenshotBase64: existingShot } : {}),
+                    });
+                  }
+                }
+                this.publish();
+              },
               onDeliverMessage: (delivery) => {
                 if (delivery.text) {
                   assistantMsg.text = delivery.text;
@@ -1083,6 +1944,10 @@ export class AiAgentLoop {
                     createdAt: Date.now(),
                   });
                 }
+                if (delivery.presentation && typeof delivery.presentation === "object") {
+                  assistantMsg.presentation = delivery.presentation as GenerativePresentation;
+                }
+                this.publish();
                 if (delivery.intent === "final") {
                   deliveredFinalMessage = true;
                   this.coordinatorGuard.markReplied();
@@ -1132,9 +1997,70 @@ export class AiAgentLoop {
         toolLogs[i].status = out.isError ? "error" : "complete";
         toolLogs[i].output = out.output.slice(0, 600);
         toolLogs[i].finishedAt = Date.now();
+        if (!out.isError) {
+          this.recordCreatedFileFromToolOutput(assistantMsg, tc.name, out.output);
+        }
+        if (tc.name === "tab_open" && !out.isError) {
+          const openedMatch = /^Opened tab ([^\s]+) at /i.exec(out.output);
+          if (openedMatch?.[1]) {
+            focusTabId = openedMatch[1];
+            turnTabIds.add(openedMatch[1]);
+            const openedTab = this.resolveTabSafely(openedMatch[1]);
+            this.updateMessageTabPreviewState(assistantMsg, openedTab, {
+              ...(typeof tc.input?.url === "string" ? { url: tc.input.url.trim() } : {}),
+              statusText: "Reading a background tab",
+            });
+            await Promise.race([
+              this.refreshLiveTabPreviewAsync(openedMatch[1], this.sessionId, signal, assistantMsg),
+              new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+            ]).catch(() => {});
+          }
+        }
         if (out.screenshotBase64) {
           latestShot = out.screenshotBase64;
-          assistantMsg.screenshotPreview = `data:image/jpeg;base64,${out.screenshotBase64}`;
+          const shotTabId =
+            typeof tc.input?.tabId === "string" && tc.input.tabId.trim()
+              ? tc.input.tabId.trim()
+              : focusTabId;
+          const shotTab = this.resolveTabSafely(shotTabId);
+          this.updateLiveTabPreview(shotTab, out.screenshotBase64, assistantMsg);
+        } else if (
+          !out.isError &&
+          !skipPreviewCalls.has(tc) &&
+          [
+            "tab_navigate",
+            "tab_focus",
+            "tab_click",
+            "tab_hover",
+            "tab_type",
+            "tab_edit_text",
+            "tab_select",
+            "tab_check",
+            "tab_uncheck",
+            "tab_drag",
+            "tab_scroll",
+            "tab_press_key",
+            "tab_press",
+            "tab_back",
+            "tab_forward",
+            "tab_reload",
+            "tab_read",
+            "tab_snapshot",
+            "tab_diff",
+            "tab_run",
+            "run_workflow_script",
+          ].includes(tc.name)
+        ) {
+          const previewTabId =
+            typeof tc.input?.tabId === "string" && tc.input.tabId.trim()
+              ? tc.input.tabId.trim()
+              : focusTabId ?? undefined;
+          if (previewTabId) turnTabIds.add(previewTabId);
+          const previewTimeoutMs = hasMultipleToolCalls ? 350 : 850;
+          await Promise.race([
+            this.refreshLiveTabPreviewAsync(previewTabId, this.sessionId, signal, assistantMsg),
+            new Promise<void>((resolve) => setTimeout(resolve, previewTimeoutMs)),
+          ]).catch(() => {});
         }
         this.publish();
 
@@ -1150,22 +2076,99 @@ export class AiAgentLoop {
         };
       };
 
+      const hasMultipleToolCalls = modelReply.toolCalls.length > 1;
       const hasCoordinatorTaskCall = modelReply.toolCalls.some((tc) => tc.name === "task");
-      if (hasCoordinatorTaskCall || modelReply.toolCalls.length === 1) {
-        for (let i = 0; i < modelReply.toolCalls.length; i++) {
-          resultsForModel.push(await executeSingleCall(i));
-        }
-      } else {
-        const parallelResults = await Promise.all(
-          modelReply.toolCalls.map((_tc, i) => executeSingleCall(i)),
-        );
-        resultsForModel.push(...parallelResults);
+      const lanePlan = planToolCallExecutionLanes(modelReply.toolCalls, focusTabId);
+      const skipPreviewCalls = new WeakSet<(typeof modelReply.toolCalls)[number]>();
+      for (const idx of lanePlan.skipPreviewIndices) {
+        skipPreviewCalls.add(modelReply.toolCalls[idx]!);
       }
+
+      const executeOrderedIndices = async (
+        indices: number[],
+        orderedResults: Array<(typeof resultsForModel)[number]>,
+      ) => {
+        const failedTabLanes = new Set<string>();
+        for (const idx of indices) {
+          const tc = modelReply.toolCalls[idx]!;
+          const lane = lanePlan.callLanes[idx]!;
+          if (lane.startsWith("tab:") && failedTabLanes.has(lane) && MUTATING_TAB_STEPS.has(tc.name)) {
+            orderedResults[idx] = {
+              id: tc.id,
+              name: tc.name,
+              output: "Skipped: preceding UI step on this tab failed.",
+              isError: true,
+            };
+            continue;
+          }
+          const res = await executeSingleCall(idx);
+          if (res.isError && lane.startsWith("tab:") && MUTATING_TAB_STEPS.has(tc.name)) {
+            failedTabLanes.add(lane);
+          }
+          orderedResults[idx] = res;
+        }
+      };
+
+      const orderedResults = new Array<(typeof resultsForModel)[number]>(
+        modelReply.toolCalls.length,
+      );
+      if (hasCoordinatorTaskCall || modelReply.toolCalls.length === 1) {
+        await executeOrderedIndices(
+          modelReply.toolCalls.map((_tc, idx) => idx),
+          orderedResults,
+        );
+      } else {
+        await Promise.all(
+          lanePlan.lanes.map((indices) => executeOrderedIndices(indices, orderedResults)),
+        );
+      }
+      resultsForModel.push(...orderedResults);
 
       if (toolProgress.stopped(batchOutcomes)) {
         const breakerErr = toolProgress.failure(redactSensitiveUrlParams);
         if (breakerErr) {
           throw breakerErr;
+        }
+      }
+
+      lastStepRanTabTool = modelReply.toolCalls.some((tc) =>
+        [
+          "tab_read",
+          "tab_diff",
+          "tab_click",
+          "tab_type",
+          "tab_edit_text",
+          "tab_select",
+          "tab_scroll",
+          "tab_run",
+          "tab_navigate",
+          "tab_open",
+          "run_workflow_script",
+        ].includes(tc.name),
+      );
+      for (const tc of modelReply.toolCalls) {
+        if (["tab_click", "tab_type", "tab_select", "tab_edit_text"].includes(tc.name)) {
+          const targetHost = (() => {
+            const id = typeof tc.input?.tabId === "string" ? tc.input.tabId : focusTabId;
+            const rawUrl = id ? this.tabPool.getTab(id)?.currentUrl : "";
+            try {
+              return rawUrl ? new URL(rawUrl).hostname : "page";
+            } catch {
+              return "page";
+            }
+          })();
+          const key = `${targetHost}:${tc.name}`;
+          const nextCount = (repetitionCounts.get(key) ?? 0) + 1;
+          repetitionCounts.set(key, nextCount);
+          if (
+            nextCount >= 3 &&
+            !modelReply.toolCalls.some(
+              (x) => x.name === "tab_run" || x.name === "save_workflow_script",
+            )
+          ) {
+            pendingRepetitionHint =
+              `You have repeated "${tc.name}" ${nextCount} times on ${targetHost}. Switch to a single fast \`tab_run\` loop (and persist it with \`save_workflow_script\` + \`run_workflow_script\`) to complete all remaining items/questions in one go.`;
+          }
         }
       }
 
@@ -1194,6 +2197,10 @@ export class AiAgentLoop {
 
       this.persistConversationCheckpoint(scratchConversation);
     }
+    } finally {
+      this.clearLongTaskCheckIn();
+      this.publish();
+    }
     if (scratchConversation.length > 0) {
       this.persistConversationCheckpoint(scratchConversation);
     }
@@ -1205,6 +2212,78 @@ export class AiAgentLoop {
    * gets its own incremental cache breakpoint; Layer 3 (`dynamicSystemSuffix`) holds
    * per-turn volatile browser state (`<browser_context>`, `<active_tab>`, rate notices).
    */
+  private async collectMcpSnapshot(): Promise<{
+    turnTools: AgentToolDefinition[];
+    mcpServers?: PromptContextInput["mcpServers"];
+    connectedApps?: PromptContextInput["connectedApps"];
+  }> {
+    if (!this.integrations?.listConnections) {
+      return { turnTools: AGENT_TOOL_DEFINITIONS };
+    }
+    const connections = await this.integrations.listConnections().catch(() => []);
+    if (!connections.length) {
+      return { turnTools: AGENT_TOOL_DEFINITIONS };
+    }
+
+    const hydratedEntries = await Promise.all(
+      connections.map(async (conn) => {
+        let cached = this.integrations?.getCachedTools?.(conn.id) ?? [];
+        if (
+          cached.length === 0 &&
+          conn.status !== "error" &&
+          !this.hydratedMcpServers.has(conn.id) &&
+          this.integrations?.listTools
+        ) {
+          let hydrateTimer: ReturnType<typeof setTimeout> | undefined;
+          let timedOut = false;
+          const fetched = await Promise.race([
+            this.integrations.listTools(conn.id).catch(() => null),
+            new Promise<null>((resolve) => {
+              hydrateTimer = setTimeout(() => {
+                timedOut = true;
+                resolve(null);
+              }, 2_500);
+            }),
+          ]);
+          if (hydrateTimer) clearTimeout(hydrateTimer);
+          if (Array.isArray(fetched)) {
+            this.hydratedMcpServers.add(conn.id);
+            cached = fetched;
+          } else if (!timedOut) {
+            this.hydratedMcpServers.add(conn.id);
+          }
+        }
+
+        const ns = conn.name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+        const server = {
+          name: conn.name,
+          accountName: conn.id,
+          tools: cached.map((t) => ({
+            name: `mcp__${ns}__${t.name}`,
+            description: t.description,
+          })),
+        };
+        const hasWrite = cached.some((t) => !t.readOnly);
+        const app = {
+          slug: conn.id,
+          name: conn.name,
+          status: conn.status,
+          access: hasWrite ? (["read", "write"] as Array<"read" | "write">) : (["read"] as Array<"read" | "write">),
+        };
+        return { server, app };
+      }),
+    );
+
+    const mcpServers = hydratedEntries.map((entry) => entry.server);
+    const connectedApps = hydratedEntries.map((entry) => entry.app);
+
+    return {
+      turnTools: [...AGENT_TOOL_DEFINITIONS, ...EXTERNAL_MCP_TOOL_DEFINITIONS],
+      mcpServers,
+      connectedApps,
+    };
+  }
+
   private async buildPromptContext(
     tabId: string | null,
     signal?: AbortSignal,
@@ -1212,6 +2291,8 @@ export class AiAgentLoop {
     opts?: {
       prompt?: string;
       step?: number;
+      skipTabPreRead?: boolean;
+      repetitionHint?: string;
       taskContext?: PromptContextInput["taskContext"];
       background?: boolean;
       scheduleCache?: "short" | "long";
@@ -1224,6 +2305,7 @@ export class AiAgentLoop {
     ownerContextText: string;
     dynamicSystemSuffix: string;
     activeScreenshotBase64?: string;
+    turnTools: AgentToolDefinition[];
     stableCache?: { owner?: string; stable?: string[] };
     moveOwnerFirst?: boolean;
     commitMemory?: () => void;
@@ -1239,24 +2321,46 @@ export class AiAgentLoop {
 
     const stepNum = opts?.step ?? 0;
     const rawPrompt = opts?.prompt ?? "";
-    let taskEntries: PromptTaskEntry[] = [];
-    if (this.tasks?.read) {
-      const records = await this.tasks.read().catch(() => []);
-      taskEntries = records.map((t) => ({
-        id: t.id,
-        title: t.title,
-        status: t.status,
-        result: t.result,
-        updatedAt: new Date().toISOString(),
-        closedAt: t.state !== "open" ? new Date().toISOString() : null,
-      }));
-    }
+    const skipScreenshotForCasualTurn =
+      (stepNum === 0 && !opts?.scheduleCache && isCasualConversationPrompt(rawPrompt)) ||
+      Boolean(opts?.skipTabPreRead);
 
-    let resolvedBrief = opts?.memoryBrief;
-    if (!resolvedBrief && this.recallMemory && stepNum === 0 && rawPrompt.trim()) {
-      resolvedBrief =
-        (await this.recallMemory(rawPrompt, this.sessionId, signal).catch(() => null)) ?? undefined;
-    }
+    const activeTabForRead = (() => {
+      if (skipScreenshotForCasualTurn || !tabId || !this.getSettings().ai.includeActiveTabScreenshot) {
+        return null;
+      }
+      const candidate = this.tabPool.getTab(tabId);
+      if (
+        candidate &&
+        !candidate.isInternalPage() &&
+        candidate.pageControl.kind === "agent" &&
+        !this.keepOutStore?.isBlocked(candidate.currentUrl)
+      ) {
+        return candidate;
+      }
+      return null;
+    })();
+    const activeTabUrl = tabId ? this.tabPool.getTab(tabId)?.currentUrl : undefined;
+
+    const [taskRecords, recalledBrief, mcpSnap, activeRead] = await Promise.all([
+      this.tasks?.read ? this.tasks.read().catch(() => []) : Promise.resolve([]),
+      !opts?.memoryBrief && this.recallMemory && stepNum === 0 && rawPrompt.trim() && !skipScreenshotForCasualTurn
+        ? this.recallMemory(rawPrompt, this.sessionId, signal).catch(() => null)
+        : Promise.resolve(null),
+      this.collectMcpSnapshot(),
+      activeTabForRead ? activeTabForRead.agentDOM.readPage(true, signal).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const taskEntries: PromptTaskEntry[] = taskRecords.map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      result: t.result,
+      updatedAt: new Date().toISOString(),
+      closedAt: t.state !== "open" ? new Date().toISOString() : null,
+    }));
+
+    const resolvedBrief = opts?.memoryBrief ?? recalledBrief ?? undefined;
     const preparedMemory = resolvedBrief
       ? this.preparePromptMemory(resolvedBrief, "reuse")
       : undefined;
@@ -1281,6 +2385,9 @@ export class AiAgentLoop {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       tasks: taskEntries,
       memoryBrief: preparedMemory?.brief,
+      mcpServers: mcpSnap.mcpServers,
+      connectedApps: mcpSnap.connectedApps,
+      learnedSkills: this.workflowScripts.forPromptContext(activeTabUrl),
       proactivity: opts?.proactivity,
       history: historyItems,
     };
@@ -1312,13 +2419,17 @@ export class AiAgentLoop {
       moveOwnerFirst = Boolean(layer2Owner);
     }
 
-    const tabs = this.tabPool.listTabs().map((t) => {
-      const s = t.getSnapshot();
-      return `- ${t.id}${t.id === tabId ? " [ACTIVE]" : ""}: "${s.title}" | ${redactSensitiveUrlParams(s.url)} | mode=${s.effectiveMode}`;
-    });
+    const tabs = this.tabPool
+      .listTabs()
+      .filter((t) => !this.keepOutStore?.isBlocked(t.getSnapshot().url))
+      .map((t) => {
+        const s = t.getSnapshot();
+        return `- ${t.id}${t.id === tabId ? " [ACTIVE]" : ""}: "${s.title}" | ${redactSensitiveUrlParams(s.url)} | mode=${s.effectiveMode}`;
+      });
 
     const dynamicParts = [
       ...(requestEnvelopeText ? [requestEnvelopeText] : []),
+      ...(opts?.repetitionHint ? [`<efficiency_hint>${opts.repetitionHint}</efficiency_hint>`] : []),
       `<browser_context>`,
       `Current local time: ${nowIso}`,
       `Open tabs:\n${tabs.join("\n")}`,
@@ -1329,19 +2440,13 @@ export class AiAgentLoop {
     if (rateXml) dynamicParts.push(rateXml);
 
     let activeScreenshotBase64: string | undefined;
-    if (tabId && this.getSettings().ai.includeActiveTabScreenshot) {
-      const tab = this.tabPool.getTab(tabId);
-      if (tab && !tab.isInternalPage() && tab.pageControl.kind === "agent") {
-        const read = await tab.agentDOM.readPage(true, signal).catch(() => null);
-        if (read) {
-          activeScreenshotBase64 = read.screenshotBase64;
-          dynamicParts.push(
-            `<active_tab tabId="${tab.id}" url="${redactSensitiveUrlParams(read.url)}">\n` +
-              wrapUntrusted("focused_element", JSON.stringify(read.focusedElement ?? null)) +
-              `\n</active_tab>`,
-          );
-        }
-      }
+    if (activeTabForRead && activeRead) {
+      activeScreenshotBase64 = activeRead.screenshotBase64;
+      dynamicParts.push(
+        `<active_tab tabId="${activeTabForRead.id}" url="${redactSensitiveUrlParams(activeRead.url)}">\n` +
+          wrapUntrusted("focused_element", JSON.stringify(activeRead.focusedElement ?? null)) +
+          `\n</active_tab>`,
+      );
     }
 
     return {
@@ -1349,6 +2454,7 @@ export class AiAgentLoop {
       ownerContextText: layer2Owner,
       dynamicSystemSuffix: dynamicParts.join("\n"),
       activeScreenshotBase64,
+      turnTools: mcpSnap.turnTools,
       stableCache,
       moveOwnerFirst,
       commitMemory: preparedMemory?.commit,
@@ -1459,12 +2565,14 @@ export class AiAgentLoop {
     turns: ConversationTurn[],
     signal: AbortSignal,
     callbacks?: {
+      tools?: AgentToolDefinition[];
       onTextDelta?: (accumulatedText: string, delta: string) => void;
       onThinkingDelta?: (accumulatedThinking: string, delta: string) => void;
       stableCache?: { owner?: string; stable?: string[] };
       moveOwnerFirst?: boolean;
     },
   ): Promise<ModelTurnResponse> {
+    const activeTools = callbacks?.tools ?? AGENT_TOOL_DEFINITIONS;
     const startedAt = new Date().toISOString();
     const needsImages = turns.some((t) => Boolean(t.screenshotBase64));
     const fullSystem = [systemText, ownerContextText, dynamicSystemSuffix].filter(Boolean).join("\n");
@@ -1516,7 +2624,7 @@ export class AiAgentLoop {
           stableCache: callbacks?.stableCache,
           moveOwnerFirst: callbacks?.moveOwnerFirst,
           turns,
-          tools: AGENT_TOOL_DEFINITIONS,
+          tools: activeTools,
           signal: attemptSignal,
         });
       },
@@ -1545,7 +2653,7 @@ export class AiAgentLoop {
           startedAt,
           endedAt: new Date().toISOString(),
           messages: turns,
-          tools: AGENT_TOOL_DEFINITIONS.map((t) => t.name),
+          tools: activeTools.map((t) => t.name),
           output: { text: result.text, toolCalls: result.toolCalls },
           usage: {
             inputTokens: result.usage?.inputTokens ?? 0,
@@ -1573,7 +2681,7 @@ export class AiAgentLoop {
           startedAt,
           endedAt: new Date().toISOString(),
           messages: turns,
-          tools: AGENT_TOOL_DEFINITIONS.map((t) => t.name),
+          tools: activeTools.map((t) => t.name),
           output: null,
           error: err instanceof Error ? err.message : String(err),
           usage: {
@@ -1594,6 +2702,490 @@ export class AiAgentLoop {
       }
       throw err;
     }
+  }
+
+  private async runDelegatedSubagents(req: {
+    sessionId: string;
+    turnId?: string;
+    threadId?: string;
+    toolCallId?: string;
+    tasks: Array<{
+      role: string;
+      goal: string;
+      tabId?: string;
+      readOnly?: boolean;
+      maxSteps?: number;
+    }>;
+    mode: "parallel" | "sequential";
+    closeTabsOnComplete?: boolean;
+    onUpdate?: (branches: SubagentRunView[]) => void;
+    signal?: AbortSignal;
+  }): Promise<Array<{ role: string; ok: boolean; result: string; stepsUsed: number; tabIds?: string[] }>> {
+    const batchId = req.toolCallId || `batch-${crypto.randomUUID().slice(0, 8)}`;
+    const branches: SubagentRunView[] = req.tasks.map((task) => {
+      const color = SUBAGENT_ACCENT_COLORS[this.subagentColorSeq % SUBAGENT_ACCENT_COLORS.length]!;
+      this.subagentColorSeq += 1;
+      const initialTab = task.tabId ? this.resolveTabSafely(task.tabId) : undefined;
+      const initialSnap = initialTab?.getSnapshot();
+      const initialSafeUrl = initialSnap?.url ? redactSensitiveUrlParams(initialSnap.url) : undefined;
+      return {
+        id: `sub-${crypto.randomUUID().slice(0, 8)}`,
+        batchId,
+        role: task.role,
+        objective: task.goal,
+        introText: `I'll start a subagent "${task.goal}"`,
+        status: "running",
+        stepsUsed: 0,
+        maxSteps: Math.max(4, Math.min(20, task.maxSteps ?? 14)),
+        activeAction: "Starting isolated worker...",
+        toolCalls: [],
+        color,
+        ...(task.readOnly ? { readOnly: true } : {}),
+        ...(task.tabId
+          ? {
+              tabId: task.tabId,
+              ...(initialSafeUrl ? { tabUrl: initialSafeUrl } : {}),
+              ...(initialSnap?.title ? { tabTitle: initialSnap.title } : {}),
+              ...(initialSnap?.faviconUrl ? { tabFaviconUrl: initialSnap.faviconUrl } : {}),
+              workingTabs: [
+                {
+                  tabId: task.tabId,
+                  ...(initialSafeUrl ? { url: initialSafeUrl } : {}),
+                  ...(initialSnap?.title ? { title: initialSnap.title } : {}),
+                  ...(initialSnap?.faviconUrl ? { faviconUrl: initialSnap.faviconUrl } : {}),
+                },
+              ],
+            }
+          : {}),
+        startedAt: Date.now(),
+      };
+    });
+
+    const emitUpdate = () => {
+      try {
+        req.onUpdate?.(
+          branches.map((b) => ({
+            ...b,
+            toolCalls: b.toolCalls ? b.toolCalls.map((tc) => ({ ...tc })) : undefined,
+            workingTabs: b.workingTabs ? b.workingTabs.map((wt) => ({ ...wt })) : undefined,
+          })),
+        );
+      } catch {
+        // Ignore publish failures
+      }
+    };
+    emitUpdate();
+
+    const ai = this.getSettings().ai;
+    const workerModel = ai.fastModel?.trim() || ai.model;
+    const spec = resolveModelSpec({ ...ai, model: workerModel });
+    const workerAi: AiProviderConfig = {
+      ...ai,
+      model: workerModel,
+      effort: lighterEffort(spec.efforts, ai.effort ?? "medium", "delegate"),
+    };
+    const workerSessionPrefix = `${req.sessionId}::subagent`;
+    const rootThreadId = req.threadId ?? req.sessionId;
+
+    const recordWorkingTab = (branch: SubagentRunView, tabId: string | undefined) => {
+      if (!tabId) return undefined;
+      const tab = this.resolveTabSafely(tabId);
+      const snap = tab?.getSnapshot();
+      const rawUrl = snap?.url ?? tab?.currentUrl;
+      if (rawUrl && this.keepOutStore?.isBlocked(rawUrl)) return undefined;
+      const safeUrl = rawUrl ? redactSensitiveUrlParams(rawUrl) : undefined;
+      branch.tabId = tabId;
+      if (safeUrl) branch.tabUrl = safeUrl;
+      if (snap?.title) branch.tabTitle = snap.title;
+      if (snap?.faviconUrl) branch.tabFaviconUrl = snap.faviconUrl;
+      const existing = branch.workingTabs ?? [];
+      const nextEntry = {
+        tabId,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        ...(snap?.title ? { title: snap.title } : {}),
+        ...(snap?.faviconUrl ? { faviconUrl: snap.faviconUrl } : {}),
+      };
+      const idx = existing.findIndex((item) => item.tabId === tabId);
+      if (idx >= 0) {
+        const updated = [...existing];
+        updated[idx] = { ...updated[idx], ...nextEntry };
+        branch.workingTabs = updated;
+      } else {
+        branch.workingTabs = [...existing, nextEntry];
+      }
+      return tab;
+    };
+
+    const refreshWorkerScreenshot = async (
+      branch: SubagentRunView,
+      tabId: string | undefined,
+      workerSignal: AbortSignal,
+    ) => {
+      if (!tabId || workerSignal.aborted) return;
+      const tab = this.resolveTabSafely(tabId);
+      if (!tab || tab.isInternalPage()) return;
+      if (this.keepOutStore?.isBlocked(tab.currentUrl)) return;
+      try {
+        const shot = await Promise.race([
+          tab.agentDOM.captureScreenshotWithHiddenFallback?.(workerSignal) ?? Promise.resolve(null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+        if (!shot?.base64 || workerSignal.aborted) return;
+        branch.screenshotDataUrl = `data:image/jpeg;base64,${shot.base64}`;
+        branch.screenshotUpdatedAt = Date.now();
+        recordWorkingTab(branch, tabId);
+        emitUpdate();
+      } catch {
+        // Non-fatal background screenshot skip
+      }
+    };
+
+    const runOne = async (
+      idx: number,
+    ): Promise<{ role: string; ok: boolean; result: string; stepsUsed: number; tabIds?: string[] }> => {
+      const task = req.tasks[idx]!;
+      const branch = branches[idx]!;
+      const maxStepsPerWorker = branch.maxSteps;
+      const workerSessionId = `${workerSessionPrefix}:${branch.id}`;
+      const workerAbort = new AbortController();
+      this.subagentAborts.set(branch.id, workerAbort);
+
+      const onOuterAbort = () => {
+        workerAbort.abort(req.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      if (req.signal?.aborted) {
+        onOuterAbort();
+      } else {
+        req.signal?.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      const workerSignal = workerAbort.signal;
+
+      const openedTabIds = new Set<string>();
+      const touchedTabIds = new Set<string>();
+      let delegatedTabWasHeldByParent = false;
+      if (task.tabId) {
+        touchedTabIds.add(task.tabId);
+        const existingTab = this.resolveTabSafely(task.tabId);
+        if (existingTab?.pageControl.kind === "agent" && existingTab.pageControl.agentId === req.sessionId) {
+          delegatedTabWasHeldByParent = true;
+          this.toolExecutor.setSubagentTabDelegation?.(task.tabId, workerSessionId);
+          existingTab.releaseAgentDrive?.();
+          existingTab.driveForAgent?.(workerSessionId, workerSessionId);
+        } else {
+          this.toolExecutor.setSubagentTabDelegation?.(task.tabId, workerSessionId);
+        }
+        await refreshWorkerScreenshot(branch, task.tabId, workerSignal);
+      }
+
+      const mcpSnap = await this.collectMcpSnapshot().catch(() => ({
+        turnTools: AGENT_TOOL_DEFINITIONS,
+        mcpServers: undefined,
+        connectedApps: undefined,
+      }));
+      const coordinatorExcluded = new Set(["delegate_subagents", "send_message", "task"]);
+      const allTools = mcpSnap.turnTools.filter((t) => !coordinatorExcluded.has(t.name));
+      const allowedTools = task.readOnly
+        ? allTools.filter((t) =>
+            [
+              "tab_list",
+              "tab_read",
+              "tab_diff",
+              "tab_screenshot",
+              "tab_read_markdown",
+              "tab_find_by_text",
+              "tab_scroll",
+              "tab_wait",
+              "web_search",
+              "fetch_content",
+              "external_mcp_servers",
+              "external_mcp_tools",
+              "external_mcp_call",
+              "list_workflow_scripts",
+            ].includes(t.name),
+          )
+        : allTools;
+
+      const workerSystem = [
+        `You are an isolated Browzzer subagent assigned role "${task.role}" (worker session "${branch.id}").`,
+        `Work strictly on your own isolated tabs or MCP tools. Never modify, click, or close tabs labeled [sibling-isolated] or [parent] in tab_list.`,
+        task.tabId
+          ? `Assigned tabId: ${task.tabId}. Start by reading or snapshotting it.`
+          : task.readOnly
+            ? `Use web_search, fetch_content, MCP tools, or read-only tab tools without mutating state.`
+            : `If you need to browse a site, call tab_open (opens an isolated background tab without stealing focus), then use tab_read, tab_screenshot, tab_click, tab_type, tab_scroll, tab_wait, or tab_run on that tabId.`,
+        `When done, respond cleanly with concise verified facts only.`,
+        ...(mcpSnap.mcpServers?.length
+          ? [
+              `External MCP services available:\n${mcpSnap.mcpServers
+                .map((s) => `- ${s.name}: ${s.tools.map((t) => t.name).slice(0, 12).join(", ")}`)
+                .join("\n")}`,
+            ]
+          : []),
+      ].join("\n\n");
+
+      const turns: ConversationTurn[] = [
+        {
+          role: "user",
+          text: `${task.goal}${task.tabId ? `\nFocus tabId: ${task.tabId}` : ""}`,
+        },
+      ];
+
+      const workerProgress = createToolProgress(5);
+      let stepsUsed = 0;
+
+      try {
+        for (let step = 0; step < maxStepsPerWorker; step += 1) {
+          workerSignal.throwIfAborted();
+          stepsUsed = step + 1;
+          branch.stepsUsed = stepsUsed;
+          branch.activeAction =
+            step === 0 ? `Starting "${task.role}"` : `Thinking · Step ${stepsUsed}/${maxStepsPerWorker}`;
+          emitUpdate();
+
+          const reply = await this.callProvider(
+            workerAi,
+            workerSystem,
+            undefined,
+            undefined,
+            turns,
+            workerSignal,
+            { tools: allowedTools },
+          );
+
+          if (!reply.toolCalls.length) {
+            const finalText = (reply.text || "(Completed with no extra text)").trim();
+            branch.status = "complete";
+            branch.activeAction = undefined;
+            branch.resultSummary = finalText.slice(0, 800);
+            branch.finishedAt = Date.now();
+            emitUpdate();
+            return {
+              role: task.role,
+              ok: true,
+              result: finalText,
+              stepsUsed,
+              tabIds: [...touchedTabIds],
+            };
+          }
+
+          turns.push({
+            role: "assistant",
+            text: reply.text,
+            provider: reply.provider,
+            model: reply.model,
+            toolCalls: reply.toolCalls,
+            rawGeminiParts: reply.rawGeminiParts,
+          });
+
+          const stepCalls: ToolCallLog[] = reply.toolCalls.map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            input: tc.input,
+            status: "running",
+            startedAt: Date.now(),
+          }));
+          branch.toolCalls = [...(branch.toolCalls ?? []), ...stepCalls];
+          branch.activeAction = reply.toolCalls.map((tc) => tc.name).join(", ");
+          emitUpdate();
+
+          const stepAdmissions = new StepAdmissions();
+          let latestWorkerShot: string | undefined;
+          const workerOutcomes: ToolBatchOutcome[] = [];
+          const screenshotRefreshTabIds = new Set<string>();
+
+          const toolResults = await Promise.all(
+            reply.toolCalls.map(async (tc, cIdx) => {
+              let out: { output: string; isError?: boolean; screenshotBase64?: string };
+              try {
+                out = await stepAdmissions.run(async (admittedSignal) =>
+                  this.toolExecutor.execute({
+                    toolCallId: tc.id,
+                    sessionId: workerSessionId,
+                    name: tc.name,
+                    input: tc.input,
+                    turnId: req.turnId,
+                    threadId: rootThreadId,
+                    signal: admittedSignal,
+                  }),
+                );
+              } catch (err) {
+                if (err instanceof AdmissionPausedError) {
+                  out = { output: err.message, isError: true };
+                } else {
+                  throw err;
+                }
+              }
+
+              workerOutcomes.push({
+                name: tc.name,
+                ...(out.isError ? { error: out.output } : {}),
+              });
+
+              stepCalls[cIdx]!.status = out.isError ? "error" : "complete";
+              stepCalls[cIdx]!.output = out.output.slice(0, 400);
+              stepCalls[cIdx]!.finishedAt = Date.now();
+
+              let detectedTabId =
+                typeof tc.input?.tabId === "string" && tc.input.tabId.trim()
+                  ? tc.input.tabId.trim()
+                  : undefined;
+              if (!detectedTabId && tc.name === "tab_open" && !out.isError) {
+                const match = /^Opened tab ([^\s]+) at /i.exec(out.output);
+                if (match?.[1]) {
+                  detectedTabId = match[1];
+                  openedTabIds.add(detectedTabId);
+                }
+              }
+              if (detectedTabId && SUBAGENT_TAB_TOOLS.has(tc.name)) {
+                touchedTabIds.add(detectedTabId);
+                recordWorkingTab(branch, detectedTabId);
+              }
+
+              if (out.screenshotBase64) {
+                latestWorkerShot = out.screenshotBase64;
+                branch.screenshotDataUrl = `data:image/jpeg;base64,${out.screenshotBase64}`;
+                branch.screenshotUpdatedAt = Date.now();
+              } else if (!out.isError && detectedTabId && SUBAGENT_SCREENSHOT_REFRESH_TOOLS.has(tc.name)) {
+                screenshotRefreshTabIds.add(detectedTabId);
+              }
+
+              emitUpdate();
+              return {
+                id: tc.id,
+                name: tc.name,
+                output: out.output.slice(0, 16_000),
+                isError: out.isError,
+              };
+            }),
+          );
+
+          if (screenshotRefreshTabIds.size > 0 && !latestWorkerShot) {
+            await Promise.all(
+              [...screenshotRefreshTabIds].map((tid) => refreshWorkerScreenshot(branch, tid, workerSignal)),
+            );
+          }
+
+          turns.push({
+            role: "user",
+            text: "Subagent tool results attached.",
+            toolResults,
+            ...(latestWorkerShot ? { screenshotBase64: latestWorkerShot } : {}),
+          });
+
+          if (workerProgress.stopped(workerOutcomes)) {
+            const breakerErr = workerProgress.failure(redactSensitiveUrlParams);
+            const haltSummary =
+              breakerErr?.message || `Paused subagent after repeated tool failures.`;
+            branch.status = "error";
+            branch.activeAction = undefined;
+            branch.resultSummary = haltSummary;
+            branch.finishedAt = Date.now();
+            emitUpdate();
+            return {
+              role: task.role,
+              ok: false,
+              result: haltSummary,
+              stepsUsed,
+              tabIds: [...touchedTabIds],
+            };
+          }
+        }
+
+        // Synthesize final findings without invoking additional tools when step limit is reached
+        let synthText = `Reached ${maxStepsPerWorker}-step budget for "${task.role}".`;
+        try {
+          turns.push({
+            role: "user",
+            text: "Step budget reached. Summarize only the verified findings observed so far without calling further tools.",
+          });
+          const synthReply = await this.callProvider(
+            workerAi,
+            workerSystem,
+            undefined,
+            undefined,
+            turns,
+            workerSignal,
+            { tools: [] },
+          );
+          if (synthReply.text.trim()) {
+            synthText = synthReply.text.trim();
+          }
+        } catch {
+          // Retain clean cap fallback if final synthesis fails
+        }
+        branch.status = "complete";
+        branch.activeAction = undefined;
+        branch.resultSummary = synthText.slice(0, 800);
+        branch.finishedAt = Date.now();
+        emitUpdate();
+        return {
+          role: task.role,
+          ok: true,
+          result: synthText,
+          stepsUsed,
+          tabIds: [...touchedTabIds],
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err ?? "Subagent failed.");
+        branch.status = "error";
+        branch.activeAction = undefined;
+        branch.resultSummary = msg;
+        branch.finishedAt = Date.now();
+        emitUpdate();
+        return {
+          role: task.role,
+          ok: false,
+          result: msg,
+          stepsUsed,
+          tabIds: [...touchedTabIds],
+        };
+      } finally {
+        req.signal?.removeEventListener("abort", onOuterAbort);
+        this.subagentAborts.delete(branch.id);
+        if (task.tabId) {
+          this.toolExecutor.setSubagentTabDelegation?.(task.tabId, null);
+          const assignedTab = this.resolveTabSafely(task.tabId);
+          if (assignedTab && !assignedTab.isInternalPage()) {
+            const snapped = assignedTab.getSnapshot();
+            if (snapped.effectiveMode !== "takeover") {
+              if (delegatedTabWasHeldByParent) {
+                assignedTab.releaseAgentDrive?.();
+                assignedTab.driveForAgent?.(req.sessionId, req.sessionId);
+              } else if (assignedTab.pageControl.kind === "agent" && assignedTab.pageControl.agentId === workerSessionId) {
+                assignedTab.releaseAgentDrive?.();
+              }
+            }
+          }
+        }
+        for (const openedId of openedTabIds) {
+          const openedTab = this.resolveTabSafely(openedId);
+          if (!openedTab) continue;
+          const shouldClose =
+            req.closeTabsOnComplete === true || openedTab.currentUrl === "about:blank";
+          if (shouldClose) {
+            await this.tabPool.closeTab?.(openedId).catch(() => {});
+          } else if (openedTab.pageControl.kind === "agent" && openedTab.pageControl.agentId === workerSessionId) {
+            openedTab.releaseAgentDrive?.();
+          }
+        }
+        emitUpdate();
+      }
+    };
+
+    if (req.mode === "sequential") {
+      const results: Array<{
+        role: string;
+        ok: boolean;
+        result: string;
+        stepsUsed: number;
+        tabIds?: string[];
+      }> = [];
+      for (let i = 0; i < req.tasks.length; i += 1) {
+        results.push(await runOne(i));
+      }
+      return results;
+    }
+    return await Promise.all(req.tasks.map((_t, i) => runOne(i)));
   }
 
   private publish(): void {

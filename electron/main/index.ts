@@ -32,6 +32,7 @@ import {
   type SitePermissionKind,
 } from "../../shared/types";
 import { createBrowzzerApplication, createDesktopShellState, type DesktopShellState } from "./composition";
+import { ingestAttachmentPaths } from "./agent/attachments";
 import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine";
 import { AppUpdater } from "./browser/appUpdater";
 import { AutofillPopoverController, generateStrongPassword } from "./browser/autofillPopover";
@@ -65,6 +66,8 @@ import {
   clearAndRotateIncognitoSession,
   clearWorkspaceSessionData,
   copyWorkspacePartitionData,
+  createAgentNetworkRequestGuard,
+  createAgentResolvedIpGuard,
   ensureSessionHooks,
   flushTouchedWorkspaceSessions,
   getIncognitoSession,
@@ -86,8 +89,27 @@ import {
   type StudioAnnotationMark,
   type StudioDocKind,
 } from "./browser/documentStudio";
+import {
+  FileReaderRecentStore,
+  buildReaderUrl,
+  isReaderSupportedDocument,
+  loadReaderDocument,
+} from "./documents/filePreview";
+import {
+  generateDocxBuffer,
+  generateDocxFromBlocks,
+  generatePptxBuffer,
+  generateXlsxBuffer,
+  resolveSafeOutputFilePath,
+} from "./documents/officeFormats";
+import {
+  buildClipboardHandoffForGoogle,
+  uploadToGoogleDriveWorkspace,
+} from "./documents/googleWorkspaceSync";
 import { fetchSearchSuggestions } from "./browser/urlUtils";
 import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
+import { BrowserControlMcpServer } from "./mcp/browserControlServer";
+import { McpManager } from "./mcp/mcpManager";
 import { SmtcService } from "./smtc/smtcService";
 import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
 import { shouldUseStrictWebRtc } from "./network/leakGuard";
@@ -264,15 +286,113 @@ function createAppWindow(shellState: DesktopShellState): void {
   const dataDir = path.join(app.getPath("userData"), "browzzer-data");
   const ipc = new IpcGatekeeper();
   ipc.registerHandlers();
+  let runtimeVault: import("./ports/vault").VaultPort | null = null;
+  let isVpnActiveRef: () => boolean = () => false;
+  let activeAuthPopup: BrowserWindow | null = null;
+  const openMcpAuthPopup = async (authUrl: string, signal?: AbortSignal): Promise<void> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(authUrl);
+    } catch {
+      throw new Error("The MCP authorization server returned an invalid sign-in URL.");
+    }
+    const isLocal = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
+      throw new Error("The MCP sign-in URL must use HTTPS.");
+    }
+    if (activeAuthPopup && !activeAuthPopup.isDestroyed()) {
+      activeAuthPopup.close();
+      activeAuthPopup = null;
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      await shell.openExternal(authUrl);
+      return;
+    }
+    const popup = new BrowserWindow({
+      width: 540,
+      height: 740,
+      minWidth: 420,
+      minHeight: 540,
+      title: `Sign in — ${parsed.hostname} — Browzzer`,
+      parent: mainWindow,
+      autoHideMenuBar: true,
+      backgroundColor: "#111216",
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    activeAuthPopup = popup;
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+      if (activeAuthPopup === popup) activeAuthPopup = null;
+    };
+    const onAbort = () => {
+      cleanup();
+      if (!popup.isDestroyed()) popup.close();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    popup.webContents.setWindowOpenHandler(({ url: childUrl }) => {
+      try {
+        const u = new URL(childUrl);
+        if (u.protocol === "https:") {
+          void popup.loadURL(childUrl);
+        }
+      } catch {
+        // Ignore malformed popup targets
+      }
+      return { action: "deny" };
+    });
+    let callbackSeen = false;
+    popup.webContents.on("did-navigate", (_event, navUrl) => {
+      if (navUrl.startsWith("http://127.0.0.1:") && navUrl.includes("/oauth/callback")) {
+        callbackSeen = true;
+        setTimeout(() => {
+          if (!popup.isDestroyed()) popup.close();
+        }, 450);
+      }
+    });
+    popup.on("closed", () => {
+      cleanup();
+      if (!callbackSeen && !signal?.aborted) {
+        setTimeout(() => {
+          mcpManager?.cancelPendingOAuth();
+        }, 350);
+      }
+    });
+    await popup.loadURL(parsed.href);
+  };
+  const mcpManager = IS_INCOGNITO_PROCESS
+    ? undefined
+    : new McpManager({
+        getVault: () => {
+          if (!runtimeVault) throw new Error("The MCP credential vault is not ready.");
+          return runtimeVault;
+        },
+        openAuthorizationUrl: openMcpAuthPopup,
+        onStateChanged: () => {
+          void mcpManager?.listConnections()
+            .then((connections) => ipc.publishState("mcp.connections", { connections, updatedAt: Date.now() }))
+            .catch(() => {});
+        },
+      });
   const appRuntime = createBrowzzerApplication({
     dataDir,
     ephemeral: IS_INCOGNITO_PROCESS,
     initialSettings: shellState.incognitoBaselineSettings,
+    adapters: {
+      ...(mcpManager ? { integrations: mcpManager } : {}),
+      isVpnActive: () => isVpnActiveRef(),
+    },
     onUserRequestsChanged: (requests) => {
       ipc.publishState("chat.userRequests", { requests });
     },
   });
+  runtimeVault = appRuntime.vault;
   const { store, vault, docStudioStore, userRequests } = appRuntime;
+  const fileReaderRecentStore = new FileReaderRecentStore(app.getPath("userData"));
+  let browserControlMcpServer: BrowserControlMcpServer | null = null;
   shellState.activeRuntimeShutdown = () => appRuntime.shutdown(5_000);
 
   const smtc = new SmtcService({
@@ -436,11 +556,36 @@ function createAppWindow(shellState: DesktopShellState): void {
   });
 
   vpnManager.killSwitch.registerShellWebContents(uiView.webContents.id);
+  isVpnActiveRef = () => vpnManager.hasAnyActiveTunnel();
+  const blockedAgentRebindHosts = new Set<string>();
+  const getSessionVpnMode = (sesForReq: Electron.Session) => vpnManager.getVpnModeForSession(sesForReq);
   adblock.setKillSwitchGuard((sesForReq, details) =>
     vpnManager.killSwitch.shouldBlockRequest(sesForReq, details),
   );
+  adblock.setStrictNetworkGuard((_sesForReq, details) =>
+    appRuntime.keepOutStore.isStrictlyBlocked(details.url),
+  );
+  adblock.setAgentNetworkGuard(
+    createAgentNetworkRequestGuard({
+      getVpnMode: getSessionVpnMode,
+      isKeepOutBlocked: (u) => appRuntime.keepOutStore.isBlocked(u),
+      blockedHostsRegistry: blockedAgentRebindHosts,
+    }),
+  );
+  adblock.setAgentResolvedIpGuard(
+    createAgentResolvedIpGuard({
+      getVpnMode: getSessionVpnMode,
+      blockedHostsRegistry: blockedAgentRebindHosts,
+    }),
+  );
   adblock.setOnionLocationListener((wcId, onionUrl, pageUrl) => {
     tabPool?.setOnionLocationForWebContents(wcId, onionUrl, pageUrl);
+  });
+  adblock.setMainFrameStatusListener((wcId, statusCode, pageUrl) => {
+    tabPool?.setHttpStatusForWebContents(wcId, statusCode, pageUrl);
+  });
+  userRequests.setHandoffFramePublisher((packet) => {
+    ipc.publishState("handoff.frame", packet);
   });
   shellState.activeVpnShutdown = () => vpnManager.shutdownAll();
   shellState.activeVpnLoginHandler = (ev, authInfo, cb, callerSession) =>
@@ -1551,9 +1696,11 @@ function createAppWindow(shellState: DesktopShellState): void {
       { id: "act:nav-settings", title: "Open Settings", subtitle: "browzzer://settings", keywords: "preferences import", action: { kind: "open-url", url: "browzzer://settings" } },
       { id: "act:nav-bookmarks", title: "Open Bookmarks", subtitle: "browzzer://bookmarks", keywords: "favorites folders", action: { kind: "open-url", url: "browzzer://bookmarks" } },
       { id: "act:nav-downloads", title: "Open Downloads", subtitle: "Ctrl+J", keywords: "files", action: { kind: "open-url", url: "browzzer://downloads" } },
-      { id: "act:nav-tools", title: "Open Document Studio (Tools)", subtitle: "browzzer://tools", keywords: "pdf pptx docx markdown annotate summary studio tools", action: { kind: "open-url", url: "browzzer://tools" } },
+      { id: "act:nav-tools", title: "Open PDF Studio", subtitle: "browzzer://tools", keywords: "pdf annotate highlight summary studio tools", action: { kind: "open-url", url: "browzzer://tools" } },
+      { id: "act:nav-reader", title: "Open File & Markdown Reader", subtitle: "browzzer://reader", keywords: "md markdown docx pptx xlsx csv reader previewer", action: { kind: "open-url", url: "browzzer://reader" } },
       { id: "act:nav-extensions", title: "Open Extensions & Web Store", subtitle: "browzzer://extensions", keywords: "extensions crx plugins", action: { kind: "open-url", url: "browzzer://extensions" } },
       { id: "act:nav-apps", title: "Open Standalone Web Apps", subtitle: "browzzer://apps", keywords: "pwa standalone desktop app", action: { kind: "open-url", url: "browzzer://apps" } },
+      { id: "act:nav-external-apps", title: "Open External Apps & MCP Connectors", subtitle: "browzzer://external-apps", keywords: "external apps mcp oauth linear notion github gmail slack connectors", action: { kind: "open-url", url: "browzzer://external-apps" } },
       { id: "act:nav-history", title: "Open History & Data Usage", subtitle: "Ctrl+H", keywords: "visited cache storage disk data", action: { kind: "open-url", url: "browzzer://history" } },
       { id: "act:nav-passwords", title: "Open Password Vault", subtitle: "browzzer://passwords", keywords: "vault logins", action: { kind: "open-url", url: "browzzer://passwords" } },
       { id: "act:nav-browsetime", title: "Open Browse Time & Stats", subtitle: "browzzer://browsetime", keywords: "analytics time", action: { kind: "open-url", url: "browzzer://browsetime" } },
@@ -1796,12 +1943,142 @@ function createAppWindow(shellState: DesktopShellState): void {
     syncExtensionsToSession(session.defaultSession);
   }
 
-  const { aiLoop } = appRuntime.attachAgent({
+  const { aiLoop, toolExecutor } = appRuntime.attachAgent({
     tabPool,
     onChatStateChanged: (chatState) => {
       appRuntime.keepAwake.set(chatState.status === "running");
       ipc.publishState("chat.state", chatState);
     },
+  });
+  browserControlMcpServer = new BrowserControlMcpServer({
+    tabPool,
+    toolExecutor,
+    integrations: appRuntime.integrations,
+    isUrlBlocked: (u) => appRuntime.keepOutStore.isBlocked(u),
+    getActiveWorkspaceId: getEffectiveWorkspaceId,
+    getWorkspaces: () => store.getWorkspaces().workspaces,
+    confirmExternalTool: async ({ serverId, toolName, args }) => {
+      if (!mainWindow || mainWindow.isDestroyed() || !appRuntime.userRequests.requestQuestion) {
+        return false;
+      }
+      const conns = await appRuntime.integrations?.listConnections?.().catch(() => []);
+      const srvName = conns?.find((c) => c.id === serverId)?.name ?? serverId;
+      const argPreview = JSON.stringify(args).slice(0, 260);
+      const outcome = (await appRuntime.userRequests.requestQuestion({
+        sessionId: "external-mcp-approval",
+        reason: `An external MCP client requested "${toolName}" on "${srvName}"${argPreview && argPreview !== "{}" ? ` (${argPreview})` : ""}.`,
+        questions: [
+          {
+            id: "external_mcp_confirm",
+            prompt: `Allow external MCP call "${srvName}" -> "${toolName}"?`,
+            options: ["Allow once", "Deny"],
+          },
+        ],
+      })) as { status?: string; reply?: string | string[] };
+      return outcome?.status === "answered" && outcome.reply === "Allow once";
+    },
+  });
+  appRuntime.registerTeardown("mcp.browser-control", async () => {
+    await browserControlMcpServer?.stop();
+  });
+  ipc.handle("mcp:browser-status", () =>
+    browserControlMcpServer?.getStatus() ?? { enabled: false, allowActions: false },
+  );
+  ipc.handle("mcp:browser-start", async (payload) => {
+    if (IS_INCOGNITO_PROCESS || !browserControlMcpServer) {
+      throw new Error("External MCP control is unavailable in Incognito mode.");
+    }
+    return await browserControlMcpServer.start({
+      allowActions: payload.allowActions,
+      allowExternalActions: payload.allowExternalActions,
+      publicUrl: payload.publicUrl,
+    });
+  });
+  ipc.handle("mcp:browser-stop", async () => {
+    return await browserControlMcpServer?.stop() ?? { enabled: false, allowActions: false };
+  });
+  ipc.handle("mcp:connections-list", async () => {
+    if (IS_INCOGNITO_PROCESS || !appRuntime.integrations?.listConnections) return [];
+    return await appRuntime.integrations.listConnections();
+  });
+  ipc.handle("mcp:connections-add", async (payload) => {
+    if (IS_INCOGNITO_PROCESS || !appRuntime.integrations?.connectServer) {
+      throw new Error("External MCP services cannot be connected in Incognito mode.");
+    }
+    return await appRuntime.integrations.connectServer({
+      ...(payload.id ? { id: payload.id } : {}),
+      name: payload.name,
+      ...(payload.transport ? { transport: payload.transport } : {}),
+      ...(payload.endpoint ? { endpoint: payload.endpoint } : {}),
+      authType: payload.authType,
+      ...(payload.token ? { secret: payload.token } : {}),
+      ...(payload.scopes ? { scopes: payload.scopes } : {}),
+      ...(payload.clientId ? { clientId: payload.clientId } : {}),
+      ...(payload.clientSecret ? { clientSecret: payload.clientSecret } : {}),
+      ...(payload.command ? { command: payload.command } : {}),
+      ...(payload.args ? { args: payload.args } : {}),
+      ...(payload.env ? { env: payload.env } : {}),
+      ...(payload.cwd ? { cwd: payload.cwd } : {}),
+    });
+  });
+  ipc.handle("mcp:connections-tools", async (payload) => {
+    if (IS_INCOGNITO_PROCESS || !appRuntime.integrations?.listTools) return [];
+    if (payload.refresh && appRuntime.integrations.refreshTools) {
+      return await appRuntime.integrations.refreshTools(payload.id);
+    }
+    return await appRuntime.integrations.listTools(payload.id, payload.refresh);
+  });
+  ipc.handle("mcp:connections-remove", async (payload) => {
+    if (IS_INCOGNITO_PROCESS || !appRuntime.integrations?.removeServer) return false;
+    return await appRuntime.integrations.removeServer(payload.id);
+  });
+  ipc.handle("mcp:connections-cancel", () => {
+    if (activeAuthPopup && !activeAuthPopup.isDestroyed()) {
+      activeAuthPopup.close();
+      activeAuthPopup = null;
+    }
+    const cancelled = appRuntime.integrations?.cancelPendingOAuth?.() ?? 0;
+    return { cancelled };
+  });
+  ipc.handle("mcp:probe-local-n8n", async () => {
+    if (IS_INCOGNITO_PROCESS || !appRuntime.integrations?.probeLocalN8n) {
+      return { found: false, endpoint: "http://127.0.0.1:5678/mcp-server/http" };
+    }
+    return await appRuntime.integrations.probeLocalN8n();
+  });
+  ipc.handle("mcp:pick-json-file", async (payload) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { canceled: true, filePath: "", fileName: "" };
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: payload.title || "Select Credentials JSON",
+      properties: ["openFile"],
+      filters: [
+        { name: "JSON Credentials", extensions: ["json"] },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    const filePath = !result.canceled && result.filePaths[0] ? result.filePaths[0] : "";
+    return {
+      canceled: result.canceled || !filePath,
+      filePath,
+      fileName: filePath ? path.basename(filePath) : "",
+    };
+  });
+  ipc.handle("keep-out:list", () => appRuntime.keepOutStore.listRules());
+  ipc.handle("keep-out:add", (payload) => {
+    if (IS_INCOGNITO_PROCESS) {
+      throw new Error("Keep-Out rules cannot be modified from an Incognito process.");
+    }
+    return appRuntime.keepOutStore.addRule(payload.pattern, payload.note, {
+      strict: payload.strict === true,
+    });
+  });
+  ipc.handle("keep-out:remove", (payload) => {
+    if (IS_INCOGNITO_PROCESS) {
+      throw new Error("Keep-Out rules cannot be modified from an Incognito process.");
+    }
+    return appRuntime.keepOutStore.removeRule(payload.pattern);
   });
   appRuntime.registerBootStage("storage:ready", () => {
     void store.getSettings();
@@ -1936,10 +2213,15 @@ function createAppWindow(shellState: DesktopShellState): void {
     return { markdown: await tab.extractMarkdown(), title: tab.currentTitle, url: tab.currentUrl };
   });
   ipc.handle("tabs:take-over", async (p) => {
-    const answered = await userRequests.answerForTab(p.tabId, "take-over");
-    if (answered !== undefined) return { ok: answered };
     const tab = tabPool.getTab(p.tabId);
     if (!tab) return { ok: false };
+    const answered = await userRequests.answerForTab(p.tabId, "take-over");
+    if (tab.pageControl.kind === "user") {
+      return { ok: true };
+    }
+    if (answered === false && tab.pageControl.kind === "available") {
+      return { ok: false };
+    }
     const agentId = await tab.pauseDriveForUserTakeover();
     return { ok: agentId !== null };
   });
@@ -1947,8 +2229,13 @@ function createAppWindow(shellState: DesktopShellState): void {
     const answered = await userRequests.answerForTab(p.tabId, "return");
     if (answered !== undefined) return { ok: answered };
     const tab = tabPool.getTab(p.tabId);
-    if (!tab || tab.pageControl.kind !== "user") return { ok: false };
-    const ok = await tab.resumeDriveAfterUserTakeover(tab.pageControl.requestId);
+    if (!tab) return { ok: false };
+    const pc = tab.pageControl;
+    if (pc.kind !== "user" && pc.kind !== "paused" && pc.kind !== "sign-in") {
+      return { ok: false };
+    }
+    const reqId = "requestId" in pc ? pc.requestId : undefined;
+    const ok = await tab.resumeDriveAfterUserTakeover(reqId);
     return { ok: ok !== null };
   });
   ipc.handle("tabs:set-viewport", (p) => {
@@ -3451,6 +3738,14 @@ function createAppWindow(shellState: DesktopShellState): void {
       });
       return { openedInStudio: true };
     }
+    if (isReaderSupportedDocument(resolved)) {
+      tabPool.createTab({
+        url: buildReaderUrl(resolved),
+        workspaceId: store.getWorkspaces().activeWorkspaceId,
+        focus: true,
+      });
+      return { openedInStudio: true };
+    }
     const error = await shell.openPath(resolved);
     return { error };
   });
@@ -3462,13 +3757,10 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("doc-studio:pick-file", async () => {
     if (!mainWindow) return { canceled: true };
     const picked = await dialog.showOpenDialog(mainWindow, {
-      title: "Open Document in Browzzer Studio",
+      title: "Open PDF in Browzzer PDF Studio",
       properties: ["openFile"],
       filters: [
-        {
-          name: "Supported Documents",
-          extensions: ["pdf", "pptx", "docx", "md", "markdown", "mdx", "csv", "tsv", "txt", "json", "yaml", "yml", "xml", "rtf", "log"],
-        },
+        { name: "PDF Documents", extensions: ["pdf"] },
         { name: "All Files", extensions: ["*"] },
       ],
     });
@@ -3521,6 +3813,291 @@ function createAppWindow(shellState: DesktopShellState): void {
     const ai = store.getSettings().ai;
     const summary = await summarizeDocumentWithAi(ai, p.fileName, p.content, p.question, p.pageImages);
     return { summary };
+  });
+  ipc.handle("reader:pick-file", async () => {
+    if (!mainWindow) return { canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: "Open Markdown, Document, Presentation, or Sheet",
+      properties: ["openFile"],
+      filters: [
+        {
+          name: "Markdown, Docs, Slides & Sheets",
+          extensions: ["md", "markdown", "mdx", "docx", "pptx", "xlsx", "csv", "tsv", "json", "txt"],
+        },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return { canceled: false, filePath: picked.filePaths[0] };
+  });
+  ipc.handle("reader:load", async (p) => {
+    const doc = await loadReaderDocument(p.source);
+    fileReaderRecentStore.touch({
+      source: doc.source,
+      fileName: doc.fileName,
+      kind: doc.kind,
+      lastOpenedAt: Date.now(),
+    });
+    return doc;
+  });
+  ipc.handle("reader:list-recent", () => {
+    return fileReaderRecentStore.listRecent(20);
+  });
+  ipc.handle("reader:save-markdown", (p) => {
+    const targetPath = path.resolve(p.filePath);
+    const ext = path.extname(targetPath).toLowerCase();
+    if (![".md", ".markdown", ".mdx", ".txt", ".json"].includes(ext)) {
+      throw new Error("Only Markdown/text files can be saved directly.");
+    }
+    fs.writeFileSync(targetPath, p.content, "utf8");
+    return { ok: true, filePath: targetPath };
+  });
+  let runtimeGoogleDriveToken = "";
+
+  ipc.handle("reader:get-google-token-status", () => {
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const saved = vault.findForOrigin(wsId, "https://www.googleapis.com");
+    return {
+      connected: Boolean(runtimeGoogleDriveToken || saved[0]?.password),
+    };
+  });
+  ipc.handle("reader:set-google-token", (p) => {
+    const token = String(p.token || "").trim();
+    runtimeGoogleDriveToken = token;
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    try {
+      if (token) {
+        vault.upsertEntry(wsId, "https://www.googleapis.com", "google-drive-sync", token);
+      }
+    } catch {
+      // Runtime token remains set if OS safeStorage unavailable
+    }
+    return { connected: Boolean(token) };
+  });
+  ipc.handle("reader:save-structured", (p) => {
+    const targetPath = path.resolve(p.filePath);
+    if (p.kind === "docx") {
+      const buf = generateDocxFromBlocks({
+        title: p.title,
+        blocks: p.docxBlocks ?? [],
+      });
+      fs.writeFileSync(targetPath, buf);
+    } else if (p.kind === "pptx") {
+      const slides = (p.slides ?? []).map((sl) => ({
+        title: sl.title,
+        subtitle: sl.subtitle,
+        bullets: sl.bullets ?? [],
+        notes: sl.notes,
+        accentHex: sl.accentHex,
+        backgroundHex: sl.backgroundHex,
+        ...(sl.tables?.[0]?.length
+          ? { table: { headers: sl.tables[0][0] ?? [], rows: sl.tables[0].slice(1) } }
+          : {}),
+      }));
+      const buf = generatePptxBuffer({ title: p.title || path.basename(targetPath, ".pptx"), slides });
+      fs.writeFileSync(targetPath, buf);
+    } else if (p.kind === "xlsx") {
+      const buf = generateXlsxBuffer({
+        sheets: (p.sheets ?? []).map((s) => ({
+          name: s.name,
+          rows: s.rows.map((row, rIdx) =>
+            row.map((cell, cIdx) => {
+              const colLet = (() => {
+                let n = cIdx + 1;
+                let col = "";
+                while (n > 0) {
+                  col = String.fromCharCode(65 + ((n - 1) % 26)) + col;
+                  n = Math.floor((n - 1) / 26);
+                }
+                return col;
+              })();
+              const f = s.formulas?.[`${colLet}${rIdx + 1}`];
+              return f ?? cell;
+            }),
+          ),
+        })),
+      });
+      fs.writeFileSync(targetPath, buf);
+    } else {
+      const firstRows = p.sheets?.[0]?.rows ?? [];
+      const csvText = firstRows
+        .map((row) =>
+          row
+            .map((cell) => {
+              const s = String(cell ?? "");
+              return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+            })
+            .join(","),
+        )
+        .join("\n");
+      fs.writeFileSync(targetPath, csvText, "utf8");
+    }
+    return { ok: true, filePath: targetPath };
+  });
+  ipc.handle("reader:export-google", async (p) => {
+    const wsId = store.getWorkspaces().activeWorkspaceId;
+    const saved = vault.findForOrigin(wsId, "https://www.googleapis.com");
+    const oauthToken = (p.oauthToken || runtimeGoogleDriveToken || saved[0]?.password || "").trim();
+    const baseName = path.basename(
+      p.fileName || p.filePath || "Browzzer Export",
+      path.extname(p.fileName || p.filePath || ""),
+    );
+
+    if (oauthToken) {
+      let bytes: Buffer;
+      let sourceMimeType = "text/plain";
+      if (p.filePath && fs.existsSync(path.resolve(p.filePath))) {
+        bytes = fs.readFileSync(path.resolve(p.filePath));
+        const ext = path.extname(p.filePath).toLowerCase();
+        if (ext === ".xlsx") sourceMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        else if (ext === ".docx") sourceMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        else if (ext === ".pptx") sourceMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        else if (ext === ".csv") sourceMimeType = "text/csv";
+        else sourceMimeType = "text/markdown";
+      } else if (p.target === "sheets") {
+        bytes = generateXlsxBuffer({
+          sheets: (p.sheets ?? [{ name: "Sheet1", rows: [[p.textContent ?? ""]] }]).map((s) => ({
+            name: s.name,
+            rows: s.rows,
+          })),
+        });
+        sourceMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      } else if (p.target === "slides") {
+        bytes = generatePptxBuffer({
+          title: baseName,
+          slides: p.slides ?? [{ title: baseName, bullets: [] }],
+        });
+        sourceMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+      } else {
+        bytes = generateDocxBuffer({
+          title: baseName,
+          markdownBody: p.textContent || "",
+        });
+        sourceMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      }
+
+      const uploaded = await uploadToGoogleDriveWorkspace({
+        oauthToken,
+        target: p.target,
+        name: baseName,
+        sourceMimeType,
+        bytes,
+      });
+      tabPool.createTab({ url: uploaded.launchUrl, workspaceId: wsId, focus: true });
+      return uploaded;
+    }
+
+    const handoff = buildClipboardHandoffForGoogle({
+      target: p.target,
+      fileName: p.fileName || baseName,
+      textContent: p.textContent,
+      docxBlocks: p.docxBlocks,
+      slides: p.slides,
+      sheets: p.sheets,
+    });
+    if (handoff.clipboardHtml || handoff.clipboardText) {
+      const electronClip = clipboard as unknown as {
+        write?: (data: { html?: string; text?: string }) => void;
+        writeText: (text: string) => void;
+      };
+      if (typeof electronClip.write === "function") {
+        electronClip.write({
+          ...(handoff.clipboardHtml ? { html: handoff.clipboardHtml } : {}),
+          ...(handoff.clipboardText ? { text: handoff.clipboardText } : {}),
+        });
+      } else if (handoff.clipboardText) {
+        electronClip.writeText(handoff.clipboardText);
+      }
+    }
+    tabPool.createTab({ url: handoff.launchUrl, workspaceId: wsId, focus: true });
+    return handoff;
+  });
+  ipc.handle("reader:create-file", (p) => {
+    const defaultExt =
+      p.kind === "docx"
+        ? ".docx"
+        : p.kind === "pptx"
+          ? ".pptx"
+          : p.kind === "xlsx"
+            ? ".xlsx"
+            : p.kind === "csv"
+              ? ".csv"
+              : ".md";
+    const targetPath = resolveSafeOutputFilePath({
+      fileName: p.fileName,
+      defaultExt,
+    });
+    const title = (p.title || path.basename(targetPath, path.extname(targetPath))).trim();
+    const rawBody = p.content ?? "";
+
+    if (p.kind === "docx") {
+      const buf = generateDocxBuffer({
+        title,
+        markdownBody: rawBody || `## Overview\n\nWrite content for ${title} here.`,
+      });
+      fs.writeFileSync(targetPath, buf);
+    } else if (p.kind === "pptx") {
+      const lines = rawBody
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const buf = generatePptxBuffer({
+        title,
+        slides: [
+          {
+            title,
+            subtitle: "Created in Browzzer",
+            bullets: lines.length > 0 ? lines : ["Key point 1", "Key point 2", "Next steps"],
+            notes: "Opening summary slide.",
+          },
+        ],
+      });
+      fs.writeFileSync(targetPath, buf);
+    } else if (p.kind === "xlsx") {
+      const sheets =
+        Array.isArray(p.sheets) && p.sheets.length > 0
+          ? p.sheets
+          : [
+              {
+                name: "Sheet1",
+                rows: [
+                  ["Item", "Category", "Value", "Notes"],
+                  ["Sample Row", "General", 100, "Edit or ask AI to populate"],
+                  ["Total", "", "=SUM(C2:C2)", "Auto formula"],
+                ],
+              },
+            ];
+      const buf = generateXlsxBuffer({ sheets });
+      fs.writeFileSync(targetPath, buf);
+    } else if (p.kind === "csv") {
+      const text = rawBody.trim() || "Item,Category,Value,Notes\nSample Row,General,100,Ready\n";
+      fs.writeFileSync(targetPath, text, "utf8");
+    } else {
+      const text = rawBody.trim() || `# ${title}\n\nCreated in Browzzer Reader.\n\n| Column | Value |\n| --- | --- |\n| Status | Ready |\n`;
+      fs.writeFileSync(targetPath, text, "utf8");
+    }
+
+    const previewUrl = buildReaderUrl(targetPath);
+    fileReaderRecentStore.touch({
+      source: targetPath,
+      fileName: path.basename(targetPath),
+      kind:
+        p.kind === "docx"
+          ? "docx"
+          : p.kind === "pptx"
+            ? "pptx"
+            : p.kind === "xlsx" || p.kind === "csv"
+              ? "sheet"
+              : "markdown",
+      lastOpenedAt: Date.now(),
+    });
+    return {
+      ok: true,
+      filePath: targetPath,
+      previewUrl,
+    };
   });
   ipc.handle("adblock:toggle", (p) => {
     const next = typeof p.enabled === "boolean" ? p.enabled : !adblock.isEnabled();
@@ -3845,23 +4422,171 @@ function createAppWindow(shellState: DesktopShellState): void {
 
   ipc.handle("chat:send", (p) => {
     const admitted = appRuntime.workAdmission.run(
-      () => aiLoop.sendUserMessage(p.prompt, p.tabId),
+      () => aiLoop.sendUserMessage(p.prompt, p.tabId, { attachments: p.attachments }),
       { lane: "interactive" },
     );
     return { started: Boolean(admitted) };
   });
+  ipc.handle("chat:pick-attachments", async (p) => {
+    const properties: Array<"openFile" | "openDirectory" | "multiSelections"> =
+      p.mode === "folder"
+        ? ["openDirectory", "multiSelections"]
+        : ["openFile", "multiSelections"];
+    const filters =
+      p.mode === "zip"
+        ? [{ name: "ZIP Archives", extensions: ["zip"] }]
+        : undefined;
+    const dialogOpts: Electron.OpenDialogOptions = {
+      title:
+        p.mode === "folder"
+          ? "Attach Folders to Chat"
+          : p.mode === "zip"
+            ? "Attach ZIP Archives to Chat"
+            : "Attach Files or Images to Chat",
+      properties,
+      ...(filters ? { filters } : {}),
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, dialogOpts)
+      : await dialog.showOpenDialog(dialogOpts);
+    if (result.canceled || !result.filePaths.length) {
+      return [];
+    }
+    return ingestAttachmentPaths(result.filePaths);
+  });
+  ipc.handle("chat:ingest-paths", (p) => ingestAttachmentPaths(p.paths));
   ipc.handle("chat:steer", (p) => {
     aiLoop.steer(p.instruction);
   });
   ipc.handle("chat:stop", () => {
     aiLoop.stop();
   });
+  ipc.handle("chat:stop-subagent", (p) => {
+    aiLoop.stopSubagent?.(p.subagentId);
+  });
+  ipc.handle("chat:continue-decision", (p) => {
+    aiLoop.resolveContinuePrompt?.(p.promptId, p.continueRunning);
+  });
   ipc.handle("chat:clear", () => {
     aiLoop.clearSession();
   });
+  ipc.handle("chat:new", (p) => {
+    const state = aiLoop.newChat ? aiLoop.newChat() : (aiLoop.clearSession(), aiLoop.getState());
+    if (p && (p as { openWindow?: boolean }).openWindow) {
+      const wsId = (p as { workspaceId?: string }).workspaceId || getEffectiveWorkspaceId();
+      const existingChat = tabPool
+        .listTabs()
+        .find((t) => {
+          const snap = t.getSnapshot();
+          return snap.workspaceId === wsId && snap.url.startsWith("browzzer://chat");
+        });
+      if (existingChat) {
+        tabPool.focusTab(existingChat.id);
+      } else {
+        tabPool.createTab({ url: "browzzer://chat", workspaceId: wsId, focus: true });
+      }
+    }
+    return { sessionId: state.sessionId };
+  });
+  ipc.handle("chat:select", (p) => {
+    const ok = aiLoop.selectChat ? aiLoop.selectChat(p.sessionId) : false;
+    if (ok && p.openWindow) {
+      const wsId = p.workspaceId || getEffectiveWorkspaceId();
+      const existingChat = tabPool
+        .listTabs()
+        .find((t) => {
+          const snap = t.getSnapshot();
+          return snap.workspaceId === wsId && snap.url.startsWith("browzzer://chat");
+        });
+      if (existingChat) {
+        tabPool.focusTab(existingChat.id);
+      } else {
+        tabPool.createTab({ url: "browzzer://chat", workspaceId: wsId, focus: true });
+      }
+    }
+    return { ok };
+  });
+  ipc.handle("chat:delete", (p) => {
+    aiLoop.deleteChat?.(p.sessionId);
+    return { ok: true };
+  });
+  ipc.handle("skills:list", (p) => {
+    return aiLoop.listAgentSkills?.(p && "domain" in p ? p.domain : undefined) ?? [];
+  });
+  ipc.handle("skills:save", (p) => {
+    return aiLoop.saveAgentSkill?.(p) ?? null;
+  });
+  ipc.handle("skills:delete", (p) => {
+    return { ok: aiLoop.deleteAgentSkill?.(p.idOrSlug) ?? false };
+  });
+  ipc.handle("companion:set-active", (p) => {
+    tabPool.setCompanionVariant(p.variant);
+    return { ok: true };
+  });
+  ipc.handle("companion:set-frames", (p) => {
+    tabPool.setCompanionFrames(p.variant, p.frames);
+    return { ok: true };
+  });
+  tabPool.setOverlayCallbacks({
+    onTakeOver: (tabId) => {
+      void (async () => {
+        const tab = tabPool.getTab(tabId);
+        if (!tab) return;
+        const answered = await userRequests.answerForTab(tabId, "take-over");
+        if (tab.pageControl.kind === "user") return;
+        if (answered === false && tab.pageControl.kind === "available") return;
+        await tab.pauseDriveForUserTakeover();
+      })();
+    },
+    onHandBack: (tabId) => {
+      void (async () => {
+        const answered = await userRequests.answerForTab(tabId, "return");
+        if (answered !== undefined) return;
+        const tab = tabPool.getTab(tabId);
+        if (!tab) return;
+        const pc = tab.pageControl;
+        if (pc.kind !== "user" && pc.kind !== "paused" && pc.kind !== "sign-in") return;
+        const reqId = "requestId" in pc ? pc.requestId : undefined;
+        await tab.resumeDriveAfterUserTakeover(reqId);
+      })();
+    },
+    onStop: () => {
+      aiLoop.stop();
+    },
+  });
   ipc.handle("userRequests:answer", (p) =>
-    userRequests.answer(p.requestId, p.answer),
+    userRequests.answerWithResult(p.requestId, p.answer),
   );
+  ipc.handle("handoff:start", (p) =>
+    userRequests.startHandoffStream(p.requestId, p.viewId),
+  );
+  ipc.handle("handoff:stop", (p) =>
+    userRequests.stopHandoffStream(p.requestId, p.viewId),
+  );
+  ipc.handle("handoff:frame-ack", (p) =>
+    userRequests.ackHandoffFrame(p.requestId, p.viewId),
+  );
+  ipc.handle("handoff:input", (p) =>
+    userRequests.sendHandoffInput(p.requestId, p.inputs),
+  );
+  ipc.handle("handoff:navigate", (p) =>
+    userRequests.navigateHandoff(p.requestId, p.action),
+  );
+  ipc.handle("handoff:save-login", (p) => {
+    const rec = userRequests.consumeSavableLogin(p.requestId);
+    if (!rec) {
+      throw new Error("This login expired after 10 minutes or was already saved. Sign in again to save it.");
+    }
+    let hostLabel = rec.origin;
+    try {
+      hostLabel = new URL(rec.origin).hostname;
+    } catch {
+      // Fallback
+    }
+    vault.upsertEntry(rec.workspaceId, rec.origin, rec.username || hostLabel, rec.password);
+    publishVaultState();
+    return { ok: true };
+  });
 
   ipc.handle("window:minimize", () => mainWindow?.minimize());
   ipc.handle("window:maximize-toggle", () => {

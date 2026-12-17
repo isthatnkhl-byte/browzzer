@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { MarkdownRichView } from "./MarkdownRichView";
 import {
   detectAndKnockoutPaperBackground,
   eraseMarksWithBrush,
@@ -14,33 +15,16 @@ import "./DocumentStudio.css";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export type AnnotationTool = "select" | "highlight" | "pen" | "underline" | "rect" | "note" | "eraser";
-
 export type StudioMark = StudioMarkItem;
 
-interface StudioSlide {
-  index: number;
-  title: string;
-  bullets: string[];
-  notes?: string;
-}
-
-interface StudioDocxBlock {
-  kind: "h1" | "h2" | "h3" | "p" | "li" | "table";
-  text?: string;
-  rows?: string[][];
-}
-
-interface StudioDocPayload {
+interface StudioPdfPayload {
   source: string;
   fileName: string;
   ext: string;
-  kind: "pdf" | "pptx" | "docx" | "markdown" | "csv" | "json" | "text";
+  kind: "pdf";
   sizeBytes: number;
+  pdfBytes?: Uint8Array;
   pdfBase64?: string;
-  textContent?: string;
-  slides?: StudioSlide[];
-  docxBlocks?: StudioDocxBlock[];
-  csvData?: { headers: string[]; rows: string[][] };
 }
 
 interface StudioSavedState {
@@ -80,35 +64,36 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function base64ToUint8Array(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const len = binary.length;
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i += 1) {
-    out[i] = binary.charCodeAt(i);
+function toUint8ArrayCopy(data: Uint8Array | ArrayBuffer | undefined, b64?: string): Uint8Array | null {
+  if (data instanceof Uint8Array && data.byteLength > 0) {
+    return new Uint8Array(data);
   }
-  return out;
+  if (data && typeof (data as ArrayBuffer).byteLength === "number") {
+    return new Uint8Array(data as ArrayBuffer);
+  }
+  if (b64) {
+    const binary = atob(b64);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+  return null;
 }
 
 function computeOfflineSummary(text: string): {
   wordCount: number;
   readingMinutes: number;
-  headings: string[];
   keySentences: string[];
 } {
   const cleaned = (text || "").trim();
   if (!cleaned) {
-    return { wordCount: 0, readingMinutes: 0, headings: [], keySentences: [] };
+    return { wordCount: 0, readingMinutes: 0, keySentences: [] };
   }
   const words = cleaned.split(/\s+/).filter(Boolean);
   const wordCount = words.length;
   const readingMinutes = Math.max(1, Math.round(wordCount / 220));
-  const headings = cleaned
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => /^#{1,3}\s+/.test(l))
-    .map((l) => l.replace(/^#{1,3}\s+/, ""))
-    .slice(0, 12);
 
   const sentences = cleaned
     .replace(/\n+/g, " ")
@@ -137,84 +122,7 @@ function computeOfflineSummary(text: string): {
     .sort((a, b) => a.idx - b.idx)
     .map((x) => x.s);
 
-  return { wordCount, readingMinutes, headings, keySentences: top };
-}
-
-function renderInlineMarkdown(text: string): React.ReactNode {
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g);
-  return parts.map((part, i) => {
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return <code key={i}>{part.slice(1, -1)}</code>;
-    }
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("*") && part.endsWith("*")) {
-      return <em key={i}>{part.slice(1, -1)}</em>;
-    }
-    const linkMatch = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
-    if (linkMatch) {
-      return (
-        <a key={i} href={linkMatch[2]} target="_blank" rel="noreferrer" style={{ color: "var(--accent)" }}>
-          {linkMatch[1]}
-        </a>
-      );
-    }
-    return part;
-  });
-}
-
-function MarkdownBlocks({ source }: { source: string }) {
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
-  const elements: React.ReactNode[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (line.trim().startsWith("```")) {
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      elements.push(
-        <pre key={`code-${i}`}>
-          <code>{codeLines.join("\n")}</code>
-        </pre>,
-      );
-      i += 1;
-      continue;
-    }
-    if (/^###\s+/.test(line)) {
-      elements.push(<h3 key={i}>{renderInlineMarkdown(line.replace(/^###\s+/, ""))}</h3>);
-    } else if (/^##\s+/.test(line)) {
-      elements.push(<h2 key={i}>{renderInlineMarkdown(line.replace(/^##\s+/, ""))}</h2>);
-    } else if (/^#\s+/.test(line)) {
-      elements.push(<h1 key={i}>{renderInlineMarkdown(line.replace(/^#\s+/, ""))}</h1>);
-    } else if (/^>\s?/.test(line)) {
-      elements.push(<blockquote key={i}>{renderInlineMarkdown(line.replace(/^>\s?/, ""))}</blockquote>);
-    } else if (/^[-*]\s+/.test(line)) {
-      const listItems: string[] = [];
-      while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
-        listItems.push(lines[i].replace(/^[-*]\s+/, ""));
-        i += 1;
-      }
-      elements.push(
-        <ul key={`ul-${i}`}>
-          {listItems.map((item, idx) => (
-            <li key={idx}>{renderInlineMarkdown(item)}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    } else if (line.trim() === "---" || line.trim() === "***") {
-      elements.push(<hr key={i} style={{ borderColor: "var(--border)", margin: "16px 0" }} />);
-    } else if (line.trim()) {
-      elements.push(<p key={i}>{renderInlineMarkdown(line)}</p>);
-    }
-    i += 1;
-  }
-  return <div className="doc-studio-md-body">{elements}</div>;
+  return { wordCount, readingMinutes, keySentences: top };
 }
 
 interface AnnotationOverlayProps {
@@ -222,7 +130,6 @@ interface AnnotationOverlayProps {
   tool: AnnotationTool;
   color: string;
   strokeWidth: number;
-  highlightBlendMode?: "multiply" | "screen";
   marks: StudioMark[];
   onAddMark: (mark: StudioMark) => void;
   onEraseMark: (id: string) => void;
@@ -360,7 +267,10 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         tool: activeTool,
         color,
         strokeWidth,
-        points: draftPoints.length === 1 ? [draftPoints[0], { x: draftPoints[0].x + 0.002, y: draftPoints[0].y }] : draftPoints,
+        points:
+          draftPoints.length === 1
+            ? [draftPoints[0], { x: draftPoints[0].x + 0.002, y: draftPoints[0].y }]
+            : draftPoints,
         createdAt: Date.now(),
       });
     } else if (draftRect && (draftRect.w > 0.006 || draftRect.h > 0.006)) {
@@ -380,17 +290,11 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   };
 
   const activeNote = pageMarks.find((m) => m.tool === "note" && m.id === openNoteId);
-
   const highlightMarks = pageMarks.filter((m) => m.tool === "highlight");
 
   return (
     <>
-      {/* Layer 2: Highlight ink sits directly above paper background and BELOW text/diagrams/images */}
-      <svg
-        className="doc-studio-highlight-svg"
-        viewBox="0 0 1000 1000"
-        preserveAspectRatio="none"
-      >
+      <svg className="doc-studio-highlight-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
         {highlightMarks.map((m) => {
           if (m.points && m.points.length > 0) {
             return (
@@ -435,10 +339,8 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         )}
       </svg>
 
-      {/* Layer 3: Document content (PDF canvas, text, diagrams, slides) renders ABOVE highlight ink */}
       {children && <div className="doc-studio-content-layer">{children}</div>}
 
-      {/* Layer 4: Foreground pen/line/box marks, pointer capture, and live red eraser zone */}
       <svg
         ref={svgRef}
         className="doc-studio-annot-svg"
@@ -525,8 +427,6 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             strokeWidth={2}
           />
         )}
-
-        {/* Live RED Eraser Brush Selection Area (visible while held; deletes parts on release) */}
         {tool === "eraser" && draftPoints.length > 0 && (
           <g>
             <path
@@ -653,27 +553,19 @@ const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
 type PaperTint = "crisp" | "sepia" | "dark";
 
-interface PdfPageCanvasProps {
-  pdfDoc: pdfjsLib.PDFDocumentProxy;
-  pageNumber: number;
-  zoom: number;
-  paperTint: PaperTint;
-  onDetectedBg?: (pageNumber: number, bgCss: string) => void;
-}
-
 const PAPER_TINT_FILTER: Record<PaperTint, string> = {
   crisp: "contrast(1.07)",
   sepia: "sepia(0.28) contrast(1.05) brightness(0.98)",
   dark: "invert(0.92) hue-rotate(180deg) contrast(1.06)",
 };
 
-const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
-  pdfDoc,
-  pageNumber,
-  zoom,
-  paperTint,
-  onDetectedBg,
-}) => {
+const PdfPageCanvas: React.FC<{
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  zoom: number;
+  paperTint: PaperTint;
+  onDetectedBg?: (pageNumber: number, bgCss: string) => void;
+}> = ({ pdfDoc, pageNumber, zoom, paperTint, onDetectedBg }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number }>({ w: 720, h: 960 });
@@ -706,47 +598,47 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       return;
     }
     void (async () => {
-      const page = await pdfDoc.getPage(pageNumber);
-      if (cancelled) return;
-      const baseViewport = page.getViewport({ scale: 1.25 * zoom });
-      setDims({ w: Math.round(baseViewport.width), h: Math.round(baseViewport.height) });
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const viewport = page.getViewport({ scale: 1.25 * zoom * dpr });
-      const targetCanvas = canvasRef.current;
-      if (!targetCanvas) return;
-      const ctx = targetCanvas.getContext("2d");
-      if (!ctx) return;
-      targetCanvas.width = Math.round(viewport.width);
-      targetCanvas.height = Math.round(viewport.height);
-      targetCanvas.style.width = `${Math.round(baseViewport.width)}px`;
-      targetCanvas.style.height = `${Math.round(baseViewport.height)}px`;
-      ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
-      renderTask = page.render({
-        canvasContext: ctx,
-        viewport,
-        canvas: targetCanvas,
-        background: "rgba(0,0,0,0)",
-      });
       try {
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
+        const baseViewport = page.getViewport({ scale: 1.25 * zoom });
+        setDims({ w: Math.round(baseViewport.width), h: Math.round(baseViewport.height) });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const viewport = page.getViewport({ scale: 1.25 * zoom * dpr });
+        const targetCanvas = canvasRef.current;
+        if (!targetCanvas) return;
+        const ctx = targetCanvas.getContext("2d");
+        if (!ctx) return;
+        targetCanvas.width = Math.round(viewport.width);
+        targetCanvas.height = Math.round(viewport.height);
+        targetCanvas.style.width = `${Math.round(baseViewport.width)}px`;
+        targetCanvas.style.height = `${Math.round(baseViewport.height)}px`;
+        ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+        renderTask = page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas: targetCanvas,
+          background: "rgba(0,0,0,0)",
+        });
         await renderTask.promise;
+        if (cancelled) return;
+        try {
+          const img = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height);
+          const bgCss = detectAndKnockoutPaperBackground(img.data, targetCanvas.width, targetCanvas.height);
+          ctx.putImageData(img, 0, 0);
+          if (bgCss && onDetectedBg) onDetectedBg(pageNumber, bgCss);
+        } catch {
+          // Safe fallback if canvas pixels cannot be read
+        }
       } catch {
-        return;
-      }
-      if (cancelled) return;
-      try {
-        const img = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height);
-        const bgCss = detectAndKnockoutPaperBackground(img.data, targetCanvas.width, targetCanvas.height);
-        ctx.putImageData(img, 0, 0);
-        if (bgCss && onDetectedBg) onDetectedBg(pageNumber, bgCss);
-      } catch {
-        // Fallback safely if ImageData cannot be read
+        // Individual page render failure shouldn't crash viewer
       }
     })();
     return () => {
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDoc, pageNumber, zoom, nearViewport]);
+  }, [pdfDoc, pageNumber, zoom, nearViewport, onDetectedBg]);
 
   return (
     <div ref={hostRef} style={{ width: dims.w, height: dims.h }}>
@@ -768,9 +660,15 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
   const sourceParam = useMemo(() => extractFileParam(url), [url]);
 
-  const [doc, setDoc] = useState<StudioDocPayload | null>(null);
+  const [doc, setDoc] = useState<StudioPdfPayload | null>(null);
+  const [rawPdfBytes, setRawPdfBytes] = useState<Uint8Array | null>(null);
+  const [nativePdfUrl, setNativePdfUrl] = useState<string>("");
+  const [useNativeViewer, setUseNativeViewer] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [passwordNeeded, setPasswordNeeded] = useState<boolean>(false);
+  const [passwordDraft, setPasswordDraft] = useState<string>("");
+  const [passwordError, setPasswordError] = useState<string>("");
   const [recentDocs, setRecentDocs] = useState<StudioSavedState[]>([]);
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -793,6 +691,18 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const [historyFuture, setHistoryFuture] = useState<StudioMark[][]>([]);
   const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [notes, setNotes] = useState<string>("");
+
+  const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
+  const [inspectorTab, setInspectorTab] = useState<"summary" | "notes">("summary");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [urlPromptOpen, setUrlPromptOpen] = useState<boolean>(false);
+  const [urlInput, setUrlInput] = useState<string>("");
+  const [aiQuestion, setAiQuestion] = useState<string>("");
+  const [aiSummary, setAiSummary] = useState<string>("");
+  const [aiLoading, setAiLoading] = useState<boolean>(false);
+  const [statusToast, setStatusToast] = useState<string>("");
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const commitMarks = useCallback((updater: (prev: StudioMark[]) => StudioMark[]) => {
     setMarks((prev) => {
@@ -842,25 +752,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     [commitMarks],
   );
 
-  const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
-  const [inspectorTab, setInspectorTab] = useState<"summary" | "notes">("summary");
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [urlPromptOpen, setUrlPromptOpen] = useState<boolean>(false);
-  const [urlInput, setUrlInput] = useState<string>("");
-
-  const [mdSplitEdit, setMdSplitEdit] = useState<boolean>(false);
-  const [mdDraft, setMdDraft] = useState<string>("");
-  const [csvSortCol, setCsvSortCol] = useState<number | null>(null);
-  const [csvSortAsc, setCsvSortAsc] = useState<boolean>(true);
-
-  const [aiQuestion, setAiQuestion] = useState<string>("");
-  const [aiSummary, setAiSummary] = useState<string>("");
-  const [aiLoading, setAiLoading] = useState<boolean>(false);
-  const [statusToast, setStatusToast] = useState<string>("");
-
-  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-
   const refreshRecent = useCallback(() => {
     if (!api) return;
     void api.invoke("doc-studio:list-recent", {}).then((list) => {
@@ -872,55 +763,49 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     refreshRecent();
   }, [refreshRecent]);
 
-  // Load document whenever ?file= changes
+  // Clean up native Blob URL on changes
   useEffect(() => {
-    if (!api || !sourceParam) {
-      setDoc(null);
-      setPdfDoc(null);
-      setPdfNumPages(0);
-      setPdfPageTexts([]);
-      setErrorMsg("");
+    if (!rawPdfBytes || rawPdfBytes.byteLength === 0) {
+      setNativePdfUrl("");
       return;
     }
-    let cancelled = false;
-    setLoading(true);
-    setErrorMsg("");
-    setAiSummary("");
-    setPdfDoc(null);
-    setPdfNumPages(0);
-    setPdfPageTexts([]);
-    setPageBgColors({});
+    const blobUrl = URL.createObjectURL(
+      new Blob([rawPdfBytes.buffer as ArrayBuffer], { type: "application/pdf" }),
+    );
+    setNativePdfUrl(blobUrl);
+    return () => URL.revokeObjectURL(blobUrl);
+  }, [rawPdfBytes]);
 
-    void api
-      .invoke("doc-studio:load", { source: sourceParam })
-      .then(async (res) => {
-        if (cancelled) return;
-        const payload = res as { doc: StudioDocPayload; savedState: StudioSavedState | null };
-        setDoc(payload.doc);
-        setMarks(payload.savedState?.marks ?? []);
-        setBookmarkedPages(payload.savedState?.bookmarkedPages ?? []);
-        setNotes(payload.savedState?.notes ?? "");
-        setHistoryPast([]);
-        setHistoryFuture([]);
-        setActivePage(1);
-        setMdDraft(payload.doc.textContent ?? "");
-        refreshRecent();
+  const openPdfBytesWithPassword = useCallback(
+    async (bytes: Uint8Array, password?: string, cancelledCheck?: () => boolean) => {
+      const task = pdfjsLib.getDocument({
+        data: new Uint8Array(bytes),
+        cMapUrl: "./pdfjs/cmaps/",
+        cMapPacked: true,
+        standardFontDataUrl: "./pdfjs/standard_fonts/",
+        useSystemFonts: true,
+        enableXfa: true,
+        stopAtErrors: false,
+        verbosity: 0,
+        ...(password ? { password } : {}),
+      });
+      try {
+        const loadedPdf = await task.promise;
+        if (cancelledCheck?.()) {
+          await (loadedPdf as { destroy?: () => Promise<void> }).destroy?.();
+          return;
+        }
+        setPasswordNeeded(false);
+        setPasswordError("");
+        setPdfDoc(loadedPdf);
+        setPdfNumPages(loadedPdf.numPages);
+        setUseNativeViewer(false);
 
-        if (payload.doc.kind === "pdf" && payload.doc.pdfBase64) {
-          const bytes = base64ToUint8Array(payload.doc.pdfBase64);
-          const task = pdfjsLib.getDocument({ data: bytes });
-          const loadedPdf = await task.promise;
-          if (cancelled) {
-            await (loadedPdf as { destroy?: () => Promise<void> }).destroy?.();
-            return;
-          }
-          setPdfDoc(loadedPdf);
-          setPdfNumPages(loadedPdf.numPages);
-          setLoading(false);
-
-          const extracted: string[] = [];
-          const cap = Math.min(loadedPdf.numPages, 80);
-          for (let p = 1; p <= cap; p += 1) {
+        const extracted: string[] = [];
+        const cap = Math.min(loadedPdf.numPages, 120);
+        for (let p = 1; p <= cap; p += 1) {
+          if (cancelledCheck?.()) return;
+          try {
             const page = await loadedPdf.getPage(p);
             const tc = await page.getTextContent();
             const line = tc.items
@@ -929,9 +814,75 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
               .replace(/\s+/g, " ")
               .trim();
             extracted.push(line);
+          } catch {
+            extracted.push("");
           }
-          if (!cancelled) setPdfPageTexts(extracted);
         }
+        if (!cancelledCheck?.()) setPdfPageTexts(extracted);
+      } catch (err) {
+        const name = (err as { name?: string })?.name ?? "";
+        if (name === "PasswordException") {
+          setPasswordNeeded(true);
+          setPasswordError(
+            password ? "Incorrect password. Please try again." : "",
+          );
+          return;
+        }
+        // Fallback seamlessly to Chromium's native PDF renderer
+        setUseNativeViewer(true);
+        setStatusToast("Switched to Native PDF engine for this file.");
+        setTimeout(() => setStatusToast(""), 3500);
+      }
+    },
+    [],
+  );
+
+  // Load PDF whenever ?file= changes
+  useEffect(() => {
+    if (!api || !sourceParam) {
+      setDoc(null);
+      setRawPdfBytes(null);
+      setPdfDoc(null);
+      setPdfNumPages(0);
+      setPdfPageTexts([]);
+      setErrorMsg("");
+      setPasswordNeeded(false);
+      setUseNativeViewer(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg("");
+    setAiSummary("");
+    setPdfDoc(null);
+    setRawPdfBytes(null);
+    setPdfNumPages(0);
+    setPdfPageTexts([]);
+    setPageBgColors({});
+    setPasswordNeeded(false);
+    setUseNativeViewer(false);
+
+    void api
+      .invoke("doc-studio:load", { source: sourceParam })
+      .then(async (res) => {
+        if (cancelled) return;
+        const payload = res as { doc: StudioPdfPayload; savedState: StudioSavedState | null };
+        setDoc(payload.doc);
+        setMarks(payload.savedState?.marks ?? []);
+        setBookmarkedPages(payload.savedState?.bookmarkedPages ?? []);
+        setNotes(payload.savedState?.notes ?? "");
+        setHistoryPast([]);
+        setHistoryFuture([]);
+        setActivePage(1);
+        refreshRecent();
+
+        const bytes = toUint8ArrayCopy(payload.doc.pdfBytes, payload.doc.pdfBase64);
+        if (!bytes) {
+          throw new Error("Could not decode PDF binary stream.");
+        }
+        setRawPdfBytes(bytes);
+        setLoading(false);
+        await openPdfBytesWithPassword(bytes, undefined, () => cancelled);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -945,16 +896,16 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     return () => {
       cancelled = true;
     };
-  }, [api, sourceParam, refreshRecent]);
+  }, [api, sourceParam, refreshRecent, openPdfBytesWithPassword]);
 
-  // Persist marks / bookmarks / notes cleanly when changed
+  // Persist marks / bookmarks / notes cleanly
   useEffect(() => {
     if (!api || !doc) return;
     const timer = setTimeout(() => {
       void api.invoke("doc-studio:save-state", {
         source: doc.source,
         fileName: doc.fileName,
-        kind: doc.kind,
+        kind: "pdf",
         bookmarkedPages,
         notes,
         marks,
@@ -963,14 +914,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     return () => clearTimeout(timer);
   }, [api, doc, bookmarkedPages, notes, marks]);
 
-  const totalPages = useMemo(() => {
-    if (!doc) return 0;
-    if (doc.kind === "pdf") return pdfNumPages;
-    if (doc.kind === "pptx") return doc.slides?.length ?? 0;
-    return 1;
-  }, [doc, pdfNumPages]);
+  const totalPages = pdfNumPages;
 
-  // Keyboard shortcuts for Studio tools, undo/redo, and page navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1012,30 +957,16 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [totalPages, handleUndo, handleRedo]);
 
-  const fullExtractedText = useMemo(() => {
-    if (!doc) return "";
-    if (doc.kind === "pdf") return pdfPageTexts.join("\n\n");
-    if (doc.kind === "markdown") return mdDraft;
-    return doc.textContent ?? "";
-  }, [doc, pdfPageTexts, mdDraft]);
-
+  const fullExtractedText = useMemo(() => pdfPageTexts.join("\n\n"), [pdfPageTexts]);
   const offlineSummary = useMemo(() => computeOfflineSummary(fullExtractedText), [fullExtractedText]);
 
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q || !doc) return [] as Array<{ page: number; snippet: string }>;
-    if (doc.kind === "pdf") {
-      return pdfPageTexts
-        .map((txt, idx) => ({ page: idx + 1, txt }))
-        .filter((item) => item.txt.toLowerCase().includes(q))
-        .map((item) => ({ page: item.page, snippet: item.txt.slice(0, 120) }));
-    }
-    if (doc.kind === "pptx" && doc.slides) {
-      return doc.slides
-        .filter((s) => `${s.title} ${s.bullets.join(" ")}`.toLowerCase().includes(q))
-        .map((s) => ({ page: s.index, snippet: s.title }));
-    }
-    return [];
+    return pdfPageTexts
+      .map((txt, idx) => ({ page: idx + 1, txt }))
+      .filter((item) => item.txt.toLowerCase().includes(q))
+      .map((item) => ({ page: item.page, snippet: item.txt.slice(0, 120) }));
   }, [searchQuery, doc, pdfPageTexts]);
 
   const jumpToPage = (pageNum: number) => {
@@ -1059,9 +990,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const handleExportNotes = async () => {
     if (!api || !doc) return;
     const lines: string[] = [
-      `# ${doc.fileName} — Browzzer Document Studio Notes`,
+      `# ${doc.fileName} — Browzzer PDF Studio Notes`,
       `- Source: ${doc.source}`,
-      `- Type: ${doc.kind.toUpperCase()} (${formatBytes(doc.sizeBytes)})`,
+      `- Size: ${formatBytes(doc.sizeBytes)}`,
       `- Words: ${offlineSummary.wordCount} (~${offlineSummary.readingMinutes} min read)`,
       "",
     ];
@@ -1122,10 +1053,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     if (!api || !doc || (!fullExtractedText.trim() && !pdfDoc)) return;
     setAiLoading(true);
     try {
-      const pageImages =
-        doc.kind === "pdf" && pdfDoc
-          ? await capturePdfPageImages([activePage, activePage + 1, 1])
-          : undefined;
+      const pageImages = pdfDoc ? await capturePdfPageImages([activePage, activePage + 1, 1]) : undefined;
       const res = (await api.invoke("doc-studio:summarize-ai", {
         fileName: doc.fileName,
         content: fullExtractedText,
@@ -1149,26 +1077,13 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
   const handleDropFile = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
-    if (file?.path) {
+    if (!file?.path) return;
+    if (file.path.toLowerCase().endsWith(".pdf")) {
       onNavigate(`browzzer://tools?file=${encodeURIComponent(file.path)}`);
+    } else {
+      onNavigate(`browzzer://reader?file=${encodeURIComponent(file.path)}`);
     }
   };
-
-  const sortedCsvRows = useMemo(() => {
-    if (!doc?.csvData) return [];
-    const rows = [...doc.csvData.rows];
-    if (csvSortCol === null) return rows;
-    return rows.sort((a, b) => {
-      const av = a[csvSortCol] ?? "";
-      const bv = b[csvSortCol] ?? "";
-      const an = Number(av);
-      const bn = Number(bv);
-      if (!Number.isNaN(an) && !Number.isNaN(bn) && av !== "" && bv !== "") {
-        return csvSortAsc ? an - bn : bn - an;
-      }
-      return csvSortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
-    });
-  }, [doc, csvSortCol, csvSortAsc]);
 
   return (
     <div
@@ -1176,7 +1091,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDropFile}
     >
-      {/* Top Studio Toolbar */}
       <div className="doc-studio-toolbar">
         <div className="doc-studio-group">
           <button
@@ -1189,7 +1103,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           </button>
           <div className="doc-studio-pill-track">
             <button type="button" className="doc-studio-tool-btn" onClick={() => void handleOpenPicker()}>
-              Open
+              Open PDF
             </button>
             <button
               type="button"
@@ -1198,16 +1112,23 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             >
               URL
             </button>
+            <button
+              type="button"
+              className="doc-studio-tool-btn"
+              onClick={() => onNavigate("browzzer://reader")}
+              title="Open Markdown, Word, Slides & Sheet Reader"
+            >
+              File Reader
+            </button>
           </div>
           {doc && (
             <div className="doc-studio-file-chip" title={doc.fileName}>
-              <span className="doc-studio-kind-badge">{doc.kind}</span>
+              <span className="doc-studio-kind-badge">PDF</span>
               <span className="doc-studio-filename">{doc.fileName}</span>
             </div>
           )}
         </div>
 
-        {/* Annotation Tool Palette */}
         <div className="doc-studio-group">
           <div className="doc-studio-pill-track">
             {(
@@ -1288,50 +1209,46 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     </button>
                   ))}
                 </div>
-                {doc?.kind === "pdf" && (
-                  <>
-                    <div className="doc-studio-popover-label" style={{ marginTop: 2 }}>
-                      Paper Reading Tint
-                    </div>
-                    <div className="doc-studio-pill-track" style={{ width: "100%" }}>
-                      {(
-                        [
-                          { id: "crisp", label: "Crisp" },
-                          { id: "sepia", label: "Sepia" },
-                          { id: "dark", label: "Night" },
-                        ] as Array<{ id: PaperTint; label: string }>
-                      ).map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          style={{ flex: 1 }}
-                          className={`doc-studio-tool-btn ${paperTint === t.id ? "active" : ""}`}
-                          onClick={() => setPaperTint(t.id)}
-                        >
-                          {t.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="doc-studio-pill-track" style={{ width: "100%" }}>
-                      <button
-                        type="button"
-                        style={{ flex: 1 }}
-                        className={`doc-studio-tool-btn ${!singlePageMode ? "active" : ""}`}
-                        onClick={() => setSinglePageMode(false)}
-                      >
-                        Continuous
-                      </button>
-                      <button
-                        type="button"
-                        style={{ flex: 1 }}
-                        className={`doc-studio-tool-btn ${singlePageMode ? "active" : ""}`}
-                        onClick={() => setSinglePageMode(true)}
-                      >
-                        Single Page
-                      </button>
-                    </div>
-                  </>
-                )}
+                <div className="doc-studio-popover-label" style={{ marginTop: 2 }}>
+                  Paper Reading Tint
+                </div>
+                <div className="doc-studio-pill-track" style={{ width: "100%" }}>
+                  {(
+                    [
+                      { id: "crisp", label: "Crisp" },
+                      { id: "sepia", label: "Sepia" },
+                      { id: "dark", label: "Night" },
+                    ] as Array<{ id: PaperTint; label: string }>
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      style={{ flex: 1 }}
+                      className={`doc-studio-tool-btn ${paperTint === t.id ? "active" : ""}`}
+                      onClick={() => setPaperTint(t.id)}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="doc-studio-pill-track" style={{ width: "100%" }}>
+                  <button
+                    type="button"
+                    style={{ flex: 1 }}
+                    className={`doc-studio-tool-btn ${!singlePageMode ? "active" : ""}`}
+                    onClick={() => setSinglePageMode(false)}
+                  >
+                    Continuous
+                  </button>
+                  <button
+                    type="button"
+                    style={{ flex: 1 }}
+                    className={`doc-studio-tool-btn ${singlePageMode ? "active" : ""}`}
+                    onClick={() => setSinglePageMode(true)}
+                  >
+                    Single Page
+                  </button>
+                </div>
                 {doc && (
                   <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
                     <button
@@ -1339,13 +1256,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                       className="pill-btn"
                       style={{ flex: 1, fontSize: 11 }}
                       onClick={() => {
-                        const txt =
-                          doc.kind === "pdf"
-                            ? pdfPageTexts[activePage - 1] ?? ""
-                            : fullExtractedText;
+                        const txt = pdfPageTexts[activePage - 1] ?? "";
                         if (txt) {
                           void navigator.clipboard?.writeText(txt);
-                          setStatusToast(`Copied Page ${activePage} text to clipboard`);
+                          setStatusToast(`Copied Page ${activePage} text`);
                           setTimeout(() => setStatusToast(""), 2400);
                         }
                         setStyleMenuOpen(false);
@@ -1393,9 +1307,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           </div>
         </div>
 
-        {/* Zoom / Page Jump / Mode / Export */}
         <div className="doc-studio-group">
-          {doc && totalPages > 1 && (
+          {doc && totalPages > 1 && !useNativeViewer && (
             <div className="doc-studio-pill-track">
               <button
                 type="button"
@@ -1418,13 +1331,14 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
               </button>
             </div>
           )}
-          {doc?.kind === "markdown" && (
+          {nativePdfUrl && (
             <button
               type="button"
-              className={`doc-studio-tool-btn ${mdSplitEdit ? "active" : ""}`}
-              onClick={() => setMdSplitEdit((v) => !v)}
+              className={`doc-studio-tool-btn ${useNativeViewer ? "active" : ""}`}
+              title="Switch between Annotation Canvas and Chromium Native PDF Engine"
+              onClick={() => setUseNativeViewer((v) => !v)}
             >
-              Split Editor
+              {useNativeViewer ? "Annotate Mode" : "Native PDF"}
             </button>
           )}
           <div className="doc-studio-pill-track">
@@ -1438,7 +1352,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             <button
               type="button"
               className="doc-studio-tool-btn"
-              title="Reset to 100% / Fit"
               onClick={() => setZoom((z) => (Math.abs(z - 1) < 0.05 ? 1.25 : 1))}
             >
               {Math.round(zoom * 100)}%
@@ -1452,19 +1365,18 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             </button>
           </div>
           {doc && (
-            <button
-              type="button"
-              className={`doc-studio-tool-btn ${bookmarkedPages.includes(activePage) ? "active" : ""}`}
-              onClick={() => toggleBookmarkPage(activePage)}
-              title="Bookmark current page/slide"
-            >
-              {bookmarkedPages.includes(activePage) ? "★ Marked" : "☆ Mark"}
-            </button>
-          )}
-          {doc && (
-            <button type="button" className="doc-studio-tool-btn" onClick={() => void handleExportNotes()}>
-              Export
-            </button>
+            <>
+              <button
+                type="button"
+                className={`doc-studio-tool-btn ${bookmarkedPages.includes(activePage) ? "active" : ""}`}
+                onClick={() => toggleBookmarkPage(activePage)}
+              >
+                {bookmarkedPages.includes(activePage) ? "★ Marked" : "☆ Mark"}
+              </button>
+              <button type="button" className="doc-studio-tool-btn" onClick={() => void handleExportNotes()}>
+                Export
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1494,12 +1406,12 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
         >
           <input
             className="field-input"
-            placeholder="Paste local file path or https:// document URL (.pdf, .pptx, .docx, .md, .csv)..."
+            placeholder="Paste local PDF path or https:// PDF URL..."
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
           />
           <button type="submit" className="pill-btn primary">
-            Open
+            Open PDF
           </button>
         </form>
       )}
@@ -1517,15 +1429,13 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
         </div>
       )}
 
-      {/* Main 3-Pane Studio Workspace */}
       <div className="doc-studio-body">
-        {/* Left Outline & Annotations Rail */}
         {doc && (
           <aside className={`doc-studio-rail ${leftRailOpen ? "" : "collapsed"}`}>
             <div className="doc-studio-panel-scroll">
               <input
                 className="field-input"
-                placeholder="Search document..."
+                placeholder="Search PDF text..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{ fontSize: 12 }}
@@ -1548,67 +1458,26 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 </div>
               )}
 
-              {doc.kind === "pdf" && (
-                <>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
-                    Pages ({pdfNumPages})
-                  </div>
-                  {Array.from({ length: pdfNumPages }, (_, idx) => idx + 1).map((p) => {
-                    const count = marks.filter((m) => m.page === p).length;
-                    const marked = bookmarkedPages.includes(p);
-                    return (
-                      <button
-                        key={p}
-                        type="button"
-                        className={`doc-studio-rail-item ${activePage === p ? "active" : ""}`}
-                        onClick={() => jumpToPage(p)}
-                      >
-                        <span>
-                          {marked ? "★ " : ""}Page {p}
-                        </span>
-                        {count > 0 && <span style={{ fontSize: 10.5, opacity: 0.75 }}>{count}</span>}
-                      </button>
-                    );
-                  })}
-                </>
-              )}
-
-              {doc.kind === "pptx" && doc.slides && (
-                <>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
-                    Slides ({doc.slides.length})
-                  </div>
-                  {doc.slides.map((s) => (
-                    <button
-                      key={s.index}
-                      type="button"
-                      className={`doc-studio-rail-item ${activePage === s.index ? "active" : ""}`}
-                      onClick={() => jumpToPage(s.index)}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {s.index}. {s.title}
-                      </span>
-                    </button>
-                  ))}
-                </>
-              )}
-
-              {(doc.kind === "markdown" || doc.kind === "docx") && (
-                <>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
-                    Document Outline
-                  </div>
-                  {offlineSummary.headings.length === 0 ? (
-                    <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>No headings detected</div>
-                  ) : (
-                    offlineSummary.headings.map((h, i) => (
-                      <div key={i} className="doc-studio-rail-item" style={{ cursor: "default" }}>
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h}</span>
-                      </div>
-                    ))
-                  )}
-                </>
-              )}
+              <div style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 600 }}>
+                Pages ({pdfNumPages})
+              </div>
+              {Array.from({ length: pdfNumPages }, (_, idx) => idx + 1).map((p) => {
+                const count = marks.filter((m) => m.page === p).length;
+                const marked = bookmarkedPages.includes(p);
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`doc-studio-rail-item ${activePage === p ? "active" : ""}`}
+                    onClick={() => jumpToPage(p)}
+                  >
+                    <span>
+                      {marked ? "★ " : ""}Page {p}
+                    </span>
+                    {count > 0 && <span style={{ fontSize: 10.5, opacity: 0.75 }}>{count}</span>}
+                  </button>
+                );
+              })}
 
               {marks.length > 0 && (
                 <>
@@ -1636,7 +1505,6 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           </aside>
         )}
 
-        {/* Center Document Stage */}
         <main
           ref={stageRef}
           className="doc-studio-stage"
@@ -1644,36 +1512,79 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             if (styleMenuOpen) setStyleMenuOpen(false);
           }}
         >
-          {loading && <div className="card">Loading document into Browzzer Studio...</div>}
+          {loading && <div className="card">Loading PDF into Browzzer PDF Studio...</div>}
           {errorMsg && (
             <div className="card" style={{ maxWidth: 640, color: "var(--danger, #f43f5e)" }}>
-              <strong>Could not open document</strong>
+              <strong>Could not open PDF</strong>
               <div>{errorMsg}</div>
             </div>
+          )}
+
+          {passwordNeeded && rawPdfBytes && (
+            <form
+              className="card"
+              style={{ maxWidth: 420, width: "100%", display: "flex", flexDirection: "column", gap: 10 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void openPdfBytesWithPassword(rawPdfBytes, passwordDraft);
+              }}
+            >
+              <strong>This PDF is Password-Protected</strong>
+              <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Enter the document password to unlock and annotate it inside PDF Studio.
+              </span>
+              <input
+                type="password"
+                className="field-input"
+                placeholder="PDF password"
+                value={passwordDraft}
+                onChange={(e) => setPasswordDraft(e.target.value)}
+                autoFocus
+              />
+              {passwordError && <span style={{ fontSize: 12, color: "var(--danger)" }}>{passwordError}</span>}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="submit" className="pill-btn primary">
+                  Unlock PDF
+                </button>
+                {nativePdfUrl && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => {
+                      setPasswordNeeded(false);
+                      setUseNativeViewer(true);
+                    }}
+                  >
+                    Try Native Engine
+                  </button>
+                )}
+              </div>
+            </form>
           )}
 
           {!loading && !errorMsg && !doc && (
             <div className="doc-studio-empty">
               <div>
-                <h2 style={{ marginBottom: 6 }}>Browzzer Document Studio</h2>
+                <h2 style={{ marginBottom: 6 }}>Browzzer PDF Studio</h2>
                 <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-                  Open any <strong>.pdf</strong>, <strong>.pptx</strong>, <strong>.docx</strong>, <strong>.md</strong>,{" "}
-                  <strong>.csv</strong>, <strong>.json</strong>, or <strong>.txt</strong> file to annotate, highlight,
-                  pin notes, and generate AI or offline summaries. Drop any file here or pick one below.
+                  Dedicated high-compatibility <strong>.pdf</strong> reader &amp; annotator (supporting encrypted PDFs, CJK fonts, scanned PDFs, &amp; native engine fallback). Looking for Markdown, Word, Slides, or Sheets? Open <strong>File Reader</strong> right beside Studio.
                 </div>
               </div>
-              <div style={{ display: "flex", justifyContent: "center", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "center", gap: 10, flexWrap: "wrap" }}>
                 <button type="button" className="pill-btn primary" onClick={() => void handleOpenPicker()}>
-                  Open Local Document
+                  Open PDF File
                 </button>
                 <button type="button" className="pill-btn" onClick={() => setUrlPromptOpen(true)}>
-                  Open From URL / Path
+                  Open PDF URL / Path
+                </button>
+                <button type="button" className="pill-btn" onClick={() => onNavigate("browzzer://reader")}>
+                  Open Markdown / Office Reader
                 </button>
               </div>
               {recentDocs.length > 0 && (
                 <div>
                   <div style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 600, marginBottom: 8, textAlign: "left" }}>
-                    Recent Documents
+                    Recent PDFs
                   </div>
                   <div className="doc-studio-recent-grid">
                     {recentDocs.map((item) => (
@@ -1687,7 +1598,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                           {item.fileName}
                         </strong>
                         <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {item.kind.toUpperCase()} · {item.marks.length} marks
+                          PDF · {item.marks.length} marks
                         </span>
                       </button>
                     ))}
@@ -1697,8 +1608,15 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             </div>
           )}
 
-          {/* PDF Multi-Page Canvas + Annotation Overlay */}
-          {!loading && !errorMsg && doc?.kind === "pdf" && pdfDoc &&
+          {!loading && !errorMsg && useNativeViewer && nativePdfUrl && (
+            <embed
+              src={nativePdfUrl}
+              type="application/pdf"
+              className="doc-studio-native-pdf"
+            />
+          )}
+
+          {!loading && !errorMsg && !useNativeViewer && !passwordNeeded && doc && pdfDoc &&
             (singlePageMode ? [activePage] : Array.from({ length: pdfNumPages }, (_, i) => i + 1)).map((pageNum) => (
               <div
                 key={pageNum}
@@ -1742,233 +1660,8 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 </AnnotationOverlay>
               </div>
             ))}
-
-          {/* PPTX Slide Deck Workspace */}
-          {!loading && !errorMsg && doc?.kind === "pptx" && doc.slides && (
-            <div style={{ width: "100%", maxWidth: Math.round(920 * zoom), display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="row-between">
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={activePage <= 1}
-                    onClick={() => jumpToPage(activePage - 1)}
-                  >
-                    ← Prev Slide
-                  </button>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    Slide {activePage} / {doc.slides.length}
-                  </span>
-                  <button
-                    type="button"
-                    className="pill-btn"
-                    disabled={activePage >= doc.slides.length}
-                    onClick={() => jumpToPage(activePage + 1)}
-                  >
-                    Next Slide →
-                  </button>
-                </div>
-              </div>
-              {(() => {
-                const slide = doc.slides[activePage - 1] ?? doc.slides[0];
-                if (!slide) return null;
-                return (
-                  <>
-                    <div className="doc-studio-slide-stage">
-                      <AnnotationOverlay
-                        page={slide.index}
-                        tool={tool}
-                        color={color}
-                        strokeWidth={strokeWidth}
-                        marks={marks}
-                        onAddMark={(m) => commitMarks((prev) => [...prev, m])}
-                        onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
-                        onEraseBrush={handleEraseBrush}
-                        onEraseRect={handleEraseRect}
-                        onUpdateNoteText={(id, text) =>
-                          setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
-                        }
-                      >
-                        <div className="doc-studio-slide-title">{slide.title}</div>
-                        {slide.bullets.length > 0 && (
-                          <ul className="doc-studio-slide-bullets">
-                            {slide.bullets.map((b, idx) => (
-                              <li key={idx}>{b}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </AnnotationOverlay>
-                    </div>
-                    {slide.notes && (
-                      <div className="card" style={{ fontSize: 12.5 }}>
-                        <strong>Speaker Notes</strong>
-                        <div style={{ color: "var(--text-secondary)", marginTop: 4 }}>{slide.notes}</div>
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          )}
-
-          {/* Markdown Reader + Split Live Editor */}
-          {!loading && !errorMsg && doc?.kind === "markdown" && (
-            <div
-              className="doc-studio-paper-sheet"
-              style={{
-                maxWidth: mdSplitEdit ? 1200 : Math.round(860 * zoom),
-                display: "grid",
-                gridTemplateColumns: mdSplitEdit ? "1fr 1fr" : "1fr",
-              }}
-            >
-              {mdSplitEdit && (
-                <textarea
-                  className="field-input"
-                  value={mdDraft}
-                  onChange={(e) => setMdDraft(e.target.value)}
-                  style={{
-                    minHeight: 620,
-                    border: "none",
-                    borderRight: "1px solid var(--border)",
-                    borderRadius: 0,
-                    padding: 20,
-                    fontFamily: "ui-monospace, Consolas, monospace",
-                    fontSize: 13,
-                    resize: "vertical",
-                  }}
-                />
-              )}
-              <div style={{ position: "relative" }}>
-                <AnnotationOverlay
-                  page={1}
-                  tool={tool}
-                  color={color}
-                  strokeWidth={strokeWidth}
-                  marks={marks}
-                  onAddMark={(m) => commitMarks((prev) => [...prev, m])}
-                  onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
-                  onEraseBrush={handleEraseBrush}
-                  onEraseRect={handleEraseRect}
-                  onUpdateNoteText={(id, text) =>
-                    setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
-                  }
-                >
-                  <MarkdownBlocks source={mdDraft} />
-                </AnnotationOverlay>
-              </div>
-            </div>
-          )}
-
-          {/* DOCX Structured Reader */}
-          {!loading && !errorMsg && doc?.kind === "docx" && doc.docxBlocks && (
-            <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(860 * zoom) }}>
-              <AnnotationOverlay
-                page={1}
-                tool={tool}
-                color={color}
-                strokeWidth={strokeWidth}
-                marks={marks}
-                onAddMark={(m) => commitMarks((prev) => [...prev, m])}
-                onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
-                onEraseBrush={handleEraseBrush}
-                onEraseRect={handleEraseRect}
-                onUpdateNoteText={(id, text) =>
-                  setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
-                }
-              >
-                <div className="doc-studio-md-body">
-                  {doc.docxBlocks.map((b, idx) => {
-                    if (b.kind === "h1") return <h1 key={idx}>{b.text}</h1>;
-                    if (b.kind === "h2") return <h2 key={idx}>{b.text}</h2>;
-                    if (b.kind === "h3") return <h3 key={idx}>{b.text}</h3>;
-                    if (b.kind === "li") return <li key={idx} style={{ marginLeft: 18 }}>{b.text}</li>;
-                    return <p key={idx}>{b.text}</p>;
-                  })}
-                </div>
-              </AnnotationOverlay>
-            </div>
-          )}
-
-          {/* CSV / TSV Data Grid */}
-          {!loading && !errorMsg && doc?.kind === "csv" && doc.csvData && (
-            <div className="doc-studio-paper-sheet" style={{ maxWidth: 1100, overflowX: "auto" }}>
-              <table className="doc-studio-csv-table">
-                <thead>
-                  <tr>
-                    {doc.csvData.headers.map((h, colIdx) => (
-                      <th
-                        key={colIdx}
-                        onClick={() => {
-                          if (csvSortCol === colIdx) setCsvSortAsc((v) => !v);
-                          else {
-                            setCsvSortCol(colIdx);
-                            setCsvSortAsc(true);
-                          }
-                        }}
-                      >
-                        {h} {csvSortCol === colIdx ? (csvSortAsc ? "↑" : "↓") : ""}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedCsvRows.map((row, rIdx) => (
-                    <tr key={rIdx}>
-                      {doc.csvData?.headers.map((_, cIdx) => (
-                        <td key={cIdx}>{row[cIdx] ?? ""}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* JSON / Plain Text / Code Reader */}
-          {!loading && !errorMsg && doc && (doc.kind === "json" || doc.kind === "text") && (
-            <div className="doc-studio-paper-sheet" style={{ maxWidth: Math.round(900 * zoom) }}>
-              <AnnotationOverlay
-                page={1}
-                tool={tool}
-                color={color}
-                strokeWidth={strokeWidth}
-                marks={marks}
-                onAddMark={(m) => commitMarks((prev) => [...prev, m])}
-                onEraseMark={(id) => commitMarks((prev) => prev.filter((x) => x.id !== id))}
-                onEraseBrush={handleEraseBrush}
-                onEraseRect={handleEraseRect}
-                onUpdateNoteText={(id, text) =>
-                  setMarks((prev) => prev.map((x) => (x.id === id ? { ...x, text } : x)))
-                }
-              >
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: 28,
-                    fontFamily: "ui-monospace, Consolas, monospace",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    whiteSpace: "pre-wrap",
-                    userSelect: "text",
-                  }}
-                >
-                  {(() => {
-                    if (doc.kind === "json" && doc.textContent) {
-                      try {
-                        return JSON.stringify(JSON.parse(doc.textContent), null, 2);
-                      } catch {
-                        return doc.textContent;
-                      }
-                    }
-                    return doc.textContent ?? "";
-                  })()}
-                </pre>
-              </AnnotationOverlay>
-            </div>
-          )}
         </main>
 
-        {/* Right Studio Inspector (Summary, AI Q&A, Notes) */}
         {doc && (
           <aside className={`doc-studio-inspector ${inspectorOpen ? "" : "collapsed"}`}>
             <div className="doc-studio-panel-tabs">
@@ -1991,9 +1684,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             {inspectorTab === "summary" ? (
               <div className="doc-studio-panel-scroll">
                 <div className="doc-studio-card">
-                  <div className="doc-studio-popover-label">Document Insights</div>
+                  <div className="doc-studio-popover-label">PDF Insights</div>
                   <div style={{ fontSize: 12.5 }}>
-                    <strong>{offlineSummary.wordCount}</strong> words · ~<strong>{offlineSummary.readingMinutes} min</strong> read ·{" "}
+                    <strong>{pdfNumPages}</strong> pages · <strong>{offlineSummary.wordCount}</strong> words ·{" "}
                     {formatBytes(doc.sizeBytes)}
                   </div>
                 </div>
@@ -2011,7 +1704,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
 
                 <div className="doc-studio-card">
                   <div className="row-between">
-                    <strong style={{ fontSize: 12 }}>AI Studio Assistant</strong>
+                    <strong style={{ fontSize: 12 }}>AI PDF Assistant</strong>
                     <button
                       type="button"
                       className="pill-btn primary"
@@ -2031,7 +1724,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                   >
                     <input
                       className="field-input"
-                      placeholder="Ask anything about this doc..."
+                      placeholder="Ask anything about this PDF..."
                       value={aiQuestion}
                       onChange={(e) => setAiQuestion(e.target.value)}
                       style={{ fontSize: 12 }}
@@ -2050,9 +1743,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                         borderTop: "1px solid var(--border-subtle)",
                       }}
                     >
-                      <div className="doc-studio-md-body" style={{ padding: 0, fontSize: 12.5 }}>
-                        <MarkdownBlocks source={aiSummary} />
-                      </div>
+                      <MarkdownRichView source={aiSummary} />
                     </div>
                   )}
                 </div>

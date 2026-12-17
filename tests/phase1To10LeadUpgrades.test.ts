@@ -557,6 +557,7 @@ describe("Phase 1-10 Lead Upgrades Verification", () => {
           ai: { rateLimiterEnabled: false },
         }) as unknown as BrowserSettings,
       downloadsDir: path.join(dir, "quarantine"),
+      dnsResolver: async () => [{ address: "93.184.216.34", family: 4 }],
       confirmCommitStep: async (req) => {
         commitLogs.push(req);
         if (mutateActionDuringConfirm) {

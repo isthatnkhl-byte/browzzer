@@ -6,13 +6,16 @@ import {
   ClaudeAcpHost,
   CLI_AGENT_PRESETS,
   extractCliStreamEvent,
+  formatBrowzzerCliToolsSection,
   isCliAgentProvider,
+  parseCliToolCallsFromText,
 } from "../electron/main/agent/claudeAcpHost";
 import {
   defaultBaseUrlForProvider,
   defaultModelForProvider,
   resolveModelSpec,
 } from "../electron/main/agent/modelCatalog";
+import { modelFailure } from "../electron/main/agent/failureTaxonomy";
 import { collectStreamedTurn, streamProviderTurn } from "../electron/main/agent/models";
 import {
   CLI_AGENT_BOT_PRESETS,
@@ -57,13 +60,15 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
         prompt: "Inspect page",
       }),
     ).toEqual([
-      "-p",
+      "--input-format",
+      "stream-json",
       "--output-format",
       "stream-json",
       "--model",
       "gemini-2.5-pro",
       "--effort",
       "high",
+      "-p=",
     ]);
 
     expect(
@@ -105,7 +110,7 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
         streamEvents: true,
         prompt: "Summarize",
       }),
-    ).toEqual(["-p", "", "--output-format", "stream-json", "--model", "gemini-2.5-pro"]);
+    ).toEqual(["--output-format", "stream-json", "--model", "gemini-2.5-pro", "-p="]);
 
     expect(
       host.buildCliArgs({
@@ -134,6 +139,24 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
   });
 
   it("normalizes Antigravity, Claude, Codex, Gemini, OpenCode, and plain-text stdout streams", () => {
+    expect(
+      extractCliStreamEvent(
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_type: "agent_response", text_delta: "Agy token" },
+        }),
+      ),
+    ).toEqual({ delta: "Agy token" });
+
+    expect(
+      extractCliStreamEvent(
+        JSON.stringify({
+          event: "result",
+          result: { status: "SUCCESS", response: "Done" },
+        }),
+      ),
+    ).toEqual({ finalResult: "Done" });
+
     expect(
       extractCliStreamEvent(
         JSON.stringify({ event: { delta: { type: "text_delta", text: "Hello " } } }),
@@ -177,13 +200,16 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
         "let buf = '';",
         "process.stdin.on('data', (c) => { buf += c.toString(); });",
         "process.stdin.on('end', () => {",
-        "  if (buf.includes('TRIGGER_FAIL')) {",
+        "  let promptText = buf.trim();",
+        "  try { const parsed = JSON.parse(promptText); if (parsed?.message?.content) promptText = parsed.message.content; } catch {}",
+        "  if (promptText.includes('TRIGGER_FAIL')) {",
         "    process.stderr.write('Auth error with key ' + (process.env.GEMINI_API_KEY || ''));",
         "    process.exit(1);",
         "  }",
-        "  process.stdout.write(JSON.stringify({ type: 'message', role: 'assistant', content: 'Antigravity reply: ' }) + '\\n');",
-        "  process.stdout.write(JSON.stringify({ type: 'result', result: 'fallback' }) + '\\n');",
-        "  process.stdout.write(JSON.stringify({ event: { delta: { type: 'text_delta', text: buf.trim() } } }) + '\\n');",
+        "  process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'c1' }) + '\\n');",
+        "  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Antigravity reply: ' } }) + '\\n');",
+        "  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: promptText } }) + '\\n');",
+        "  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Antigravity reply: ' + promptText } }) + '\\n');",
         "});",
       ].join("\n"),
       "utf8",
@@ -250,6 +276,150 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
       expect(turn.provider).toBe("antigravity-cli");
       expect(turn.text).toContain("Antigravity reply:");
       expect(turn.text).toContain("Stream check");
+
+      expect(
+        extractCliStreamEvent(
+          JSON.stringify({
+            event: "result",
+            result: { status: "ERROR", error: "Your AI credits balance is too low to continue." },
+          }),
+        ),
+      ).toEqual({ error: "Your AI credits balance is too low to continue." });
+      expect(modelFailure("Your AI credits balance is too low to continue.").kind).toBe(
+        "quota_exhausted",
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("advertises Browzzer browser tools to CLI bots, extracts browzzer_tool_call blocks into toolCalls, and passes toolResults back across turns", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-cli-tools-"));
+    const scriptPath = path.join(tmpDir, "mock-agy-tools.js");
+    const wrapperPath =
+      process.platform === "win32"
+        ? path.join(tmpDir, "mock-agy-tools.cmd")
+        : path.join(tmpDir, "mock-agy-tools.sh");
+
+    fs.writeFileSync(
+      scriptPath,
+      [
+        "let buf = '';",
+        "process.stdin.on('data', (c) => { buf += c.toString(); });",
+        "process.stdin.on('end', () => {",
+        "  let promptText = buf.trim();",
+        "  try { const parsed = JSON.parse(promptText); if (parsed?.message?.content) promptText = parsed.message.content; } catch {}",
+        "  const hasToolResult = promptText.includes('<browzzer_tool_result tool_call_id=');",
+        "  const delta = hasToolResult",
+        "    ? 'Opened Maps and found 4.6 rated dining spots.'",
+        "    : 'Opening Google Maps...\\n```browzzer_tool_call\\n{\"name\":\"tab_open\",\"input\":{\"url\":\"https://maps.google.com\"}}\\n```';",
+        "  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: delta } }) + '\\n');",
+        "  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: delta } }) + '\\n');",
+        "});",
+      ].join("\n"),
+      "utf8",
+    );
+
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        wrapperPath,
+        `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
+        "utf8",
+      );
+    } else {
+      fs.writeFileSync(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, {
+        mode: 0o755,
+      });
+    }
+
+    try {
+      const sampleTools = [
+        {
+          name: "tab_open",
+          description: "Open a URL in a new browser tab",
+          parameters: {
+            type: "object" as const,
+            properties: { url: { type: "string" } },
+            required: ["url"],
+          },
+        },
+        {
+          name: "tab_read",
+          description: "Read the active tab DOM",
+          parameters: { type: "object" as const, properties: {} },
+        },
+      ];
+      expect(formatBrowzzerCliToolsSection(sampleTools)).toContain("tab_open");
+
+      const parsedInline = parseCliToolCallsFromText(
+        'Checking tab...\n```browzzer_tool_call\n{"name":"tab_read","input":{}}\n```',
+        new Set(["tab_open", "tab_read"]),
+      );
+      expect(parsedInline.cleanText).toBe("Checking tab...");
+      expect(parsedInline.toolCalls).toHaveLength(1);
+      expect(parsedInline.toolCalls[0].name).toBe("tab_read");
+
+      const spec = resolveModelSpec({ provider: "antigravity-cli", model: "gemini-4-hydrogen" });
+      const streamedDeltas: string[] = [];
+      const turn1 = await collectStreamedTurn(
+        streamProviderTurn({
+          ai: {
+            provider: "antigravity-cli",
+            model: "gemini-4-hydrogen",
+            apiKey: "",
+            cliExecutablePath: wrapperPath,
+            effort: "medium",
+            includeActiveTabScreenshot: false,
+            rateLimiterEnabled: true,
+          },
+          spec,
+          systemText: "System",
+          turns: [{ role: "user", text: "Open Google Maps and find top spots" }],
+          tools: sampleTools,
+        }),
+        { onTextDelta: (_acc, d) => streamedDeltas.push(d) },
+      );
+
+      expect(turn1.stopReason).toBe("tool_use");
+      expect(turn1.toolCalls).toHaveLength(1);
+      expect(turn1.toolCalls[0].name).toBe("tab_open");
+      expect(turn1.toolCalls[0].input).toEqual({ url: "https://maps.google.com" });
+      expect(streamedDeltas.join("")).not.toContain("browzzer_tool_call");
+
+      const turn2 = await collectStreamedTurn(
+        streamProviderTurn({
+          ai: {
+            provider: "antigravity-cli",
+            model: "gemini-4-hydrogen",
+            apiKey: "",
+            cliExecutablePath: wrapperPath,
+            effort: "medium",
+            includeActiveTabScreenshot: false,
+            rateLimiterEnabled: true,
+          },
+          spec,
+          systemText: "System",
+          turns: [
+            { role: "user", text: "Open Google Maps and find top spots" },
+            { role: "assistant", text: turn1.text, toolCalls: turn1.toolCalls },
+            {
+              role: "user",
+              text: "",
+              toolResults: [
+                {
+                  id: turn1.toolCalls[0].id,
+                  name: "tab_open",
+                  output: "Opened tab tab-2 at https://maps.google.com",
+                },
+              ],
+            },
+          ],
+          tools: sampleTools,
+        }),
+      );
+
+      expect(turn2.toolCalls).toEqual([]);
+      expect(turn2.text).toContain("Opened Maps and found 4.6 rated dining spots.");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

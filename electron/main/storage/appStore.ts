@@ -112,6 +112,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
     cliExecutablePath: "",
     includeActiveTabScreenshot: true,
     rateLimiterEnabled: true,
+    permissionMode: "ask_necessary",
   },
 };
 

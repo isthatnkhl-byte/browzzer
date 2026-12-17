@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { isIP } from "node:net";
 import path from "node:path";
 import {
   app,
@@ -13,6 +14,12 @@ import {
 import type { DohPreset, PermissionDecision, SitePermissionKind, VpnBackendKind, WorkspaceNetworkConfig } from "../../../shared/types";
 import type { AdblockEngine } from "./adblockEngine";
 import { applyOnionHeaderHygiene, buildTunnelProxyConfig } from "../network/leakGuard";
+import {
+  assertPublicAgentUrl,
+  isLiteralPrivateOrLocalUrl,
+  isPublicAddress,
+  type AddressResolver,
+} from "../network/ssrfGuard";
 
 export const DOH_PRESET_TEMPLATES: Record<Exclude<DohPreset, "system" | "custom">, string[]> = {
   cloudflare: ["https://cloudflare-dns.com/dns-query"],
@@ -572,4 +579,97 @@ export function ensureSessionHooks(
 
   // Downloads
   targetSession.on("will-download", opts.onDownload);
+}
+
+/**
+ * Creates a DNS-time SSRF + Keep-Out `webRequest.onBeforeRequest` guard for agent-controlled
+ * tabs (`agentControlledWcIds`). Respects per-session VPN/Tor SOCKS5 DNS routing while blocking
+ * literal private/loopback/metadata/Keep-Out URLs and resolving remote domain names before
+ * socket connect when traffic exits directly.
+ */
+export function createAgentNetworkRequestGuard(opts: {
+  getVpnMode?: (targetSession: Session) => VpnBackendKind;
+  isKeepOutBlocked?: (url: string) => boolean;
+  resolver?: AddressResolver;
+  blockedHostsRegistry?: Set<string>;
+}) {
+  return (
+    targetSession: Session,
+    details: { url: string; resourceType?: string; webContentsId?: number },
+  ): boolean | Promise<boolean> => {
+    const rawUrl = details.url;
+    if (!rawUrl) return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return false;
+    }
+    const isHttp = parsed.protocol === "http:" || parsed.protocol === "https:";
+    const isWs = parsed.protocol === "ws:" || parsed.protocol === "wss:";
+    if (!isHttp && !isWs) {
+      return false;
+    }
+
+    const httpEquivalent = isWs
+      ? `${parsed.protocol === "wss:" ? "https:" : "http:"}//${parsed.host}${parsed.pathname}${parsed.search}`
+      : parsed.href;
+
+    if (opts.isKeepOutBlocked?.(httpEquivalent)) {
+      return true;
+    }
+    if (isLiteralPrivateOrLocalUrl(rawUrl)) {
+      return true;
+    }
+    const cleanHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (opts.blockedHostsRegistry?.has(cleanHost)) {
+      return true;
+    }
+
+    const vpnActive = opts.getVpnMode ? opts.getVpnMode(targetSession) !== "off" : false;
+    if (vpnActive || isIP(cleanHost)) {
+      return false;
+    }
+
+    return assertPublicAgentUrl(httpEquivalent, {
+      vpnActive: false,
+      resolver: opts.resolver,
+    })
+      .then((res) => {
+        if (!res.ok) {
+          opts.blockedHostsRegistry?.add(cleanHost);
+        }
+        return !res.ok;
+      })
+      .catch(() => true);
+  };
+}
+
+/**
+ * Post-connect defense-in-depth handler for `webRequest.onResponseStarted` on agent tabs:
+ * detects rare 2ms 0-TTL DNS rebinding to non-public IPs, blacklists the offending host, and
+ * evicts Chromium's host resolver cache for the session.
+ */
+export function createAgentResolvedIpGuard(opts: {
+  getVpnMode?: (targetSession: Session) => VpnBackendKind;
+  blockedHostsRegistry: Set<string>;
+}) {
+  return (
+    targetSession: Session,
+    details: { url: string; ip?: string; resourceType?: string; webContentsId?: number },
+  ): void => {
+    const ip = details.ip?.trim();
+    if (!ip) return;
+    const vpnActive = opts.getVpnMode ? opts.getVpnMode(targetSession) !== "off" : false;
+    if (vpnActive) return;
+    if (!isPublicAddress(ip)) {
+      try {
+        const host = new URL(details.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (host) opts.blockedHostsRegistry.add(host);
+      } catch {
+        // Ignore invalid URL
+      }
+      void targetSession.clearHostResolverCache?.().catch(() => {});
+    }
+  };
 }

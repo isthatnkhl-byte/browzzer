@@ -1,86 +1,371 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CLI_AGENT_BOT_PRESETS,
   getCliAgentBotMeta,
   isCliAgentProviderId,
   type BrowserSettings,
+  type ChatAttachmentSummary,
   type ChatLoopState,
   type TabSnapshot,
   type UserRequestAnswer,
   type UserRequestView,
 } from "../../shared/types";
-import { IconBot, IconClose, IconSettings } from "./Icons";
+import type { SavableLoginSummary } from "../../shared/browserHandoff";
+import {
+  AgentMessageCard,
+  AgentRequestsStack,
+  mergeConsecutiveAssistantMessages,
+  PermissionShieldPicker,
+  type SavablePromptItem,
+} from "./AgentTracePrimitives";
+import {
+  applySlashCommand,
+  detectSlashCommand,
+  type AgentSkillItem,
+  type SlashCommandMatch,
+} from "../../shared/agentSkills";
+import {
+  filterSkillsForQuery,
+  SlashCommandPopup,
+  useAgentSkills,
+} from "./SlashCommandPopup";
+import { SkillsManagerModal } from "./SkillsManagerModal";
+import {
+  AttachPickerButton,
+  AttachmentBadgeList,
+  useChatAttachments,
+} from "./ChatAttachmentBar";
+import {
+  AppMentionComposerPopup,
+  applyAtMention,
+  detectAtMention,
+  useConnectedMcpApps,
+  type AtMentionMatch,
+  type ConnectedAppSummary,
+} from "./AppMentionComposerPopup";
+import { CompanionProfileModal } from "./CompanionProfileModal";
+import { CompanionSlot } from "./CompanionSlot";
+import { COMPANION_PRESETS, type CompanionVariant } from "../three/companionModels";
+import {
+  deriveCompanionActivity,
+  formatCompanionActivityLabel,
+  getStoredCompanionVariant,
+  subscribeCompanionVariant,
+} from "../three/companionActivity";
+import {
+  IconArrowRight,
+  IconChevronDown,
+  IconClose,
+  IconExpandWindow,
+  IconExternalLink,
+  IconPlus,
+  IconSettings,
+  IconStopSquare,
+  SiteLogo,
+} from "./Icons";
 
 interface AiSidebarProps {
   chat: ChatLoopState;
   requests: UserRequestView[];
   activeTab: TabSnapshot | null;
+  tabs?: TabSnapshot[];
   settings: BrowserSettings;
-  onSend: (prompt: string) => void;
+  onSend: (prompt: string, attachments?: ChatAttachmentSummary[]) => void;
   onSteer: (instruction: string) => void;
   onStop: () => void;
   onClear: () => void;
-  onAnswerRequest: (requestId: string, answer: UserRequestAnswer) => void;
+  onSelectChat?: (sessionId: string) => void;
+  onOpenFullChat?: () => void;
+  onFocusTab?: (tabId?: string, fallbackUrl?: string) => void;
+  onAnswerRequest: (
+    requestId: string,
+    answer: UserRequestAnswer,
+  ) => Promise<{ handled?: boolean; savableLogin?: SavableLoginSummary } | void>;
   onUpdateSettings: (patch: Partial<BrowserSettings>) => void;
   onCloseSidebar: () => void;
 }
+
+const SIDEBAR_QUICK_PROMPTS = [
+  "Summarize key points on this page",
+  "Extract structured items into a list",
+  "Inspect available forms on this tab",
+];
 
 export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
   chat,
   requests,
   activeTab,
+  tabs,
   settings,
   onSend,
   onSteer,
   onStop,
   onClear,
+  onSelectChat,
+  onOpenFullChat,
+  onFocusTab,
   onAnswerRequest,
   onUpdateSettings,
   onCloseSidebar,
 }) => {
   const [input, setInput] = useState("");
   const [showConfig, setShowConfig] = useState(false);
+  const [savablePrompts, setSavablePrompts] = useState<SavablePromptItem[]>([]);
+  const [companionVariant, setCompanionVariant] = useState<CompanionVariant>(() =>
+    getStoredCompanionVariant()
+  );
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [mentionMatch, setMentionMatch] = useState<AtMentionMatch | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [slashMatch, setSlashMatch] = useState<SlashCommandMatch | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [skillsModalOpen, setSkillsModalOpen] = useState(false);
+  const connectedApps = useConnectedMcpApps();
+  const { skills, refreshSkills } = useAgentSkills(activeTab?.url);
+  const sidebarTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const threadEndRef = useRef<HTMLDivElement>(null);
+
+  const {
+    attachments,
+    busy: attaching,
+    pickAttachments,
+    handlePaste,
+    handleDrop,
+    removeAttachment,
+    clearAttachments,
+  } = useChatAttachments();
+
+  useEffect(() => subscribeCompanionVariant(setCompanionVariant), []);
 
   const isRunning = chat.status === "running" || chat.status === "waiting_user";
+  const companionActivity = deriveCompanionActivity(chat);
+  const sessions = chat.sessions ?? [];
+  const activeSessionTitle =
+    sessions.find((s) => s.id === chat.sessionId)?.title || "Companion chat";
+  const activePresetMeta =
+    COMPANION_PRESETS.find((p) => p.id === companionVariant) ?? COMPANION_PRESETS[0];
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [chat.messages.length, requests.length]);
+
+  const handleSaveVaultLogin = async (requestId: string) => {
+    setSavablePrompts((prev) =>
+      prev.map((item) =>
+        item.requestId === requestId ? { ...item, saving: true, error: "" } : item,
+      ),
+    );
+    try {
+      await window.browzzerAPI?.invoke("handoff:save-login", { requestId });
+      setSavablePrompts((prev) =>
+        prev.map((item) =>
+          item.requestId === requestId ? { ...item, saving: false, saved: true } : item,
+        ),
+      );
+    } catch (err) {
+      setSavablePrompts((prev) =>
+        prev.map((item) =>
+          item.requestId === requestId
+            ? {
+                ...item,
+                saving: false,
+                error: err instanceof Error ? err.message : "Could not save login to Vault.",
+              }
+            : item,
+        ),
+      );
+    }
+  };
+
+  const filteredMentionApps = React.useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = mentionMatch.query.trim().toLowerCase();
+    return q
+      ? connectedApps.filter(
+          (app) =>
+            app.name.toLowerCase().includes(q) ||
+            app.endpoint.toLowerCase().includes(q),
+        )
+      : connectedApps;
+  }, [connectedApps, mentionMatch]);
+
+  const filteredSlashSkills = React.useMemo(() => {
+    if (!slashMatch) return [];
+    return filterSkillsForQuery(skills, slashMatch.query);
+  }, [skills, slashMatch]);
+
+  const handlePickSidebarSlash = (skill: AgentSkillItem) => {
+    if (skill.command === "clear") {
+      setInput("");
+      setSlashMatch(null);
+      onClear();
+      return;
+    }
+    if (skill.command === "stop") {
+      setInput("");
+      setSlashMatch(null);
+      onStop();
+      return;
+    }
+    const nextRes = slashMatch
+      ? applySlashCommand(input, slashMatch, skill.command)
+      : { nextValue: `/${skill.command} `, nextCursor: skill.command.length + 2 };
+    setInput(nextRes.nextValue);
+    setSlashMatch(null);
+    setSlashIndex(0);
+    requestAnimationFrame(() => {
+      const el = sidebarTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextRes.nextCursor, nextRes.nextCursor);
+      }
+    });
+  };
+
+  const handlePickSidebarMention = (app: ConnectedAppSummary) => {
+    if (!mentionMatch) return;
+    const { nextValue, nextCursor } = applyAtMention(input, mentionMatch, app.name);
+    setInput(nextValue);
+    setMentionMatch(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const el = sidebarTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const val = input.trim();
-    if (!val) return;
+    const attached = attachments.length > 0 ? [...attachments] : undefined;
+    if (!val && !attached) return;
     setInput("");
-    if (isRunning) {
+    setMentionMatch(null);
+    setSlashMatch(null);
+    if (isRunning && val) {
       onSteer(val);
     } else {
-      onSend(val);
+      onSend(val, attached);
+      if (attached) clearAttachments();
     }
   };
 
   return (
-    <aside className="ai-sidebar">
+    <aside
+      className={`ai-sidebar ${dragOver ? "is-drag-over" : ""}`}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        setDragOver(false);
+        handleDrop(e);
+      }}
+    >
       <div className="ai-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <IconBot size={16} />
-          <strong style={{ fontSize: 13 }}>Browzzer AI</strong>
-          <span className="tab-badge">
-            {chat.status === "idle" ? "Ready" : chat.status}
-          </span>
+        <div className="ai-header-identity">
+          <CompanionSlot
+            variant="micro"
+            status={chat.status}
+            activity={companionActivity}
+            companionVariant={companionVariant}
+            onClick={() => setProfileOpen(true)}
+            title="Open character profile"
+          />
+          <div className="ai-header-titles">
+            {sessions.length > 1 && onSelectChat ? (
+              <select
+                className="ai-session-select"
+                aria-label="Switch active companion chat"
+                value={chat.sessionId}
+                onChange={(e) => onSelectChat(e.target.value)}
+              >
+                {sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <strong className="ai-header-title" title={activeSessionTitle}>
+                {activeSessionTitle}
+              </strong>
+            )}
+            <span className={`ai-status-sub state-${chat.status}`}>
+              {chat.status === "idle"
+                ? "Standby"
+                : chat.status === "running"
+                  ? formatCompanionActivityLabel(companionActivity)
+                  : chat.status === "waiting_user"
+                    ? "Needs input"
+                    : "Attention"}
+            </span>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 4 }}>
+
+        <div className="ai-header-actions">
+          {onOpenFullChat && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="Open full companion chat"
+              onClick={onOpenFullChat}
+            >
+              <IconExpandWindow size={13} />
+            </button>
+          )}
           <button
-            className={`icon-btn ${showConfig ? "active" : ""}`}
-            title="AI Provider Settings"
+            type="button"
+            className="icon-btn"
+            title="New chat"
+            onClick={onClear}
+          >
+            <IconPlus size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Provider settings"
             onClick={() => setShowConfig((v) => !v)}
           >
             <IconSettings size={14} />
           </button>
-          <button className="pill-btn" onClick={onClear}>
-            New
-          </button>
-          <button className="icon-btn" title="Hide AI Sidebar" onClick={onCloseSidebar}>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Hide side chat"
+            onClick={onCloseSidebar}
+          >
             <IconClose size={14} />
           </button>
         </div>
       </div>
+
+      {activeTab && !activeTab.url.startsWith("browzzer://") && (
+        <div className="ai-context-ribbon" title={activeTab.url}>
+          <SiteLogo faviconUrl={activeTab.faviconUrl} pageUrl={activeTab.url} size={13} />
+          <span className="ai-context-label">Page</span>
+          <span className="ai-context-target">{activeTab.title || activeTab.url}</span>
+          {onFocusTab && (
+            <button
+              type="button"
+              className="studio-tab-redirect-btn"
+              title="Focus this tab"
+              aria-label="Redirect to active page tab"
+              onClick={() => onFocusTab(activeTab.id, activeTab.url)}
+            >
+              <IconExternalLink size={12} />
+            </button>
+          )}
+        </div>
+      )}
 
       {showConfig && (
         <div className="ai-config-panel">
@@ -88,7 +373,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
             <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>Provider</span>
             <select
               className="field-select"
-              style={{ width: 190 }}
+              style={{ width: 196 }}
               value={settings.ai.provider}
               onChange={(e) => {
                 const nextProvider = e.target.value as BrowserSettings["ai"]["provider"];
@@ -102,6 +387,14 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
                 });
               }}
             >
+              <optgroup label="Cloud & Local API">
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="ollama">Ollama Local</option>
+                <option value="compatible">OpenAI-Compatible</option>
+              </optgroup>
               <optgroup label="Local CLI Agent Bots">
                 {CLI_AGENT_BOT_PRESETS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -140,179 +433,274 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
           {settings.ai.provider !== "ollama" &&
             settings.ai.provider !== "compatible" &&
             !isCliAgentProviderId(settings.ai.provider) && (
-            <input
-              type="password"
-              className="field-input"
-              placeholder="API Key"
-              value={settings.ai.apiKey}
-              onChange={(e) =>
-                onUpdateSettings({ ai: { ...settings.ai, apiKey: e.target.value } })
-              }
-            />
-          )}
+              <input
+                type="password"
+                className="field-input"
+                placeholder="API key"
+                value={settings.ai.apiKey}
+                onChange={(e) =>
+                  onUpdateSettings({ ai: { ...settings.ai, apiKey: e.target.value } })
+                }
+              />
+            )}
         </div>
       )}
 
       <div className="ai-thread">
         {chat.messages.length === 0 && (
-          <div className="card" style={{ gap: 6 }}>
-            <strong>Agentic Browsing Ready</strong>
-            <span style={{ color: "var(--text-secondary)", fontSize: 12, lineHeight: 1.45 }}>
-              Commands run through Browzzer&apos;s AgentDOM architecture: element IDs (`bwz-id`), human-paced input, automatic sensitive sign-in/payment takeover isolation, and adaptive rate limiting.
-            </span>
+          <div className="ai-empty-stage">
+            <CompanionSlot
+              variant="dock"
+              status={chat.status}
+              activity={companionActivity}
+              companionVariant={companionVariant}
+              onClick={() => setProfileOpen(true)}
+            />
+            <button
+              type="button"
+              className="studio-avatar-profile-btn"
+              onClick={() => setProfileOpen(true)}
+              title="Open character profile"
+            >
+              <span>{activePresetMeta.name}</span>
+              <IconChevronDown size={12} />
+            </button>
+            <div className="ai-empty-copy">
+              <strong>Side companion</strong>
+              <span>
+                Inspect this tab, run tools, or drop files alongside the active page.
+              </span>
+            </div>
+            <div className="ai-quick-prompts">
+              {SIDEBAR_QUICK_PROMPTS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className="ai-quick-prompt-btn"
+                  onClick={() => onSend(q)}
+                >
+                  <span>{q}</span>
+                  <IconArrowRight size={13} />
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {chat.messages.map((m) => (
-          <div key={m.id} className={`msg-bubble ${m.role}`}>
-            {m.thinkingText && (
-              <details style={{ marginBottom: 6, fontSize: 11, color: "var(--text-secondary)" }}>
-                <summary style={{ cursor: "pointer" }}>Reasoning</summary>
-                <div style={{ whiteSpace: "pre-wrap", marginTop: 4 }}>{m.thinkingText}</div>
-              </details>
-            )}
-            {m.text && <div>{m.text}</div>}
-            {m.streaming && !m.text && (
-              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Streaming response...</div>
-            )}
-            {m.modelUsed && (
-              <div style={{ fontSize: 10, color: "var(--text-secondary)", marginTop: 4 }}>
-                {m.modelUsed}
-              </div>
-            )}
-            {m.toolCalls?.map((tc) => (
-              <div key={tc.id} className="tool-chip">
-                <div className="tool-chip-head">
-                  <span>{tc.name}</span>
-                  <span style={{ color: tc.status === "error" ? "var(--danger)" : "var(--accent)" }}>
-                    {tc.status}
-                  </span>
-                </div>
-                {tc.output && <div className="tool-chip-out">{tc.output}</div>}
-              </div>
-            ))}
-            {m.screenshotPreview && (
-              <img
-                src={m.screenshotPreview}
-                alt="Tab observation"
-                style={{
-                  marginTop: 8,
-                  width: "100%",
-                  borderRadius: 6,
-                  border: "1px solid var(--border-subtle)",
-                }}
-              />
-            )}
-          </div>
+        {mergeConsecutiveAssistantMessages(chat.messages).map((m) => (
+          <AgentMessageCard
+            key={m.id}
+            message={m}
+            compact
+            tabs={tabs}
+            onFocusTab={onFocusTab}
+            onCloseTab={(tabId) => {
+              void window.browzzerAPI?.invoke("tabs:close", { tabId });
+            }}
+            onStopSubagent={(subagentId) => {
+              void window.browzzerAPI?.invoke("chat:stop-subagent", { subagentId });
+            }}
+          />
         ))}
+        <div ref={threadEndRef} />
       </div>
 
-      {/* Pending UserRequests Cards */}
-      {requests.map((req) => (
-        <div key={req.id} className="request-card">
-          <div className="row-between">
-            <strong style={{ fontSize: 12, textTransform: "uppercase" }}>
-              {req.purpose === "sign-in"
-                ? "Private Sign-In Takeover"
-                : req.purpose === "payment"
-                  ? "Protected Payment Takeover"
-                  : req.purpose === "captcha"
-                    ? "CAPTCHA Verification"
-                    : req.purpose === "question"
-                      ? "Agent Question"
-                      : "User Takeover"}
-            </strong>
-            {req.stage.kind === "user" && req.stage.returnBlocked && (
-              <span style={{ color: "var(--danger)", fontSize: 11 }}>Hand-back blocked</span>
-            )}
-          </div>
-          <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{req.reason}</div>
-          {req.purpose === "sign-in" && (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Hygiene: Password &amp; OTP inputs plus frame history are wiped before returning to AI.
-            </div>
-          )}
-          {req.purpose === "payment" && (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Hygiene: Tab resets cleanly to a blank protected state before returning control.
-            </div>
-          )}
-
-          {req.questions && req.questions[0] ? (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {req.questions[0].options.map((opt) => (
-                <button
-                  key={opt}
-                  className="pill-btn primary"
-                  onClick={() => onAnswerRequest(req.id, { action: "reply", reply: opt })}
-                >
-                  {opt}
-                </button>
-              ))}
-              <button
-                className="pill-btn"
-                onClick={() => onAnswerRequest(req.id, { action: "skip" })}
-              >
-                Skip
-              </button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                className="pill-btn primary"
-                onClick={() => onAnswerRequest(req.id, { action: "return" })}
-              >
-                Hand Back to AI
-              </button>
-              <button
-                className="pill-btn"
-                onClick={() => onAnswerRequest(req.id, { action: "failed" })}
-              >
-                Abort Request
-              </button>
-            </div>
-          )}
-        </div>
-      ))}
+      <AgentRequestsStack
+        requests={requests}
+        savablePrompts={savablePrompts}
+        onAnswerRequest={onAnswerRequest}
+        onSavableLogin={(info) =>
+          setSavablePrompts((prev) => [
+            ...prev.filter((item) => item.requestId !== info.requestId),
+            info,
+          ])
+        }
+        onSaveVaultLogin={handleSaveVaultLogin}
+        onDismissSavablePrompt={(reqId) =>
+          setSavablePrompts((prev) => prev.filter((item) => item.requestId !== reqId))
+        }
+      />
 
       <form className="ai-composer" onSubmit={handleSubmit}>
-        <div className="row-between" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-          <span>
-            Target: {activeTab ? activeTab.title.slice(0, 26) : "None"}
-          </span>
-          <span>
-            {settings.ai.provider} / {settings.ai.model}
-          </span>
-        </div>
-        <textarea
-          className="ai-textarea"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              handleSubmit(e);
-            }
-          }}
-          placeholder={
-            isRunning
-              ? "Send a live steering instruction…"
-              : "Ask Browzzer AI to research, click, read tabs…"
-          }
-        />
-        <div className="row-between">
-          {isRunning ? (
-            <button type="button" className="pill-btn warn" onClick={onStop}>
-              Stop AI Loop
-            </button>
-          ) : (
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Enter to send</span>
+        <div className="ai-composer-card mention-composer-anchor">
+          {slashMatch && (
+            <SlashCommandPopup
+              skills={skills}
+              query={slashMatch.query}
+              activeIndex={slashIndex}
+              onHoverIndex={setSlashIndex}
+              onSelect={handlePickSidebarSlash}
+              onManageSkills={() => {
+                setSlashMatch(null);
+                setSkillsModalOpen(true);
+              }}
+            />
           )}
-          <button type="submit" className="pill-btn primary">
-            {isRunning ? "Steer" : "Run"}
-          </button>
+          {mentionMatch && !slashMatch && (
+            <AppMentionComposerPopup
+              apps={connectedApps}
+              query={mentionMatch.query}
+              activeIndex={mentionIndex}
+              onHoverIndex={setMentionIndex}
+              onSelect={handlePickSidebarMention}
+              onOpenExternalApps={() => {
+                setMentionMatch(null);
+                void window.browzzerAPI?.invoke("tabs:create", {
+                  url: "browzzer://external-apps",
+                  focus: true,
+                });
+              }}
+            />
+          )}
+          <AttachmentBadgeList attachments={attachments} onRemove={removeAttachment} />
+          <textarea
+            ref={sidebarTextareaRef}
+            className="ai-textarea"
+            value={input}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              const cursor = e.target.selectionStart ?? nextVal.length;
+              setInput(nextVal);
+              const nextSlash = detectSlashCommand(nextVal, cursor);
+              setSlashMatch(nextSlash);
+              setSlashIndex(0);
+              setMentionMatch(nextSlash ? null : detectAtMention(nextVal, cursor));
+              setMentionIndex(0);
+            }}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (slashMatch) {
+                if (e.key === "ArrowDown" && filteredSlashSkills.length > 0) {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i + 1) % filteredSlashSkills.length);
+                  return;
+                }
+                if (e.key === "ArrowUp" && filteredSlashSkills.length > 0) {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i - 1 + filteredSlashSkills.length) % filteredSlashSkills.length);
+                  return;
+                }
+                if (
+                  (e.key === "Enter" || e.key === "Tab") &&
+                  !e.shiftKey &&
+                  filteredSlashSkills.length > 0
+                ) {
+                  e.preventDefault();
+                  const chosen = filteredSlashSkills[slashIndex] ?? filteredSlashSkills[0];
+                  if (chosen) handlePickSidebarSlash(chosen);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashMatch(null);
+                  return;
+                }
+              }
+              if (mentionMatch) {
+                if (e.key === "ArrowDown" && filteredMentionApps.length > 0) {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % filteredMentionApps.length);
+                  return;
+                }
+                if (e.key === "ArrowUp" && filteredMentionApps.length > 0) {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (i) => (i - 1 + filteredMentionApps.length) % filteredMentionApps.length,
+                  );
+                  return;
+                }
+                if (
+                  (e.key === "Enter" || e.key === "Tab") &&
+                  !e.shiftKey &&
+                  filteredMentionApps.length > 0
+                ) {
+                  e.preventDefault();
+                  const chosen = filteredMentionApps[mentionIndex] ?? filteredMentionApps[0];
+                  if (chosen) handlePickSidebarMention(chosen);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMentionMatch(null);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                handleSubmit(e);
+              }
+            }}
+            placeholder={
+              isRunning
+                ? "Queue a follow-up"
+                : "Message, / for skills, @ for apps, or drop files"
+            }
+          />
+          <div className="ai-composer-bar">
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <AttachPickerButton busy={attaching} onPick={pickAttachments} />
+              <button
+                type="button"
+                className="studio-slash-trigger-btn"
+                title="Skills & / commands"
+                onClick={() => setSkillsModalOpen(true)}
+              >
+                <span>/ Skills</span>
+              </button>
+              <PermissionShieldPicker
+                compact
+                iconOnly
+                direction="up"
+                mode={settings.ai.permissionMode ?? "ask_necessary"}
+                onChange={(permissionMode) =>
+                  onUpdateSettings({
+                    ai: { ...settings.ai, permissionMode },
+                  })
+                }
+              />
+              <button
+                type="button"
+                className="studio-inline-profile-trigger"
+                onClick={() => setProfileOpen(true)}
+                title="Open character profile"
+              >
+                <span>{activePresetMeta.name}</span>
+                <IconChevronDown size={11} />
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {isRunning ? (
+                <button type="button" className="studio-stop-btn" onClick={onStop} title="Stop">
+                  <IconStopSquare size={12} />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="ai-send-orb"
+                  disabled={!input.trim() && attachments.length === 0}
+                  title="Send prompt (Enter)"
+                >
+                  <IconArrowRight size={13} />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </form>
+
+      <CompanionProfileModal
+        open={profileOpen}
+        activeVariant={companionVariant}
+        onClose={() => setProfileOpen(false)}
+      />
+
+      <SkillsManagerModal
+        open={skillsModalOpen}
+        skills={skills}
+        onClose={() => setSkillsModalOpen(false)}
+        onUseSkill={(sk) => handlePickSidebarSlash(sk)}
+        onRefresh={refreshSkills}
+      />
     </aside>
   );
 });

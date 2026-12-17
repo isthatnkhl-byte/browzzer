@@ -1,5 +1,12 @@
 export type TrustReason = "background" | "schedule" | "unrequested" | "rule";
 
+export type TrustBasisSummary =
+  | { kind: "read" }
+  | { kind: "message"; messageId: string; quote: string }
+  | { kind: "schedule" | "standing" | "rule"; quote: string; messageId?: string }
+  | { kind: "scheduleApproval"; approvalId: string }
+  | { kind: "approved" };
+
 export interface TrustWords {
   timeZone: string;
   userMessages?: Array<{
@@ -10,7 +17,7 @@ export interface TrustWords {
     replyTo?: string;
   }>;
   assistantMessageBeforeLatestUserMessage?: string;
-  scheduledInstructions?: unknown[];
+  scheduledInstructions?: ReadonlyArray<unknown>;
   scheduledApproval?: unknown;
   scheduledFor?: string;
   standingInstruction?: string;
@@ -19,10 +26,14 @@ export interface TrustWords {
 
 export interface TrustDecision {
   run: boolean;
+  confirm?: boolean;
   reason?: TrustReason;
   rule?: boolean;
   because?: string;
   source?: string;
+  basis?: TrustBasisSummary;
+  chatRevision?: string;
+  decision?: unknown;
 }
 
 export interface DecisionQuestion {

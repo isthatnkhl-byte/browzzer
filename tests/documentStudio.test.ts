@@ -7,12 +7,19 @@ import {
   buildStudioUrl,
   DocumentStudioStore,
   extractStudioFileFromUrl,
+  findPdfHeaderOffset,
   isStudioSupportedDocument,
+  loadStudioDocument,
+} from "../electron/main/browser/documentStudio";
+import {
+  buildReaderUrl,
+  isReaderSupportedDocument,
+} from "../electron/main/documents/filePreview";
+import {
   parseCsvText,
   parseDocxBuffer,
   parsePptxBuffer,
-  parseRtfToPlainText,
-} from "../electron/main/browser/documentStudio";
+} from "../electron/main/documents/officeFormats";
 import {
   isDedicatedInternalRoute,
   normalizeNavigationInput,
@@ -82,18 +89,30 @@ afterEach(() => {
   }
 });
 
-describe("Browzzer Document Studio (browzzer://tools)", () => {
-  it("routes supported documents and preserves browzzer://tools?file= query casing", () => {
+describe("Browzzer PDF Studio (browzzer://tools) & Dedicated File Reader (browzzer://reader)", () => {
+  it("routes PDFs strictly to PDF Studio and Markdown/Office/Sheet files to browzzer://reader", async () => {
     expect(isStudioSupportedDocument("C:\\Docs\\Quarter-Report.PDF")).toBe(true);
-    expect(isStudioSupportedDocument("file:///C:/notes/Architecture.md")).toBe(true);
-    expect(isStudioSupportedDocument("https://example.com/slides/Deck.pptx", { remoteOnlyRich: true })).toBe(true);
-    expect(isStudioSupportedDocument("https://api.example.com/v1/users.json", { remoteOnlyRich: true })).toBe(false);
-    expect(isStudioSupportedDocument("https://example.com/index.html", { remoteOnlyRich: true })).toBe(false);
+    expect(isStudioSupportedDocument("file:///C:/notes/Architecture.md")).toBe(false);
+    expect(isStudioSupportedDocument("https://example.com/slides/Deck.pptx", { remoteOnlyRich: true })).toBe(false);
 
-    const normalizedLocal = normalizeNavigationInput("C:\\Users\\Demo\\Slides.pptx");
-    expect(normalizedLocal).toBe(buildStudioUrl("C:\\Users\\Demo\\Slides.pptx"));
-    expect(extractStudioFileFromUrl(normalizedLocal)).toBe("C:\\Users\\Demo\\Slides.pptx");
+    expect(isReaderSupportedDocument("file:///C:/notes/Architecture.md")).toBe(true);
+    expect(isReaderSupportedDocument("https://example.com/slides/Deck.pptx", { remoteOnlyRich: true })).toBe(true);
+    expect(isReaderSupportedDocument("https://api.example.com/v1/users.json", { remoteOnlyRich: true })).toBe(false);
+    expect(isReaderSupportedDocument("https://example.com/index.html", { remoteOnlyRich: true })).toBe(false);
+
+    expect(normalizeNavigationInput("C:\\Users\\Demo\\Spec.pdf")).toBe(buildStudioUrl("C:\\Users\\Demo\\Spec.pdf"));
+    expect(normalizeNavigationInput("C:\\Users\\Demo\\Slides.pptx")).toBe(buildReaderUrl("C:\\Users\\Demo\\Slides.pptx"));
+    expect(extractStudioFileFromUrl(buildStudioUrl("abc.pdf"))).toBe("abc.pdf");
     expect(isDedicatedInternalRoute("browzzer://tools?file=abc.pdf")).toBe(true);
+    expect(isDedicatedInternalRoute("browzzer://reader?file=notes.md")).toBe(true);
+
+    // Leading garbage before %PDF- is cleanly stripped so universal PDFs open reliably
+    const dir = makeTempDir();
+    const paddedPdfPath = path.join(dir, "leading-bom.pdf");
+    fs.writeFileSync(paddedPdfPath, Buffer.from("\uFEFF   \n%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF"));
+    expect(findPdfHeaderOffset(fs.readFileSync(paddedPdfPath))).toBeGreaterThan(0);
+    const loadedPdf = await loadStudioDocument(paddedPdfPath);
+    expect(Buffer.from(loadedPdf.pdfBytes).subarray(0, 5).toString("ascii")).toBe("%PDF-");
   });
 
   it("parses .pptx slides & speaker notes cleanly", () => {
@@ -128,17 +147,16 @@ describe("Browzzer Document Studio (browzzer://tools)", () => {
     ]);
 
     const parsed = parseDocxBuffer(docxBuf);
-    expect(parsed.blocks).toEqual([
+    expect(parsed.blocks.map((b) => ({ kind: b.kind, text: b.text }))).toEqual([
       { kind: "h1", text: "Design Spec" },
       { kind: "li", text: "Supports offline summary" },
     ]);
   });
 
-  it("parses CSV & RTF and persists annotations/bookmarks in DocumentStudioStore", () => {
+  it("parses CSV and persists PDF annotations/bookmarks in DocumentStudioStore", () => {
     const csv = parseCsvText('Name,Score\n"Alice, A.",98\nBob,92', ",");
-    expect(csv.headers).toEqual(["Name", "Score"]);
-    expect(csv.rows[0]).toEqual(["Alice, A.", "98"]);
-    expect(parseRtfToPlainText("{\\rtf1 Hello\\par World}")).toBe("Hello\nWorld");
+    expect(csv[0]).toEqual(["Name", "Score"]);
+    expect(csv[1]).toEqual(["Alice, A.", "98"]);
 
     const dir = makeTempDir();
     const store = new DocumentStudioStore(dir);
