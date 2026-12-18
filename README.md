@@ -4,7 +4,7 @@
 
 ### Autonomous AI Desktop Browser Built on Electron, Chromium `WebContentsView`, CDP AgentDOM, WebMCP & Local-First Security
 
-[![Version](https://img.shields.io/badge/release-v1.5.2-8b5cf6?style=for-the-badge)](https://github.com/isthatnkhl-byte/vizzard-browser/releases)
+[![Version](https://img.shields.io/badge/release-v1.5.3-8b5cf6?style=for-the-badge)](https://github.com/isthatnkhl-byte/vizzard-browser/releases)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -21,7 +21,7 @@ Vizzard combines a Chromium multi-workspace desktop browser (`WebContentsView`),
 
 ---
 
-## Highlights in `v1.5.2`
+## Highlights in `v1.5.3`
 
 - **Floating Notch Workspace Chrome & Orbiting Search Pill**: Maximized content viewport with sleek top-edge floating notch overlays for the URL omnibox and browser tools ( GPU-composited slide transitions, center-out split pulse indicator, and orbiting theme neon border), plus left-middle icon bookmarks strips.
 - **Interactive Arched 3D Particle Wordmark**: Three.js volumetric stardust `VIZZARD` hero wordmark with concave center arch cradling an animated typewriter omnibox and blended purple-white glowing caret.

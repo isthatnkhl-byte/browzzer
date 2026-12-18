@@ -5516,12 +5516,12 @@ body.is-resizing-panes * {
 }
 
 .uxp-logo-wrap {
-  width: min(92vw, 900px);
-  max-width: 900px;
+  width: min(92vw, 660px);
+  max-width: 660px;
   align-self: center;
   margin: 0 auto;
-  aspect-ratio: 3.1 / 1;
-  max-height: 290px;
+  aspect-ratio: 3.6 / 1;
+  max-height: 190px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5596,14 +5596,14 @@ body.is-resizing-panes * {
 }
 
 .uxp-search-arched {
-  width: min(86%, 520px);
-  margin: -60px auto 0;
+  width: min(92%, 580px);
+  margin: 2px auto 0;
 }
 
 @media (max-width: 720px) {
   .uxp-search-arched {
     width: 100%;
-    margin: -30px auto 0;
+    margin: 4px auto 0;
   }
 }
 
@@ -5725,34 +5725,32 @@ body.is-resizing-panes * {
 
 .uxp-typewriter-caret {
   display: inline-block;
-  margin-left: 1px;
-  font-weight: 800;
-  font-size: 17px;
+  margin-left: 2px;
+  font-weight: 900;
+  font-size: 18px;
   line-height: 1;
-  background: linear-gradient(180deg, #a855f7 4%, #f5ebff 36%, #ffffff 50%, #e9d5ff 64%, #9333ea 96%);
+  background: linear-gradient(180deg, #a855f7 6%, #f5ebff 38%, #ffffff 50%, #e9d5ff 64%, #9333ea 94%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  -webkit-text-stroke: 0.65px rgba(0, 0, 0, 0.94);
+  paint-order: stroke fill;
   filter:
-    drop-shadow(0 0 2px rgba(255, 255, 255, 0.96))
-    drop-shadow(0 0 7px rgba(168, 85, 247, 0.95))
-    drop-shadow(0 0 14px rgba(147, 51, 234, 0.82));
-  animation: uxpCaretPulse 1.05s ease-in-out infinite;
+    drop-shadow(1px 0 0 rgba(0, 0, 0, 0.95))
+    drop-shadow(-1px 0 0 rgba(0, 0, 0, 0.95))
+    drop-shadow(0 1px 0 rgba(0, 0, 0, 0.95))
+    drop-shadow(0 -1px 0 rgba(0, 0, 0, 0.95))
+    drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85))
+    drop-shadow(0 0 8px rgba(168, 85, 247, 0.92));
+  animation: uxpCaretBlink 1s steps(1, end) infinite;
 }
 
-@keyframes uxpCaretPulse {
-  0%, 100% {
+@keyframes uxpCaretBlink {
+  0%, 52% {
     opacity: 1;
-    filter:
-      drop-shadow(0 0 3px rgba(255, 255, 255, 0.98))
-      drop-shadow(0 0 9px rgba(192, 132, 252, 0.96))
-      drop-shadow(0 0 16px rgba(147, 51, 234, 0.88));
   }
-  50% {
-    opacity: 0.45;
-    filter:
-      drop-shadow(0 0 2px rgba(255, 255, 255, 0.7))
-      drop-shadow(0 0 5px rgba(168, 85, 247, 0.65));
+  53%, 100% {
+    opacity: 0;
   }
 }
 
