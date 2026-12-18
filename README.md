@@ -23,7 +23,7 @@ Vizzard combines a Chromium multi-workspace desktop browser (`WebContentsView`),
 
 ## Highlights in `v1.5.2`
 
-- **Floating Notch Workspace Chrome & Orbiting Search Pill**: Maximized content viewport with sleek top-edge floating notch overlays for the URL omnibox and browser tools (`120fps` GPU-composited slide transitions, center-out split pulse indicator, and orbiting theme neon border), plus left-middle icon bookmarks strips.
+- **Floating Notch Workspace Chrome & Orbiting Search Pill**: Maximized content viewport with sleek top-edge floating notch overlays for the URL omnibox and browser tools ( GPU-composited slide transitions, center-out split pulse indicator, and orbiting theme neon border), plus left-middle icon bookmarks strips.
 - **Interactive Arched 3D Particle Wordmark**: Three.js volumetric stardust `VIZZARD` hero wordmark with concave center arch cradling an animated typewriter omnibox and blended purple-white glowing caret.
 - **Live Incremental `chat.delta` Streaming & Clean Error Handling**: Real-time token/thought delta streaming over Electron IPC without snap-lag or oversized raw error walls, paired with Gemini `maxOutputTokens` headroom and full UTF-8 CLI decoding.
 - **Windows Default Browser & File Handler Integration**: Registers HKCU `RegisteredApplications`, `StartMenuInternet\Vizzard\Capabilities`, and `.pdf` / `.md` / `.html` handlers cleanly in both main-process runtime and `VizzardSetup.exe`, plus resilient minimize/restore from HTML5 fullscreen.
