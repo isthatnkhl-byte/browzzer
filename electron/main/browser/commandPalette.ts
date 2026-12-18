@@ -164,14 +164,14 @@ const PALETTE_HTML = `<!doctype html>
     var listEl = document.getElementById("listEl");
 
     function closePalette() {
-      if (window.__browzzerPopover) {
-        window.__browzzerPopover.sendAction({ scope: "palette", type: "close" });
+      if (window.__vizzardPopover) {
+        window.__vizzardPopover.sendAction({ scope: "palette", type: "close" });
       }
     }
 
     function runItem(item) {
-      if (!item || !window.__browzzerPopover) return;
-      window.__browzzerPopover.sendAction({ scope: "palette", type: "run", action: item.action });
+      if (!item || !window.__vizzardPopover) return;
+      window.__vizzardPopover.sendAction({ scope: "palette", type: "run", action: item.action });
     }
 
     function render() {

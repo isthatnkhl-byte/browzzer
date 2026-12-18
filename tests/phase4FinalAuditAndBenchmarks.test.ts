@@ -37,7 +37,7 @@ import type { WorkspaceNetworkConfig } from "../shared/types";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p4-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p4-test-"));
   tempDirs.push(dir);
   return dir;
 }

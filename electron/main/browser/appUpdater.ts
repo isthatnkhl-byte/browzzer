@@ -6,7 +6,7 @@ import path from "node:path";
 import type { UpdateState } from "../../../shared/types";
 
 export const UPDATE_REPO_OWNER = "isthatnkhl-byte";
-export const UPDATE_REPO_NAME = "browzzer";
+export const UPDATE_REPO_NAME = "vizzard-browser";
 export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/latest`;
 export const LATEST_RELEASE_PAGE_URL = `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/latest`;
 
@@ -63,7 +63,7 @@ export function selectReleaseAsset(
   const preferredZip = assets.find(
     (a) =>
       typeof a.name === "string" &&
-      a.name.toLowerCase() === "browzzer-win32-x64.zip" &&
+      a.name.toLowerCase() === "vizzard-win32-x64.zip" &&
       typeof a.browser_download_url === "string" &&
       a.browser_download_url.startsWith("https://"),
   );
@@ -126,14 +126,14 @@ export function selectReleaseSetupAsset(
 
 export function resolveExtractedAppRoot(extractDir: string): string | null {
   if (!fs.existsSync(extractDir)) return null;
-  if (fs.existsSync(path.join(extractDir, "Browzzer.exe"))) {
+  if (fs.existsSync(path.join(extractDir, "Vizzard.exe"))) {
     return extractDir;
   }
   try {
     for (const entry of fs.readdirSync(extractDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const sub = path.join(extractDir, entry.name);
-      if (fs.existsSync(path.join(sub, "Browzzer.exe"))) {
+      if (fs.existsSync(path.join(sub, "Vizzard.exe"))) {
         return sub;
       }
     }
@@ -238,16 +238,16 @@ export function buildFallbackReleasePayloadFromTag(tagName: string): GitHubRelea
   const baseDownload = `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/download/${encodeURIComponent(cleanTag)}`;
   return {
     tag_name: cleanTag,
-    name: `Browzzer ${cleanTag}`,
+    name: `Vizzard ${cleanTag}`,
     html_url: `https://github.com/${UPDATE_REPO_OWNER}/${UPDATE_REPO_NAME}/releases/tag/${encodeURIComponent(cleanTag)}`,
     assets: [
       {
-        name: "Browzzer-win32-x64.zip",
-        browser_download_url: `${baseDownload}/Browzzer-win32-x64.zip`,
+        name: "Vizzard-win32-x64.zip",
+        browser_download_url: `${baseDownload}/Vizzard-win32-x64.zip`,
       },
       {
-        name: "BrowzzerSetup.exe",
-        browser_download_url: `${baseDownload}/BrowzzerSetup.exe`,
+        name: "VizzardSetup.exe",
+        browser_download_url: `${baseDownload}/VizzardSetup.exe`,
       },
     ],
   };
@@ -552,7 +552,7 @@ export class AppUpdater {
       this.setState({ status: "checking", error: undefined });
       try {
         const release = await fetchLatestReleaseWithFallback(
-          `Browzzer/${this.state.currentVersion}`,
+          `Vizzard/${this.state.currentVersion}`,
         );
         if (!release || release.draft || !release.tag_name) {
           return this.setState({
@@ -575,7 +575,7 @@ export class AppUpdater {
         return this.setState({
           status: hasNewer ? "available" : "up-to-date",
           latestVersion,
-          releaseName: release.name || `Browzzer v${latestVersion}`,
+          releaseName: release.name || `Vizzard v${latestVersion}`,
           releaseNotes: typeof release.body === "string" ? release.body.slice(0, 1200) : undefined,
           releaseUrl,
           publishedAt: release.published_at,
@@ -606,7 +606,7 @@ export class AppUpdater {
     }
     if (!this.isPackaged) {
       const msg =
-        "Running Browzzer in development mode from source. Download the packaged release from GitHub to install binaries.";
+        "Running Vizzard in development mode from source. Download the packaged release from GitHub to install binaries.";
       this.setState({ status: "error", error: msg });
       return { ok: false, error: msg };
     }
@@ -615,14 +615,14 @@ export class AppUpdater {
       await this.checkForUpdates(true);
     }
     const assetUrl = this.state.assetUrl;
-    const assetName = this.state.assetName || "Browzzer-win32-x64.zip";
+    const assetName = this.state.assetName || "Vizzard-win32-x64.zip";
     if (!assetUrl) {
       const msg = "No downloadable release package was found for the latest version.";
       this.setState({ status: "error", error: msg });
       return { ok: false, error: msg };
     }
 
-    const workDir = path.join(os.tmpdir(), `browzzer-update-${Date.now()}`);
+    const workDir = path.join(os.tmpdir(), `vizzard-update-${Date.now()}`);
     const downloadPath = path.join(workDir, assetName);
     fs.mkdirSync(workDir, { recursive: true });
 
@@ -642,7 +642,7 @@ export class AppUpdater {
           await downloadBinaryWithProgress(
             currentAssetUrl,
             downloadPath,
-            `Browzzer/${this.state.currentVersion}`,
+            `Vizzard/${this.state.currentVersion}`,
             (downloaded, total) => {
               const expectedTotal = total ?? this.state.assetSize;
               const now = Date.now();
@@ -674,7 +674,7 @@ export class AppUpdater {
             await new Promise((r) => setTimeout(r, 800 * attempt));
             // Refresh release asset URL in case tag asset was replaced mid-download
             const refreshed = await fetchLatestReleaseWithFallback(
-              `Browzzer/${this.state.currentVersion}`,
+              `Vizzard/${this.state.currentVersion}`,
             ).catch(() => null);
             const nextAsset = selectReleaseAsset(refreshed?.assets);
             if (nextAsset?.url) currentAssetUrl = nextAsset.url;
@@ -717,16 +717,16 @@ export class AppUpdater {
       const nextVersion = this.state.latestVersion || "";
       this.log(`ZIP verified (${magic}). Launching native updater helper into ${installDir}`);
 
-      // Prefer compiled native C# updater binary (BrowzzerSetup.exe --apply-update) so Windows
+      // Prefer compiled native C# updater binary (VizzardSetup.exe --apply-update) so Windows
       // Defender/PowerShell policies never block updates cleanly.
       let updaterExePath = "";
       if (this.setupAssetUrl) {
-        const downloadedHelper = path.join(workDir, "BrowzzerUpdater.exe");
+        const downloadedHelper = path.join(workDir, "VizzardUpdater.exe");
         try {
           await downloadBinaryWithProgress(
             this.setupAssetUrl,
             downloadedHelper,
-            `Browzzer/${this.state.currentVersion}`,
+            `Vizzard/${this.state.currentVersion}`,
             () => {},
           );
           if (fs.existsSync(downloadedHelper) && fs.statSync(downloadedHelper).size > 20000) {
@@ -738,9 +738,9 @@ export class AppUpdater {
       }
 
       if (!updaterExePath) {
-        const localUninst = path.join(installDir, "BrowzzerUninstall.exe");
+        const localUninst = path.join(installDir, "VizzardUninstall.exe");
         if (fs.existsSync(localUninst)) {
-          const copiedHelper = path.join(workDir, "BrowzzerUpdater.exe");
+          const copiedHelper = path.join(workDir, "VizzardUpdater.exe");
           try {
             fs.copyFileSync(localUninst, copiedHelper);
             updaterExePath = copiedHelper;
@@ -780,7 +780,7 @@ export class AppUpdater {
       ]);
       const sourceDir = resolveExtractedAppRoot(extractDir);
       if (!sourceDir) {
-        throw new Error("Update archive did not contain Browzzer.exe.");
+        throw new Error("Update archive did not contain Vizzard.exe.");
       }
 
       const psScriptPath = path.join(workDir, "apply-update.ps1");
@@ -796,7 +796,7 @@ export class AppUpdater {
         `  Start-Sleep -Milliseconds 200`,
         `}`,
         `Start-Sleep -Milliseconds 300`,
-        `Get-Process -Name Browzzer -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $exePath } catch { $false } } | Stop-Process -Force -ErrorAction SilentlyContinue`,
+        `Get-Process -Name Vizzard -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -eq $exePath } catch { $false } } | Stop-Process -Force -ErrorAction SilentlyContinue`,
         `for ($j = 0; $j -lt 32; $j++) {`,
         `  try {`,
         `    $fs = [System.IO.File]::Open($exePath, 'Open', 'ReadWrite', 'None')`,
@@ -807,8 +807,8 @@ export class AppUpdater {
         `  }`,
         `}`,
         `robocopy $sourceDir $installDir /E /IS /IT /R:10 /W:1 | Out-Null`,
-        `if ($nextVersion -and (Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browzzer')) {`,
-        `  Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browzzer' -Name 'DisplayVersion' -Value $nextVersion -ErrorAction SilentlyContinue`,
+        `if ($nextVersion -and (Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vizzard')) {`,
+        `  Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Vizzard' -Name 'DisplayVersion' -Value $nextVersion -ErrorAction SilentlyContinue`,
         `}`,
         `if (Test-Path $exePath) { Start-Process -FilePath $exePath }`,
         `try { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,

@@ -49,14 +49,14 @@ export const CompanionProfileModal: React.FC<CompanionProfileModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: true } }));
+    window.dispatchEvent(new CustomEvent("vizzard:modal-overlay", { detail: { open: true } }));
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: false } }));
+      window.dispatchEvent(new CustomEvent("vizzard:modal-overlay", { detail: { open: false } }));
     };
   }, [open]);
 

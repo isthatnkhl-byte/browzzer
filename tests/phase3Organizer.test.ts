@@ -98,7 +98,7 @@ import { AppStore } from "../electron/main/storage/appStore";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-org-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-org-test-"));
   tempDirs.push(dir);
   return dir;
 }

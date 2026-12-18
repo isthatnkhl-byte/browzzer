@@ -11,7 +11,7 @@ export const HANDED_OFF_TOOLS: ReadonlySet<string> = new Set([
   "share_file",
   "create_audio",
   "memory",
-  "browzzer",
+  "vizzard",
   "react_to_message",
   "skills",
   "task",

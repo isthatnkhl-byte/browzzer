@@ -1,4 +1,4 @@
-import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { VizzardDatabasePort } from "../ports/storage";
 import {
   hasOwnerInstructions,
   validateSavedInstructions,
@@ -26,7 +26,7 @@ export class OwnerAuthorizationError extends Error {
  * a proactive/event trigger — returning the root turn ID or throwing HTTP 403 equivalent.
  */
 export function assertStartedByOwner(
-  database: BrowzzerDatabasePort,
+  database: VizzardDatabasePort,
   ownerId: string,
   turn: OwnedTurn | undefined,
   refusal: string,

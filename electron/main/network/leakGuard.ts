@@ -2,7 +2,7 @@ import type { Event as ElectronEvent, Session, WebContents } from "electron";
 import { isIncognitoWorkspace, type VpnBackendKind, type WorkspaceNetworkConfig } from "../../../shared/types";
 
 const SAFE_INTERNAL_PROTOCOLS = new Set([
-  "browzzer:",
+  "vizzard:",
   "devtools:",
   "chrome-extension:",
   "about:",
@@ -176,7 +176,7 @@ export class KillSwitchRegistry {
  * Registers ephemeral 127.0.0.1 SOCKS5 proxy credentials per active tunnel port.
  * Credentials are strictly scoped to localhost/127.0.0.1 proxy challenges AND optionally
  * pinned to the owning Electron `Session` so external 401/407 servers or other workspaces
- * can never harvest Browzzer proxy secrets.
+ * can never harvest Vizzard proxy secrets.
  */
 export class LoopbackProxyAuthRegistry {
   private readonly credsByPort = new Map<number, LoopbackCredentials>();

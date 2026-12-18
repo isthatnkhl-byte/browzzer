@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AppStore } from "../electron/main/storage/appStore";
-import { createBrowzzerApplication } from "../electron/main/composition";
+import { createVizzardApplication } from "../electron/main/composition";
 import {
   DEFAULT_IPC_RATE_LIMIT_MAX,
   IpcGatekeeper,
@@ -21,7 +21,7 @@ import {
   createArtifactService,
   inspectArtifactMime,
 } from "../electron/main/storage/artifacts";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import {
   AgentRateLimiter,
   parseRetryAfterMs,
@@ -40,14 +40,14 @@ function createMockAppStore(): AppStore {
 }
 
 describe("Phase 7.1 — Zero-Trust IPC Gatekeeper, Runtime Schema Validation & 120/min Rate Limits", () => {
-  it("accepts only trusted chrome bundle/dev/browzzer origins and blocks external, UNC, or escaped URLs", () => {
-    const distDir = path.resolve(os.tmpdir(), "browzzer-test-dist");
+  it("accepts only trusted chrome bundle/dev/vizzard origins and blocks external, UNC, or escaped URLs", () => {
+    const distDir = path.resolve(os.tmpdir(), "vizzard-test-dist");
     const opts = {
       trustedDistDir: distDir,
       devShellOrigin: "http://localhost:5173",
     };
 
-    expect(isTrustedShellOrigin("browzzer://shell/index.html", opts)).toBe(true);
+    expect(isTrustedShellOrigin("vizzard://shell/index.html", opts)).toBe(true);
     expect(isTrustedShellOrigin("http://localhost:5173/#/settings", opts)).toBe(true);
     expect(
       isTrustedShellOrigin(
@@ -70,7 +70,7 @@ describe("Phase 7.1 — Zero-Trust IPC Gatekeeper, Runtime Schema Validation & 1
   });
 
   it("blocks subframe origin spoofing & mismatched capability token even when WebContents sender.id matches", async () => {
-    const distDir = path.resolve(os.tmpdir(), "browzzer-gate-dist");
+    const distDir = path.resolve(os.tmpdir(), "vizzard-gate-dist");
     const gate = new IpcGatekeeper({
       trustedDistDir: distDir,
       devShellOrigin: "http://localhost:5173",
@@ -214,7 +214,7 @@ describe("Phase 7.1 — Zero-Trust IPC Gatekeeper, Runtime Schema Validation & 1
 
 describe("Phase 7.2 — Versioned Artifact Storage, Path-Traversal Guard, Magic MIME Sniffing, TTL & Byte Ranges", () => {
   it("blocks path-traversal names, oversized payloads, and symlink escapes", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-art-sec-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-art-sec-"));
     try {
       const service = createArtifactService({
         dataDir: tmpDir,
@@ -270,8 +270,8 @@ describe("Phase 7.2 — Versioned Artifact Storage, Path-Traversal Guard, Magic 
 
   it("deduplicates identical versions, stores v1/v2 on disk + SQLite, enforces TTL sweep, and returns sandboxed byte-range headers", async () => {
     let fakeNow = 2_000_000;
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-art-ver-"));
-    const db = openBrowzzerDatabase({ inMemory: true, dataDir: tmpDir });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-art-ver-"));
+    const db = openVizzardDatabase({ inMemory: true, dataDir: tmpDir });
     try {
       const service = createArtifactService({
         dataDir: tmpDir,
@@ -337,7 +337,7 @@ describe("Phase 7.2 — Versioned Artifact Storage, Path-Traversal Guard, Magic 
       expect((await service.read(temp2.id))?.bytes.toString("utf8")).toBe("tmp2");
 
       // Composition root wires default artifacts adapter cleanly
-      const app = createBrowzzerApplication({ dataDir: tmpDir });
+      const app = createVizzardApplication({ dataDir: tmpDir });
       expect(app.artifacts).toBeDefined();
       const storedViaApp = await app.artifacts!.store("notes.md", "text/markdown", Buffer.from("# Title\n"));
       expect(storedViaApp.mimeType).toBe("text/markdown");

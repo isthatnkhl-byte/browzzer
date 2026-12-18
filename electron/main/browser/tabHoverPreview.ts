@@ -237,7 +237,7 @@ const PREVIEW_HTML = `<!doctype html>
     </div>
   </div>
   <script>
-    var BZ_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#F5EFE2" stroke="#DDD3BE" stroke-width="0.9"/><text x="12" y="15.8" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="800" fill="#111111">Bz</text></svg>';
+    var VZ_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#F5EFE2" stroke="#DDD3BE" stroke-width="0.9"/><text x="12" y="15.8" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="800" fill="#111111">Vz</text></svg>';
     var GLOBE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.8" ry="9"/><line x1="3.4" y1="12" x2="20.6" y2="12"/></svg>';
     var INCOGNITO_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18"/><path d="M5 11l2-5.5a1.5 1.5 0 0 1 1.4-1h7.2a1.5 1.5 0 0 1 1.4 1L19 11"/><circle cx="8" cy="16.5" r="2.5"/><circle cx="16" cy="16.5" r="2.5"/><path d="M10.5 16.5h3"/></svg>';
     var MOON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>';
@@ -276,7 +276,7 @@ const PREVIEW_HTML = `<!doctype html>
         badgeEl.style.color = accent;
         badgeEl.style.background = accent + "24";
       } else if (data.isInternal) {
-        badgeEl.textContent = data.isIncognito ? "Private" : "Browzzer";
+        badgeEl.textContent = data.isIncognito ? "Private" : "Vizzard";
         badgeEl.style.display = "inline-block";
         badgeEl.style.color = accent;
         badgeEl.style.background = accent + "20";
@@ -293,7 +293,7 @@ const PREVIEW_HTML = `<!doctype html>
         favImg.style.display = "none";
         favSvg.style.display = "inline-flex";
         favSvg.style.color = data.isIncognito ? "#cbd5e1" : (data.theme === "light" ? "#475569" : "#a1a1aa");
-        favSvg.innerHTML = data.isIncognito ? INCOGNITO_SVG : (data.isInternal ? BZ_SVG : GLOBE_SVG);
+        favSvg.innerHTML = data.isIncognito ? INCOGNITO_SVG : (data.isInternal ? VZ_SVG : GLOBE_SVG);
       }
 
       if (data.imageDataUrl && data.imageDataUrl.startsWith("data:image/")) {

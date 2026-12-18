@@ -138,7 +138,7 @@ async function readBoundedTextResponse(response: Response): Promise<string> {
 
 const DEFAULT_WEB_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const APP_API_USER_AGENT = "BrowzzerDesktop/1.4.7 (+https://browzzer.local)";
+const APP_API_USER_AGENT = "VizzardDesktop/1.4.7 (+https://vizzard.local)";
 
 async function fetchPublicWithVerifiedRedirects(opts: {
   url: string;

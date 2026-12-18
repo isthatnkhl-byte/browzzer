@@ -87,7 +87,7 @@ export function isReaderSupportedDocument(
   opts?: { remoteOnlyRich?: boolean },
 ): boolean {
   const clean = (target || "").trim();
-  if (!clean || clean.toLowerCase().startsWith("browzzer://")) return false;
+  if (!clean || clean.toLowerCase().startsWith("vizzard://")) return false;
   const ext = getReaderExtension(clean);
   if (!ext) return false;
   if (opts?.remoteOnlyRich && /^https?:/i.test(clean)) {
@@ -97,7 +97,7 @@ export function isReaderSupportedDocument(
 }
 
 export function buildReaderUrl(target: string): string {
-  return `browzzer://reader?file=${encodeURIComponent(target)}`;
+  return `vizzard://reader?file=${encodeURIComponent(target)}`;
 }
 
 export function extractReaderFileFromUrl(readerUrl: string): string | null {

@@ -36,10 +36,6 @@ import {
   type WorkspaceFavorite,
   type SmtcState,
 } from "../shared/types";
-import {
-  buildCombinedSuggestions,
-  type SearchSuggestionItem,
-} from "../shared/searchSuggestions";
 import { AiSidebar } from "./components/AiSidebar";
 import { CompanionSlot } from "./components/CompanionSlot";
 import {
@@ -47,16 +43,16 @@ import {
   subscribeCompanionVariant,
   syncCompanionFramesToMain,
 } from "./three/companionActivity";
-import { formatRelativeAge } from "./components/AgentTracePrimitives";
+import {
+  formatRelativeAge,
+} from "./components/AgentTracePrimitives";
 import {
   GroupedTabsOverlay,
   computeSnapTargets,
 } from "./components/GroupedTabsOverlay";
 import { SmtcController } from "./components/SmtcController";
-import { SuggestionList } from "./components/SuggestionList";
 import {
-  BrowzzerEmblem,
-  IconAppWindow,
+  VizzardEmblem,
   IconBack,
   IconBot,
   IconChatMessage,
@@ -81,7 +77,6 @@ import {
   IconLayoutMultiCols,
   IconLayoutRows,
   IconLeaf,
-  IconLock,
   IconMediaGrid,
   IconMoon,
   IconMusic,
@@ -92,16 +87,13 @@ import {
   IconPlus,
   IconPuzzle,
   IconReload,
-  IconSearch,
   IconSettings,
   IconShield,
   IconSidebar,
   IconStar,
   IconSwap,
-  IconTerminal,
   IconUser,
   IconVolume,
-  IconVpnTunnel,
   IconWinMaximize,
   IconWinMinimize,
   SiteLogo,
@@ -143,7 +135,7 @@ function formatEta(seconds?: number): string {
   return `${mins}m ${secs}s left`;
 }
 
-const api = window.browzzerAPI;
+const api = window.vizzardAPI;
 
 export const App: React.FC = () => {
   const [tabs, setTabs] = useState<TabSnapshot[]>([]);
@@ -323,6 +315,7 @@ export const App: React.FC = () => {
     isHtmlFullscreen: false,
     isMaximized: false,
   });
+  const [relayoutTick, setRelayoutTick] = useState(0);
   const [focusMode, setFocusMode] = useState(false);
   const prevWindowFullscreenRef = useRef(false);
   const mechanicalSoundEnabledRef = useRef(true);
@@ -333,7 +326,6 @@ export const App: React.FC = () => {
       if (next) {
         setActiveDrawer(null);
         setShowSmtc(false);
-        setOmniboxFocused(false);
       }
       void api.invoke("window:set-fullscreen", { fullscreen: next });
       return next;
@@ -341,15 +333,30 @@ export const App: React.FC = () => {
   };
   const toggleFocusRef = useRef(toggleFocusMode);
   toggleFocusRef.current = toggleFocusMode;
-  const [omniboxText, setOmniboxText] = useState("");
-  const [omniboxFocused, setOmniboxFocused] = useState(false);
-  const omniboxInputRef = useRef<HTMLInputElement | null>(null);
+  const omniboxNotchRef = useRef<HTMLButtonElement | null>(null);
+  const toolsNotchRef = useRef<HTMLButtonElement | null>(null);
+  const activeTabIdRef = useRef<string | null>(null);
+  activeTabIdRef.current = activeTabId;
+  const activeDrawerRef = useRef<string | null>(null);
+  const toggleReaderRef = useRef<() => void>(() => {});
   const findInputRef = useRef<HTMLInputElement | null>(null);
-  const [remoteSuggestions, setRemoteSuggestions] = useState<string[]>([]);
-  const [selectedSuggestIdx, setSelectedSuggestIdx] = useState(-1);
   const [activeDrawer, setActiveDrawer] = useState<
     null | "vpn" | "shield" | "downloads" | "new-workspace" | "workspaces" | "reader" | "audio-mixer" | "vault" | "sessions" | "extensions"
   >(null);
+  activeDrawerRef.current = activeDrawer;
+  toggleReaderRef.current = () => {
+    if (activeDrawerRef.current === "reader") {
+      setActiveDrawer(null);
+      return;
+    }
+    const tid = activeTabIdRef.current;
+    if (!tid) return;
+    void api.invoke("tabs:read-markdown", { tabId: tid }).then((res) => {
+      const data = res as { markdown?: string } | undefined;
+      setReaderMarkdown(data?.markdown || "No readable article detected.");
+      setActiveDrawer("reader");
+    });
+  };
   const [newWsName, setNewWsName] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>({
     currentVersion: "",
@@ -433,6 +440,7 @@ export const App: React.FC = () => {
         setFocusMode(false);
       }
       prevWindowFullscreenRef.current = d.isFullscreen;
+      lastSentViewportKeyRef.current = "";
       setWindowState(d);
     };
 
@@ -443,15 +451,56 @@ export const App: React.FC = () => {
 
     const applyUiCommand = (cmd: {
       seq: number;
-      kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout";
+      kind:
+        | "focus-omnibox"
+        | "open-find"
+        | "toggle-ai"
+        | "toggle-sidebar"
+        | "toggle-focus"
+        | "toggle-tab-layout"
+        | "open-drawer"
+        | "open-url"
+        | "toggle-reader"
+        | "toggle-bookmarks-bar"
+        | "sync-layout";
+      drawer?:
+        | "vpn"
+        | "downloads"
+        | "shield"
+        | "extensions"
+        | "reader"
+        | "vault"
+        | "sessions"
+        | "audio-mixer"
+        | null;
+      url?: string;
     }) => {
       if (!cmd) return;
-      if (cmd.kind === "focus-omnibox") {
-        setOmniboxFocused(true);
-        requestAnimationFrame(() => {
-          omniboxInputRef.current?.focus();
-          omniboxInputRef.current?.select();
+      if (cmd.kind === "sync-layout") {
+        lastSentViewportKeyRef.current = "";
+        setRelayoutTick((n) => n + 1);
+      } else if (cmd.kind === "focus-omnibox") {
+        const el = omniboxNotchRef.current;
+        const r = el?.getBoundingClientRect();
+        const anchorRect = r
+          ? {
+              x: Math.round(r.left),
+              y: Math.round(r.top),
+              width: Math.round(r.width),
+              height: Math.round(r.height),
+            }
+          : { x: 260, y: 36, width: 280, height: 28 };
+        void api.invoke("notch:omnibox-show", {
+          anchorRect,
+          focus: true,
+          selectAll: true,
         });
+      } else if (cmd.kind === "open-drawer") {
+        if (cmd.drawer) {
+          setActiveDrawer((d) => (d === cmd.drawer ? null : cmd.drawer!));
+        }
+      } else if (cmd.kind === "toggle-reader") {
+        toggleReaderRef.current();
       } else if (cmd.kind === "open-find") {
         requestAnimationFrame(() => {
           findInputRef.current?.focus();
@@ -498,6 +547,32 @@ export const App: React.FC = () => {
       api.subscribeState("find.state", setFindState),
       api.subscribeState("extensions.state", (d) => setExtensions(d.extensions)),
       api.subscribeState("chat.state", setChat),
+      api.subscribeState("chat.delta", (delta) => {
+        setChat((prev) => {
+          if (prev.sessionId !== delta.sessionId) return prev;
+          const idx = prev.messages.findIndex((m) => m.id === delta.messageId);
+          if (idx === -1) return prev;
+          const target = prev.messages[idx]!;
+          if (
+            target.text === delta.text &&
+            target.thinkingText === delta.thinkingText
+          ) {
+            return prev;
+          }
+          const nextMessages = prev.messages.slice();
+          nextMessages[idx] = {
+            ...target,
+            text: delta.text,
+            ...(delta.thinkingText !== undefined
+              ? { thinkingText: delta.thinkingText }
+              : {}),
+          };
+          return {
+            ...prev,
+            messages: nextMessages,
+          };
+        });
+      }),
       api.subscribeState("chat.userRequests", (d) => setUserRequests(d.requests)),
       api.subscribeState("window.state", applyWindowState),
       api.subscribeState("ui.command", applyUiCommand),
@@ -527,7 +602,26 @@ export const App: React.FC = () => {
         setRememberPermission(true);
       }),
     ];
-    return () => unsubs.forEach((u) => u());
+    const onGlobalPointerDownCollapseNotches = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-notch-trigger="true"]')) return;
+      void api.invoke("notch:omnibox-hide", {});
+      void api.invoke("notch:tools-hide", {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        lastSentViewportKeyRef.current = "";
+        setRelayoutTick((n) => n + 1);
+      }
+    };
+    window.addEventListener("pointerdown", onGlobalPointerDownCollapseNotches, true);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      window.removeEventListener("pointerdown", onGlobalPointerDownCollapseNotches, true);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubs.forEach((u) => u());
+    };
   }, []);
 
   // Play tactile mechanical key sounds for Browser UI inputs & pre-warm AudioContext for webpages
@@ -695,7 +789,7 @@ export const App: React.FC = () => {
                     if (targetTab.canGoBack) {
                       void api.invoke("tabs:back", { tabId: targetTab.id });
                     } else {
-                      navigateActive("browzzer://newtab");
+                      navigateActive("vizzard://newtab");
                     }
                   }}
                 >
@@ -728,7 +822,7 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   className="pill-btn"
-                  onClick={() => navigateActive("browzzer://newtab")}
+                  onClick={() => navigateActive("vizzard://newtab")}
                 >
                   Back to New Tab
                 </button>
@@ -745,74 +839,25 @@ export const App: React.FC = () => {
     [tabs, activeTabId],
   );
 
-  // Sync omnibox text with active tab when unfocused (keep New Tab clean for placeholder)
-  useEffect(() => {
-    if (!omniboxFocused) {
-      if (activeTab) {
-        setOmniboxText(activeTab.url === "browzzer://newtab" ? "" : activeTab.url);
-      } else {
-        setOmniboxText("");
-      }
-    }
-  }, [activeTab?.id, activeTab?.url, omniboxFocused]);
-
-  // Live remote search suggestions debounced cleanly (paired with instant local tab/history matches)
-  useEffect(() => {
-    setSelectedSuggestIdx(-1);
-    if (!omniboxFocused) {
-      setRemoteSuggestions([]);
-      return;
-    }
-    const q = omniboxText.trim();
-    if (!q || q.startsWith("browzzer://")) {
-      setRemoteSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void api
-        .invoke("search:suggest", { query: q, engine: settings.searchEngine })
-        .then((res) => {
-          if (Array.isArray(res)) setRemoteSuggestions(res as string[]);
-        });
-    }, 160);
-    return () => clearTimeout(timer);
-  }, [omniboxText, omniboxFocused, settings.searchEngine]);
-
   const workspaceTabs = useMemo(
     () => tabs.filter((t) => t.workspaceId === activeWorkspaceId),
     [tabs, activeWorkspaceId],
   );
 
-  // Companion Chat views (`browzzer://chat`) belong in the Chats section rather than the Tabs strip/list
+  // Companion Chat views (`vizzard://chat`) belong in the Chats section rather than the Tabs strip/list
   const visibleWorkspaceTabs = useMemo(
-    () => workspaceTabs.filter((t) => !t.url.startsWith("browzzer://chat")),
+    () => workspaceTabs.filter((t) => !t.url.startsWith("vizzard://chat")),
     [workspaceTabs],
   );
 
   const tabCountsByWorkspace = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const t of tabs) {
-      if (t.url.startsWith("browzzer://chat")) continue;
+      if (t.url.startsWith("vizzard://chat")) continue;
       counts[t.workspaceId] = (counts[t.workspaceId] ?? 0) + 1;
     }
     return counts;
   }, [tabs]);
-
-  const combinedSuggestions = useMemo(
-    () =>
-      omniboxFocused
-        ? buildCombinedSuggestions({
-            query: omniboxText,
-            tabs: workspaceTabs,
-            activeTabId,
-            history,
-            bookmarks,
-            remoteSuggestions,
-            limit: 8,
-          })
-        : [],
-    [omniboxFocused, omniboxText, workspaceTabs, activeTabId, history, bookmarks, remoteSuggestions],
-  );
 
   const groupedTabs = useMemo(
     () =>
@@ -824,8 +869,7 @@ export const App: React.FC = () => {
   const isGrouped = groupedTabs.length >= 2;
 
   const lastSentViewportKeyRef = useRef<string>("");
-  const isInternalRoute = Boolean(activeTab?.url.startsWith("browzzer://"));
-  const hasSuggestions = combinedSuggestions.length > 0;
+  const isInternalRoute = Boolean(activeTab?.url.startsWith("vizzard://"));
   const isTopTabs = settings.tabLayout === "top";
   const updateBannerVisible = Boolean(
     (updateState.status === "available" &&
@@ -859,7 +903,8 @@ export const App: React.FC = () => {
           const panes = groupedTabs
             .map((_, idx) => paneViewportRefs.current[idx]?.getBoundingClientRect())
             .filter((r): r is DOMRect => Boolean(r))
-            .map(toRect);
+            .map(toRect)
+            .filter((r) => r.width >= 40 && r.height >= 40);
           if (panes.length === 0) return;
           const primary = panes[0];
           const secondary = panes[1] ?? null;
@@ -873,6 +918,7 @@ export const App: React.FC = () => {
         const pEl = primaryViewportRef.current;
         if (!pEl) return;
         const primary = toRect(pEl.getBoundingClientRect());
+        if (primary.width < 40 || primary.height < 40) return;
         const s = secondaryViewportRef.current?.getBoundingClientRect() ?? null;
         const secondary = s ? toRect(s) : null;
         const key = `${primary.x},${primary.y},${primary.width},${primary.height}|${secondary ? `${secondary.x},${secondary.y},${secondary.width},${secondary.height}` : "none"}`;
@@ -919,7 +965,6 @@ export const App: React.FC = () => {
     groupRatios.row,
     activeDrawer,
     findState.visible,
-    hasSuggestions,
     activeTab?.effectiveMode,
     isInternalRoute,
     hasActiveError,
@@ -929,6 +974,7 @@ export const App: React.FC = () => {
     windowState.isFullscreen,
     windowState.isMaximized,
     windowState.isHtmlFullscreen,
+    relayoutTick,
     focusMode,
     // Re-push bounds when setup modal closes — ResizeObserver won't fire
     // because viewport div size doesn't change, leaving new tab at 0x0.
@@ -998,10 +1044,10 @@ export const App: React.FC = () => {
         void api?.invoke("tabs:drag-preview-end", {}).catch(() => {});
       }
     };
-    window.addEventListener("browzzer:modal-overlay", onModalOverlay);
+    window.addEventListener("vizzard:modal-overlay", onModalOverlay);
     return () => {
       previewSeq++;
-      window.removeEventListener("browzzer:modal-overlay", onModalOverlay);
+      window.removeEventListener("vizzard:modal-overlay", onModalOverlay);
       if (modalOverlayCountRef.current > 0) {
         modalOverlayCountRef.current = 0;
         setModalBackdropThumbs(null);
@@ -1035,24 +1081,8 @@ export const App: React.FC = () => {
     return { activeCount: active.length, progress };
   }, [downloads]);
 
-  const activeOriginInstalledApp = useMemo(() => {
-    if (!activeTab || (!activeTab.url.startsWith("http://") && !activeTab.url.startsWith("https://"))) {
-      return null;
-    }
-    try {
-      const origin = new URL(activeTab.url).origin;
-      return (
-        installedApps.find(
-          (a) => a.scopeOrigin === origin && a.workspaceId === activeTab.workspaceId,
-        ) ?? null
-      );
-    } catch {
-      return null;
-    }
-  }, [activeTab?.url, activeTab?.workspaceId, installedApps]);
-
   const activeOriginVaultEntries = useMemo(() => {
-    if (!activeTab || activeTab.url.startsWith("browzzer://")) return [];
+    if (!activeTab || activeTab.url.startsWith("vizzard://")) return [];
     try {
       const origin = new URL(activeTab.url).origin;
       return vaultState.entries.filter((e) => e.origin === origin);
@@ -1413,7 +1443,7 @@ export const App: React.FC = () => {
         seenGroups.add(grp.id);
         const members = grp.tabIds
           .map((id) => tabs.find((x) => x.id === id))
-          .filter((x): x is TabSnapshot => Boolean(x && !x.url.startsWith("browzzer://chat")));
+          .filter((x): x is TabSnapshot => Boolean(x && !x.url.startsWith("vizzard://chat")));
         if (members.length >= 2) {
           items.push({ kind: "group", group: grp, members });
         } else {
@@ -1432,25 +1462,11 @@ export const App: React.FC = () => {
   );
 
   const navigateActive = (raw: string) => {
-    setOmniboxFocused(false);
-    setRemoteSuggestions([]);
-    setSelectedSuggestIdx(-1);
     if (activeTab) {
       void api.invoke("tabs:navigate", { tabId: activeTab.id, input: raw });
     } else {
       void api.invoke("tabs:create", { url: raw, focus: true });
     }
-  };
-
-  const handleSelectSuggestion = (item: SearchSuggestionItem) => {
-    setOmniboxFocused(false);
-    setRemoteSuggestions([]);
-    setSelectedSuggestIdx(-1);
-    if (item.kind === "tab" && item.tabId) {
-      void api.invoke("tabs:focus", { tabId: item.tabId });
-      return;
-    }
-    navigateActive(item.targetUrl || item.queryText);
   };
 
   const isHtmlFullscreenActive = windowState.isHtmlFullscreen && windowState.isFullscreen;
@@ -1485,7 +1501,7 @@ export const App: React.FC = () => {
                 setActiveDrawer((d) => (d === "workspaces" ? null : "workspaces"))
               }
             >
-              <BrowzzerEmblem size={16} />
+              <VizzardEmblem size={16} />
               <IconChevronDown size={13} />
             </button>
             {isIncognito ? (
@@ -1726,7 +1742,7 @@ export const App: React.FC = () => {
               aria-label="Open New Tab"
               onClick={() =>
                 void api.invoke("tabs:create", {
-                  url: "browzzer://newtab",
+                  url: "vizzard://newtab",
                   workspaceId: activeWorkspaceId,
                   focus: true,
                 })
@@ -1747,7 +1763,7 @@ export const App: React.FC = () => {
                   <button
                     className="pill-btn update-banner-pill"
                     style={{ height: 26, padding: "0 9px", fontSize: 11 }}
-                    title={`Update to Browzzer v${updateState.latestVersion ?? ""}`}
+                    title={`Update to Vizzard v${updateState.latestVersion ?? ""}`}
                     onClick={() => void api.invoke("update:download-and-install", {})}
                   >
                     {updateState.status === "downloading"
@@ -1880,8 +1896,8 @@ export const App: React.FC = () => {
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand-pill">
-            <BrowzzerEmblem size={18} />
-            <span>Browzzer</span>
+            <VizzardEmblem size={18} />
+            <span>Vizzard</span>
           </div>
           <span className="version-pill">
             {updateState.currentVersion ? `v${updateState.currentVersion}` : "v..."}
@@ -1893,7 +1909,7 @@ export const App: React.FC = () => {
             updateState.status === "installing") && (
             <button
               className="pill-btn update-banner-pill"
-              title={`Update to Browzzer v${updateState.latestVersion ?? ""}`}
+              title={`Update to Vizzard v${updateState.latestVersion ?? ""}`}
               onClick={() => void api.invoke("update:download-and-install", {})}
             >
               {updateState.status === "downloading"
@@ -2067,10 +2083,41 @@ export const App: React.FC = () => {
                   <div className="rail-divider" />
                 </div>
               )}
+              {settings.showBookmarksBar && bookmarks.length > 0 && (
+                <div
+                  className={`rail-bookmarks-strip ${isTopTabs ? "middle-anchored" : ""}`}
+                  title="Bookmarks"
+                >
+                  {bookmarks.slice(0, 10).map((b) => {
+                    const isBmActive = activeTab?.url === b.url;
+                    return (
+                      <button
+                        key={b.id}
+                        className={`rail-bm-btn ${isBmActive ? "active" : ""}`}
+                        title={`${b.title || b.url}\n${b.url}`}
+                        onClick={() => navigateActive(b.url)}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) {
+                            e.preventDefault();
+                            void api.invoke("tabs:create", {
+                              url: b.url,
+                              workspaceId: activeWorkspaceId,
+                              focus: false,
+                            });
+                          }
+                        }}
+                      >
+                        <SiteLogo pageUrl={b.url} size={14} />
+                      </button>
+                    );
+                  })}
+                  <div className="rail-divider" />
+                </div>
+              )}
               {!isTopTabs && (
               <>
               <button
-                className={`rail-util-btn rail-chats-btn ${activeTab?.url.startsWith("browzzer://chat") ? "active" : ""}`}
+                className={`rail-util-btn rail-chats-btn ${activeTab?.url.startsWith("vizzard://chat") ? "active" : ""}`}
                 title="Chats — Open New Companion Chat Window"
                 onClick={() =>
                   void api.invoke("chat:new", {
@@ -2209,7 +2256,7 @@ export const App: React.FC = () => {
                 title="New Tab (Ctrl+T)"
                 onClick={() =>
                   void api.invoke("tabs:create", {
-                    url: "browzzer://newtab",
+                    url: "vizzard://newtab",
                     workspaceId: activeWorkspaceId,
                     focus: true,
                   })
@@ -2242,8 +2289,8 @@ export const App: React.FC = () => {
 
               <button
                 className={`rail-util-btn rail-profile-compact-btn ${
-                  activeTab?.url.startsWith("browzzer://profile") ||
-                  activeTab?.url.startsWith("browzzer://settings")
+                  activeTab?.url.startsWith("vizzard://profile") ||
+                  activeTab?.url.startsWith("vizzard://settings")
                     ? "active"
                     : ""
                 }`}
@@ -2252,7 +2299,7 @@ export const App: React.FC = () => {
                     ? `${activeGoogleAccount.email} — Profile & Settings`
                     : "Profile & Settings"
                 }
-                onClick={() => navigateActive("browzzer://profile")}
+                onClick={() => navigateActive("vizzard://profile")}
               >
                 {activeGoogleAccount ? (
                   <span
@@ -2391,7 +2438,7 @@ export const App: React.FC = () => {
               <div className="ws-favorites-section">
                 <div className="section-label" style={{ marginTop: 4 }}>
                   <span>Favorites</span>
-                  {activeTab && !activeTab.url.startsWith("browzzer://") && (
+                  {activeTab && !activeTab.url.startsWith("vizzard://") && (
                     <button
                       className="icon-btn"
                       style={{ width: 20, height: 20 }}
@@ -2437,6 +2484,71 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+              {settings.showBookmarksBar && (
+                <div className="ws-bookmarks-section">
+                  <div className="section-label">
+                    <span>Bookmarks</span>
+                    {activeTab && !activeTab.url.startsWith("vizzard://") && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 20, height: 20 }}
+                        title={isBookmarked ? "Remove Bookmark" : "Bookmark Active Page"}
+                        onClick={() =>
+                          void api.invoke("bookmarks:toggle", {
+                            url: activeTab.url,
+                            title: activeTab.title,
+                          })
+                        }
+                      >
+                        <IconStar size={11} filled={isBookmarked} />
+                      </button>
+                    )}
+                  </div>
+                  {bookmarks.length > 0 ? (
+                    <div className="ws-bookmarks-favicons">
+                      {bookmarks.slice(0, 18).map((b) => {
+                        const isBmActive = activeTab?.url === b.url;
+                        return (
+                          <div
+                            key={b.id}
+                            className={`ws-bm-icon-tile ${isBmActive ? "active" : ""}`}
+                            title={`${b.title || b.url}\n${b.url}`}
+                            onClick={() => navigateActive(b.url)}
+                            onMouseDown={(e) => {
+                              if (e.button === 1) {
+                                e.preventDefault();
+                                void api.invoke("tabs:create", {
+                                  url: b.url,
+                                  workspaceId: activeWorkspaceId,
+                                  focus: false,
+                                });
+                              }
+                            }}
+                          >
+                            <SiteLogo pageUrl={b.url} size={15} />
+                            <button
+                              type="button"
+                              className="ws-bm-remove"
+                              title="Remove Bookmark"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void api.invoke("bookmarks:remove", { url: b.url });
+                              }}
+                            >
+                              <IconClose size={8} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="ws-fav-empty">
+                      No bookmarks yet
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="ws-chats-section">
                 <div className="section-label" style={{ marginTop: 4 }}>
                   <button
@@ -2519,7 +2631,7 @@ export const App: React.FC = () => {
                   title="New Tab (Ctrl+T)"
                   onClick={() =>
                     void api.invoke("tabs:create", {
-                      url: "browzzer://newtab",
+                      url: "vizzard://newtab",
                       workspaceId: activeWorkspaceId,
                       focus: true,
                     })
@@ -2658,7 +2770,7 @@ export const App: React.FC = () => {
                   className="ws-item"
                   onClick={() =>
                     void api.invoke("tabs:create", {
-                      url: "browzzer://newtab",
+                      url: "vizzard://newtab",
                       workspaceId: activeWorkspaceId,
                       focus: true,
                     })
@@ -2676,13 +2788,13 @@ export const App: React.FC = () => {
               <div className="rail-footer rail-footer-clean">
                 <button
                   className={`rail-profile-card ${
-                    activeTab?.url.startsWith("browzzer://profile") ||
-                    activeTab?.url.startsWith("browzzer://settings")
+                    activeTab?.url.startsWith("vizzard://profile") ||
+                    activeTab?.url.startsWith("vizzard://settings")
                       ? "active"
                       : ""
                   }`}
-                  title="Profile, Google Accounts & All Browzzer Settings"
-                  onClick={() => navigateActive("browzzer://profile")}
+                  title="Profile, Google Accounts & All Vizzard Settings"
+                  onClick={() => navigateActive("vizzard://profile")}
                 >
                   <span
                     className="rail-profile-avatar"
@@ -2701,7 +2813,7 @@ export const App: React.FC = () => {
                   </span>
                   <span className="rail-profile-meta">
                     <span className="rail-profile-name">
-                      {activeGoogleAccount?.displayName || "Browzzer Profile"}
+                      {activeGoogleAccount?.displayName || "Vizzard Profile"}
                     </span>
                     <span className="rail-profile-sub">
                       {activeGoogleAccount?.email || "Profile & Settings"}
@@ -2719,408 +2831,183 @@ export const App: React.FC = () => {
 
         {/* Center Browser Column */}
         <main className="center-column">
-          {!hideChromeForFocus && (
+          {!isHtmlFullscreenActive && (
           <div className="nav-toolbar">
-            {!isTopTabs && (
+            <div className="nav-toolbar-left">
+              {(!isTopTabs || focusMode) && (
+                <button
+                  className="icon-btn"
+                  title={
+                    focusMode
+                      ? "Exit Focus Mode (Ctrl+Shift+F)"
+                      : "Toggle Workspaces & Expanded Sidebar"
+                  }
+                  onClick={() => {
+                    if (focusMode) {
+                      toggleFocusMode();
+                    } else {
+                      setSidebarCompact((v) => !v);
+                    }
+                  }}
+                >
+                  <IconSidebar />
+                </button>
+              )}
               <button
                 className="icon-btn"
-                title="Toggle Workspaces & Expanded Sidebar"
-                onClick={() => setSidebarCompact((v) => !v)}
+                title="Back"
+                disabled={!activeTab?.canGoBack}
+                onClick={() => activeTab && void api.invoke("tabs:back", { tabId: activeTab.id })}
               >
-                <IconSidebar />
+                <IconBack />
               </button>
-            )}
-            <button
-              className="icon-btn"
-              disabled={!activeTab?.canGoBack}
-              onClick={() => activeTab && void api.invoke("tabs:back", { tabId: activeTab.id })}
-            >
-              <IconBack />
-            </button>
-            <button
-              className="icon-btn"
-              disabled={!activeTab?.canGoForward}
-              onClick={() => activeTab && void api.invoke("tabs:forward", { tabId: activeTab.id })}
-            >
-              <IconForward />
-            </button>
-            <button
-              className="icon-btn"
-              onClick={() => activeTab && void api.invoke("tabs:reload", { tabId: activeTab.id })}
-            >
-              <IconReload />
-            </button>
-            <button className="icon-btn" onClick={() => navigateActive("browzzer://newtab")}>
-              <IconHome />
-            </button>
-
-            <form
-              className="omnibox-wrap"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (selectedSuggestIdx >= 0 && combinedSuggestions[selectedSuggestIdx]) {
-                  handleSelectSuggestion(combinedSuggestions[selectedSuggestIdx]);
-                } else {
-                  navigateActive(omniboxText);
-                }
-              }}
-            >
               <button
-                type="button"
-                className="omnibox-site-btn"
-                title={
-                  activeTab?.httpsUpgraded
-                    ? "Upgraded automatically to HTTPS (HTTPS-Only Mode) — Click for Site Permissions"
-                    : "Site Information & Permissions"
-                }
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  void api.invoke("siteinfo:open", {
-                    anchorRect: {
-                      x: Math.round(r.left),
-                      y: Math.round(r.top),
-                      width: Math.round(r.width),
-                      height: Math.round(r.height),
-                    },
-                  });
-                }}
+                className="icon-btn"
+                title="Forward"
+                disabled={!activeTab?.canGoForward}
+                onClick={() => activeTab && void api.invoke("tabs:forward", { tabId: activeTab.id })}
               >
-                {activeTab?.url.startsWith("https://") ? (
-                  <IconLock />
-                ) : (
-                  <IconSearch size={13} />
-                )}
+                <IconForward />
               </button>
-              <input
-                ref={omniboxInputRef}
-                className="omnibox-input"
-                value={omniboxText}
-                onFocus={(e) => {
-                  setOmniboxFocused(true);
-                  e.target.select();
-                }}
-                onBlur={() => {
-                  setTimeout(() => setOmniboxFocused(false), 110);
-                }}
-                onChange={(e) => setOmniboxText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (combinedSuggestions.length === 0) return;
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setSelectedSuggestIdx((i) => (i + 1) % combinedSuggestions.length);
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setSelectedSuggestIdx((i) =>
-                      i <= 0 ? combinedSuggestions.length - 1 : i - 1,
-                    );
-                  } else if (e.key === "Escape") {
-                    setOmniboxFocused(false);
-                    setSelectedSuggestIdx(-1);
-                  }
-                }}
-                placeholder="Search or enter URL…"
-              />
-              {activeTab && activeTab.onionLocationUrl && (
-                <button
-                  type="button"
-                  className="onion-available-btn"
-                  disabled={vpnBusy}
-                  title={`Open private Onion mirror over Tor: ${activeTab.onionLocationUrl}`}
-                  onClick={async () => {
-                    setVpnBusy(true);
-                    try {
-                      await api.invoke("tabs:open-onion-location", { tabId: activeTab.id });
-                    } catch (err) {
-                      setVpnNote(formatVpnError(err));
-                    } finally {
-                      setVpnBusy(false);
-                    }
-                  }}
-                >
-                  .onion Available
-                </button>
-              )}
-              {activeTab &&
-                !activeTab.url.startsWith("browzzer://") &&
-                (activeOriginInstalledApp || activeTab.pwaCandidate?.hasManifest) && (
+              <button
+                className="icon-btn"
+                title="Reload"
+                onClick={() => activeTab && void api.invoke("tabs:reload", { tabId: activeTab.id })}
+              >
+                <IconReload />
+              </button>
+              <button
+                className="icon-btn"
+                title="Home"
+                onClick={() => navigateActive("vizzard://newtab")}
+              >
+                <IconHome />
+              </button>
+              {isIncognito && (
+                <div className="incognito-nav-pill" title="Nothing you browse is saved after exiting Incognito">
+                  <IconIncognito size={12} />
+                  <span>Incognito</span>
                   <button
                     type="button"
-                    className={`icon-btn ${activeOriginInstalledApp ? "active" : ""}`}
-                    style={{ width: 24, height: 24 }}
-                    title={
-                      activeOriginInstalledApp
-                        ? `Open in ${activeOriginInstalledApp.name} App`
-                        : `Install ${activeTab.pwaCandidate?.name || "Site"} as Standalone App`
-                    }
-                    onClick={() => {
-                      if (activeOriginInstalledApp) {
-                        void api.invoke("apps:launch", { appId: activeOriginInstalledApp.id });
-                      } else {
-                        void api.invoke("apps:install-active", {});
+                    className="incognito-nav-exit"
+                    title="Exit Incognito & Erase Session"
+                    onClick={() => void api.invoke("incognito:close", {})}
+                  >
+                    Exit
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="nav-toolbar-center">
+              {(() => {
+                const rawUrl = activeTab?.url || "vizzard://newtab";
+                const rectOf = (el: HTMLButtonElement | null) => {
+                  const r = el?.getBoundingClientRect();
+                  return r
+                    ? {
+                        x: Math.round(r.left),
+                        y: Math.round(r.top),
+                        width: Math.round(r.width),
+                        height: Math.round(r.height),
                       }
+                    : { x: 260, y: 36, width: 118, height: 16 };
+                };
+                return (
+                  <button
+                    ref={omniboxNotchRef}
+                    type="button"
+                    data-notch-trigger="true"
+                    aria-label="Open Search & Address Bar"
+                    data-url={rawUrl}
+                    className={`omnibox-notch-pill ${activeTab?.isLoading ? "loading" : ""} ${
+                      activeTab &&
+                      !activeTab.url.startsWith("vizzard://") &&
+                      activeTab.url.startsWith("http://")
+                        ? "warn"
+                        : ""
+                    }`}
+                    onMouseEnter={(e) => {
+                      void api.invoke("notch:omnibox-show", {
+                        anchorRect: rectOf(e.currentTarget),
+                        focus: false,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      void api.invoke("notch:omnibox-hover", { hovered: false });
+                    }}
+                    onClick={(e) => {
+                      void api.invoke("notch:omnibox-show", {
+                        anchorRect: rectOf(e.currentTarget),
+                        focus: true,
+                        selectAll: true,
+                      });
                     }}
                   >
-                    <IconAppWindow size={13} />
+                    <span className="omnibox-notch-pulse-left" />
+                    <span className="omnibox-notch-pulse-right" />
+                    <span className="omnibox-notch-handle" />
+                    {activeTab?.onionLocationUrl && <span className="omnibox-notch-onion" />}
                   </button>
-                )}
-              {activeTab && !activeTab.url.startsWith("browzzer://") && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 24, height: 24 }}
-                  title="Bookmark Page"
-                  onClick={() =>
-                    void api.invoke("bookmarks:toggle", {
-                      url: activeTab.url,
-                      title: activeTab.title,
-                    })
-                  }
-                >
-                  <IconStar size={14} filled={isBookmarked} />
-                </button>
-              )}
-            </form>
+                );
+              })()}
+            </div>
 
-            {isIncognito && (
-              <div className="incognito-nav-pill" title="Nothing you browse is saved after exiting Incognito">
-                <IconIncognito size={13} />
-                <span>Incognito</span>
-                <button
-                  type="button"
-                  className="incognito-nav-exit"
-                  title="Exit Incognito & Erase Session"
-                  onClick={() => void api.invoke("incognito:close", {})}
-                >
-                  Exit
-                </button>
-              </div>
-            )}
-
-            <button
-              type="button"
-              className={`vpn-nav-pill ${
-                activeVpnStatus.phase === "connected"
-                  ? "connected"
-                  : activeVpnStatus.phase === "kill-switch-blocked" || activeVpnStatus.phase === "error"
-                    ? "blocked"
-                    : activeVpnStatus.phase === "bootstrapping" ||
-                        activeVpnStatus.phase === "downloading-engine" ||
-                        activeVpnStatus.phase === "reconnecting"
-                      ? "booting"
-                      : ""
-              }`}
-              title={
-                activeVpnStatus.phase === "connected"
-                  ? `${activeVpnStatus.exitLabel || activeVpnStatus.backend.toUpperCase()} — Connected`
-                  : activeVpnStatus.phase === "kill-switch-blocked"
-                    ? "Internet paused for safety (Kill Switch)"
-                    : "Browzzer Private VPN"
-              }
-              onClick={() => {
-                setActiveDrawer((d) => (d === "vpn" ? null : "vpn"));
-              }}
-            >
-              <IconVpnTunnel size={13} />
-              <span>
-                {activeVpnStatus.phase === "kill-switch-blocked"
-                  ? "VPN Paused"
-                  : activeVpnStatus.phase === "downloading-engine"
-                    ? "Setting up..."
-                    : activeVpnStatus.phase === "bootstrapping"
-                      ? activeVpnStatus.backend === "tor"
-                        ? `Tor ${activeVpnStatus.bootstrapProgress ?? 0}%`
-                        : "Connecting..."
-                      : activeVpnStatus.phase === "connected"
-                        ? activeVpnStatus.backend === "tor"
-                          ? "Tor On"
-                          : activeVpnStatus.backend === "warp"
-                            ? "WARP On"
-                            : "VPN On"
-                        : "VPN"}
-              </span>
-            </button>
-
-            <button
-              className={`icon-btn download-toolbar-btn ${activeDrawer === "downloads" ? "active" : ""} ${
-                downloadSummary.activeCount > 0 ? "downloading" : ""
-              }`}
-              title={
-                downloadSummary.activeCount > 0
-                  ? `${downloadSummary.activeCount} active download(s) (${Math.round(
-                      downloadSummary.progress * 100,
-                    )}%)`
-                  : "Downloads"
-              }
-              onClick={() =>
-                setActiveDrawer((d) => (d === "downloads" ? null : "downloads"))
-              }
-            >
-              <IconDownload />
-              {downloadSummary.activeCount > 0 && (
-                <svg className="download-progress-ring" viewBox="0 0 28 28" aria-hidden="true">
-                  <circle className="ring-track" cx="14" cy="14" r="12" />
-                  <circle
-                    className="ring-fill"
-                    cx="14"
-                    cy="14"
-                    r="12"
-                    strokeDasharray={2 * Math.PI * 12}
-                    strokeDashoffset={(1 - downloadSummary.progress) * 2 * Math.PI * 12}
-                  />
-                </svg>
-              )}
-            </button>
-            <button
-              className={`icon-btn ${adblock.enabled && !adblock.isActiveTabExcepted ? "active" : ""}`}
-              title={`Browzzer Shield (${adblock.blockedOnActiveTab} blocked on tab)`}
-              onClick={() =>
-                setActiveDrawer((d) => (d === "shield" ? null : "shield"))
-              }
-            >
-              <IconShield />
-            </button>
-            {activeTab && !activeTab.url.startsWith("browzzer://") && (
-              <>
-                <button
-                  className="pill-btn"
-                  title="Per-site isolated zoom (Ctrl +/-/0)"
-                  onClick={() =>
-                    void api.invoke("tabs:zoom", {
-                      tabId: activeTab.id,
-                      action: activeTab.zoomFactor >= 1.5 ? "reset" : "in",
-                    })
-                  }
-                >
-                  {Math.round((activeTab.zoomFactor || 1) * 100)}%
-                </button>
-                <button
-                  className={`pill-btn ${activeDrawer === "reader" ? "primary" : ""}`}
-                  title="Extract Clean Reader Markdown"
-                  onClick={async () => {
-                    if (activeDrawer === "reader") {
-                      setActiveDrawer(null);
-                      return;
-                    }
-                    const res = (await api.invoke("tabs:read-markdown", {
-                      tabId: activeTab.id,
-                    })) as { markdown?: string };
-                    setReaderMarkdown(res?.markdown || "No readable article detected.");
-                    setActiveDrawer("reader");
-                  }}
-                >
-                  Reader
-                </button>
-              </>
-            )}
-            <button
-              className={`icon-btn focus-leaf-btn ${focusMode ? "active" : ""}`}
-              title={
-                focusMode
-                  ? "Exit Focus Mode (Ctrl+Shift+F)"
-                  : "Focus Mode — Fullscreen with Tabs & Groups only (Ctrl+Shift+F)"
-              }
-              onClick={toggleFocusMode}
-            >
-              <IconLeaf size={16} />
-            </button>
-            {extensions.length > 0 && (
-              <div className="toolbar-ext-group">
-                {extensions
-                  .filter((ext) => ext.pinned)
-                  .map((ext) => (
-                    <button
-                      key={ext.id}
-                      className="icon-btn toolbar-ext-btn"
-                      title={ext.popupPath ? `${ext.name} — Open Extension Popup` : ext.name}
-                      onClick={(e) => {
-                        const r = e.currentTarget.getBoundingClientRect();
-                        if (ext.popupPath) {
-                          void api.invoke("extensions:open-popup", {
-                            extensionId: ext.id,
-                            anchorRect: {
-                              x: Math.round(r.left),
-                              y: Math.round(r.top),
-                              width: Math.round(r.width),
-                              height: Math.round(r.height),
-                            },
-                          });
-                        } else {
-                          navigateActive("browzzer://extensions");
-                        }
-                      }}
-                    >
-                      {ext.iconDataUrl ? (
-                        <img className="toolbar-ext-icon" src={ext.iconDataUrl} alt="" />
-                      ) : (
-                        <IconPuzzle size={14} />
-                      )}
-                    </button>
-                  ))}
-                <button
-                  className={`icon-btn ${activeDrawer === "extensions" ? "active" : ""}`}
-                  title={`Extensions (${extensions.length})`}
-                  onClick={() =>
-                    setActiveDrawer((d) => (d === "extensions" ? null : "extensions"))
-                  }
-                >
-                  <IconPuzzle size={15} />
-                </button>
-              </div>
-            )}
-            <button
-              className="icon-btn"
-              title="Open Chromium DevTools"
-              onClick={() =>
-                activeTab && void api.invoke("tabs:open-devtools", { tabId: activeTab.id })
-              }
-            >
-              <IconTerminal />
-            </button>
+            <div className="nav-toolbar-right">
+              {(() => {
+                const hasActiveTool =
+                  activeVpnStatus.phase === "connected" ||
+                  downloadSummary.activeCount > 0 ||
+                  activeDrawer !== null ||
+                  focusMode;
+                const rectOf = (el: HTMLButtonElement | null) => {
+                  const r = el?.getBoundingClientRect();
+                  return r
+                    ? {
+                        x: Math.round(r.left),
+                        y: Math.round(r.top),
+                        width: Math.round(r.width),
+                        height: Math.round(r.height),
+                      }
+                    : { x: 1120, y: 36, width: 42, height: 18 };
+                };
+                return (
+                  <button
+                    ref={toolsNotchRef}
+                    type="button"
+                    data-notch-trigger="true"
+                    aria-label="Quick Tools Menu"
+                    className={`tools-notch-pill ${hasActiveTool ? "has-active" : ""}`}
+                    onMouseEnter={(e) => {
+                      void api.invoke("notch:tools-show", {
+                        anchorRect: rectOf(e.currentTarget),
+                        pin: false,
+                        readerActive: activeDrawer === "reader",
+                        focusMode,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      void api.invoke("notch:tools-hover", { hovered: false });
+                    }}
+                    onClick={(e) => {
+                      void api.invoke("notch:tools-show", {
+                        anchorRect: rectOf(e.currentTarget),
+                        pin: true,
+                        readerActive: activeDrawer === "reader",
+                        focusMode,
+                      });
+                    }}
+                  >
+                    <IconChevronDown size={12} />
+                    {hasActiveTool && <span className="tools-notch-dot" />}
+                  </button>
+                );
+              })()}
+            </div>
           </div>
           )}
 
-          {!hideChromeForFocus && settings.showBookmarksBar && (
-            <div className="bookmarks-bar">
-              {bookmarks.length === 0 ? (
-                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                  Press Ctrl+D or click the bookmark icon in the address bar to pin bookmarks here.
-                </span>
-              ) : (
-                bookmarks.slice(0, 24).map((b) => (
-                  <button
-                    key={b.id}
-                    className="bookmark-chip"
-                    title={`${b.title}\n${b.url}`}
-                    onClick={() => navigateActive(b.url)}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        void api.invoke("tabs:create", {
-                          url: b.url,
-                          workspaceId: activeWorkspaceId,
-                          focus: false,
-                        });
-                      }
-                    }}
-                  >
-                    <SiteLogo pageUrl={b.url} size={13} />
-                    <span>{b.title || b.url}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
-
           {/* Non-overlapping Chrome Drawers (automatically resize WebContentsView cleanly) */}
-          {!hideChromeForFocus && combinedSuggestions.length > 0 && omniboxFocused && (
-            <div className="drawer-band">
-              <SuggestionList
-                items={combinedSuggestions}
-                selectedIndex={selectedSuggestIdx}
-                onSelect={handleSelectSuggestion}
-              />
-            </div>
-          )}
 
           {!hideChromeForFocus && showSmtc && (
             <SmtcController
@@ -3143,12 +3030,12 @@ export const App: React.FC = () => {
                 </span>
                 <span>
                   {updateState.status === "downloading"
-                    ? `Downloading Browzzer v${updateState.latestVersion ?? ""} (${updateState.progressPercent ?? 0}%)...`
+                    ? `Downloading Vizzard v${updateState.latestVersion ?? ""} (${updateState.progressPercent ?? 0}%)...`
                     : updateState.status === "installing"
                       ? `Applying update v${updateState.latestVersion ?? ""} and restarting...`
                       : updateState.status === "error"
                         ? updateState.error
-                        : `New update available: Browzzer v${updateState.latestVersion} (you are on v${updateState.currentVersion})`}
+                        : `New update available: Vizzard v${updateState.latestVersion} (you are on v${updateState.currentVersion})`}
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -3201,7 +3088,7 @@ export const App: React.FC = () => {
                     className="pill-btn"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://history");
+                      navigateActive("vizzard://history");
                     }}
                   >
                     History &amp; Data
@@ -3210,7 +3097,7 @@ export const App: React.FC = () => {
                     className="pill-btn"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://bookmarks");
+                      navigateActive("vizzard://bookmarks");
                     }}
                   >
                     Bookmarks
@@ -3219,7 +3106,7 @@ export const App: React.FC = () => {
                     className="pill-btn"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://downloads");
+                      navigateActive("vizzard://downloads");
                     }}
                   >
                     Downloads
@@ -3228,7 +3115,7 @@ export const App: React.FC = () => {
                     className="pill-btn"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://browsetime");
+                      navigateActive("vizzard://browsetime");
                     }}
                   >
                     Browse Time
@@ -3429,7 +3316,7 @@ export const App: React.FC = () => {
                         ? "All browsing traffic and DNS queries in this workspace are encrypted and private."
                         : activeVpnStatus.phase === "kill-switch-blocked"
                           ? "The VPN dropped unexpectedly, so requests were blocked to hide your real IP."
-                          : "Only protects Browzzer tabs in this workspace without affecting other apps."}
+                          : "Only protects Vizzard tabs in this workspace without affecting other apps."}
                     </div>
                     {(activeVpnStatus.phase === "downloading-engine" ||
                       activeVpnStatus.phase === "bootstrapping") && (
@@ -3772,14 +3659,14 @@ export const App: React.FC = () => {
               <div className="row-between">
                 <div>
                   <strong>
-                    Browzzer Shield ({adblock.statusKind})
+                    Vizzard Shield ({adblock.statusKind})
                   </strong>
                   <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
                     Tab blocked: {adblock.blockedOnActiveTab} • Total: {adblock.blockedTotal} • Rules: {adblock.ruleCount} ({adblock.cosmeticRulesCount} cosmetic, {adblock.scriptletsCount} scriptlets)
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {activeTab && !activeTab.url.startsWith("browzzer://") && (
+                  {activeTab && !activeTab.url.startsWith("vizzard://") && (
                     <button
                       className={`pill-btn ${adblock.isActiveTabExcepted ? "warn" : ""}`}
                       onClick={() =>
@@ -3821,10 +3708,10 @@ export const App: React.FC = () => {
                     className="pill-btn"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://extensions");
+                      navigateActive("vizzard://extensions");
                     }}
                   >
-                    browzzer://extensions
+                    vizzard://extensions
                   </button>
                 </div>
               )}
@@ -3996,7 +3883,7 @@ export const App: React.FC = () => {
                   </div>
                 </form>
               )}
-              {activeTab && !activeTab.url.startsWith("browzzer://") && (
+              {activeTab && !activeTab.url.startsWith("vizzard://") && (
                 <div className="row-between" style={{ fontSize: 11.5, paddingTop: 4 }}>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                     <span>Zoom: {Math.round((activeTab.zoomFactor || 1) * 100)}%</span>
@@ -4071,7 +3958,7 @@ export const App: React.FC = () => {
                     className="pill-btn primary"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://extensions");
+                      navigateActive("vizzard://extensions");
                     }}
                   >
                     Manage &amp; Web Store
@@ -4317,7 +4204,7 @@ export const App: React.FC = () => {
                         >
                           <IconPlay size={11} />
                         </button>
-                        {!t.url.startsWith("browzzer://") && (
+                        {!t.url.startsWith("vizzard://") && (
                           <button
                             className={`pill-btn ${t.isInPip ? "primary" : ""}`}
                             title={
@@ -4390,7 +4277,7 @@ export const App: React.FC = () => {
                     className="pill-btn primary"
                     onClick={() => {
                       setActiveDrawer(null);
-                      navigateActive("browzzer://passwords");
+                      navigateActive("vizzard://passwords");
                     }}
                   >
                     Manage Passwords
@@ -4654,7 +4541,7 @@ export const App: React.FC = () => {
                   className="pill-btn"
                   onClick={() => {
                     setActiveDrawer(null);
-                    navigateActive("browzzer://downloads");
+                    navigateActive("vizzard://downloads");
                   }}
                 >
                   Open Downloads Page
@@ -5022,7 +4909,7 @@ export const App: React.FC = () => {
                               </div>
                             )}
                             {!paneTab.isInPip && paneTab.errorInfo && renderTabErrorCard(paneTab)}
-                            {!paneTab.errorInfo && paneTab.url.startsWith("browzzer://") && (
+                            {!paneTab.errorInfo && paneTab.url.startsWith("vizzard://") && (
                               <InternalPages
                                 url={paneTab.url}
                                 settings={settings}
@@ -5197,7 +5084,7 @@ export const App: React.FC = () => {
                   </div>
                 )}
                 {activeTab && !activeTab.isInPip && activeTab.errorInfo && renderTabErrorCard(activeTab)}
-                {activeTab && !activeTab.errorInfo && activeTab.url.startsWith("browzzer://") && (
+                {activeTab && !activeTab.errorInfo && activeTab.url.startsWith("vizzard://") && (
                   <InternalPages
                     url={activeTab.url}
                     settings={settings}
@@ -5375,7 +5262,7 @@ export const App: React.FC = () => {
             }
             onOpenFullChat={() =>
               void api.invoke("tabs:create", {
-                url: "browzzer://chat",
+                url: "vizzard://chat",
                 workspaceId: activeWorkspaceId,
                 focus: true,
               })

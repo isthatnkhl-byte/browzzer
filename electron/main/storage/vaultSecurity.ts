@@ -132,7 +132,7 @@ export function auditVaultPasswords(
 }
 
 interface EncryptedVaultEnvelope {
-  format: "browzzer-vault-v1";
+  format: "vizzard-vault-v1";
   saltB64: string;
   ivB64: string;
   tagB64: string;
@@ -151,7 +151,7 @@ export function encryptVaultBackup(payloadJson: string, passphrase: string): str
   const tag = cipher.getAuthTag();
 
   const envelope: EncryptedVaultEnvelope = {
-    format: "browzzer-vault-v1",
+    format: "vizzard-vault-v1",
     saltB64: salt.toString("base64"),
     ivB64: iv.toString("base64"),
     tagB64: tag.toString("base64"),
@@ -171,13 +171,13 @@ export function decryptVaultBackup(serialized: string, passphrase: string): stri
     throw new Error("Backup file is not valid JSON.");
   }
   if (
-    parsed.format !== "browzzer-vault-v1" ||
+    parsed.format !== "vizzard-vault-v1" ||
     !parsed.saltB64 ||
     !parsed.ivB64 ||
     !parsed.tagB64 ||
     !parsed.cipherB64
   ) {
-    throw new Error("Unrecognized Browzzer vault backup format.");
+    throw new Error("Unrecognized Vizzard vault backup format.");
   }
 
   const salt = Buffer.from(parsed.saltB64, "base64");

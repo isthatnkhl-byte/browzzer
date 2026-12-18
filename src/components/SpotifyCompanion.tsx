@@ -14,7 +14,7 @@ import {
 
 declare global {
   interface Window {
-    browzzerAPI: PreloadBridgeAPI;
+    vizzardAPI: PreloadBridgeAPI;
   }
 }
 
@@ -35,7 +35,7 @@ export const SpotifyCompanion: React.FC<SpotifyCompanionProps> = ({
   spotifyState,
   onClose,
 }) => {
-  const api = window.browzzerAPI;
+  const api = window.vizzardAPI;
   const [clientIdInput, setClientIdInput] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -197,7 +197,7 @@ export const SpotifyCompanion: React.FC<SpotifyCompanionProps> = ({
                   developer.spotify.com/dashboard
                 </a>
               </li>
-              <li>Click <strong>Create App</strong> (Name: <em>Browzzer</em>).</li>
+              <li>Click <strong>Create App</strong> (Name: <em>Vizzard</em>).</li>
               <li>
                 Add Redirect URI: <code className="code-pill">http://127.0.0.1:8888/callback</code>
               </li>

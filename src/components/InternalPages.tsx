@@ -62,7 +62,7 @@ import {
   IconUser,
   SiteLogo,
 } from "./Icons";
-import browzzerWordmark from "../assets/browzzer-wordmark.png";
+import vizzardWordmark from "../assets/vizzard-wordmark.png";
 import { AgentChatStage } from "./AgentChatStage";
 import { DocumentStudio } from "./DocumentStudio";
 import { FileReaderPreviewer } from "./FileReaderPreviewer";
@@ -70,6 +70,59 @@ import { ExternalAppsPage, type McpConnectionSummaryUi } from "./ExternalAppsPag
 import { ParticleWordmark } from "./ParticleWordmark";
 import { SuggestionList } from "./SuggestionList";
 import { playMechanicalKeySound } from "../audio/mechanicalSound";
+
+const TYPEWRITER_SUGGESTIONS: readonly string[] = [
+  "Compare specs across open tabs...",
+  "Summarize a research paper or PDF...",
+  "Search GitHub, docs, or trending news...",
+  "Open a private Tor research session...",
+  "Draft a reply or automate a workflow...",
+];
+
+const AnimatedTypewriterPlaceholder: React.FC<{ active: boolean }> = ({ active }) => {
+  const [phraseIndex, setPhraseIndex] = useState(0);
+  const [charCount, setCharCount] = useState(0);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!active) return;
+    const current = TYPEWRITER_SUGGESTIONS[phraseIndex % TYPEWRITER_SUGGESTIONS.length]!;
+    let delay = deleting ? 26 : 48;
+    if (!deleting && charCount >= current.length) {
+      delay = 1450;
+    } else if (deleting && charCount <= 0) {
+      delay = 280;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (!deleting) {
+        if (charCount < current.length) {
+          setCharCount((c) => c + 1);
+        } else {
+          setDeleting(true);
+        }
+      } else if (charCount > 0) {
+        setCharCount((c) => c - 1);
+      } else {
+        setDeleting(false);
+        setPhraseIndex((i) => (i + 1) % TYPEWRITER_SUGGESTIONS.length);
+      }
+    }, delay);
+
+    return () => window.clearTimeout(timer);
+  }, [active, phraseIndex, charCount, deleting]);
+
+  if (!active) return null;
+  const currentPhrase = TYPEWRITER_SUGGESTIONS[phraseIndex % TYPEWRITER_SUGGESTIONS.length]!;
+  const visibleText = currentPhrase.slice(0, charCount);
+
+  return (
+    <span className="uxp-typewriter-overlay" aria-hidden="true">
+      <span className="uxp-typewriter-text">{visibleText}</span>
+      <span className="uxp-typewriter-caret">|</span>
+    </span>
+  );
+};
 
 const SettingsSwitch: React.FC<{
   checked: boolean;
@@ -226,7 +279,7 @@ export type SettingsHubSectionId =
   | "apps"
   | "media";
 
-const HUB_SECTION_STORAGE_KEY = "browzzer.hubTabSections";
+const HUB_SECTION_STORAGE_KEY = "vizzard.hubTabSections";
 const hubTabSectionCache = new Map<string, { url: string; section: SettingsHubSectionId }>();
 
 function readHubSectionRecord(
@@ -281,7 +334,7 @@ export function resolveHubSectionForTab(
   if (saved && saved.url === rawUrl) {
     return saved.section;
   }
-  const cleanRoute = rawUrl.replace(/^browzzer:\/\//i, "").split(/[?#]/)[0].toLowerCase();
+  const cleanRoute = rawUrl.replace(/^vizzard:\/\//i, "").split(/[?#]/)[0].toLowerCase();
   const queryIdx = rawUrl.indexOf("?");
   if (queryIdx >= 0) {
     const params = new URLSearchParams(rawUrl.slice(queryIdx + 1));
@@ -464,7 +517,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     favourites: boolean;
   }>(() => {
     try {
-      const raw = localStorage.getItem("browzzer.newtab.widgets");
+      const raw = localStorage.getItem("vizzard.newtab.widgets");
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<{ pulse: boolean; jumpBackIn: boolean; favourites: boolean }>;
         return {
@@ -482,7 +535,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     setNewtabWidgets((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       try {
-        localStorage.setItem("browzzer.newtab.widgets", JSON.stringify(next));
+        localStorage.setItem("vizzard.newtab.widgets", JSON.stringify(next));
       } catch {
         // Ignore storage failure
       }
@@ -540,7 +593,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [freeWorkspaceIds, setFreeWorkspaceIds] = useState<string[]>([]);
   const [freeOldHistoryChecked, setFreeOldHistoryChecked] = useState<boolean>(false);
   const [freeStorageMsg, setFreeStorageMsg] = useState<string>("");
-  const route = url.replace(/^browzzer:\/\//i, "").split(/[?#]/)[0].toLowerCase();
+  const route = url.replace(/^vizzard:\/\//i, "").split(/[?#]/)[0].toLowerCase();
   const isHubRoute = route === "profile" || route === "settings";
   type HubSectionId = SettingsHubSectionId;
   const hubTabKey = activeTabId || "__default__";
@@ -561,7 +614,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [googlePasswordDraft, setGooglePasswordDraft] = useState<string>("");
   const [googleAccountError, setGoogleAccountError] = useState<string>("");
   const activeRoute = isHubRoute ? hubSection : route;
-  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+  const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
 
   useEffect(() => {
     if (isHubRoute) {
@@ -788,7 +841,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           isIncognito={isIncognito}
           connectedGoogleEmail={activeGoogle?.email ?? null}
           onLaunchPrompt={(prompt) => {
-            onNavigate("browzzer://chat");
+            onNavigate("vizzard://chat");
             if (onSendChat) {
               setTimeout(() => onSendChat(prompt, null), 120);
             }
@@ -835,9 +888,10 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
       return (
         <div className="internal-page hub-page-pane">
-          <div className="hub-section-heading">
-            <h2>Account &amp; Profile</h2>
-          </div>
+          <SettingsPageHead
+            title="Account & Profile"
+            subtitle="Manage your saved Google accounts, Password Vault access, and automatic sign-in prompts."
+          />
 
           <div className="hub-card hub-identity-card">
             <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
@@ -856,7 +910,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               </div>
               <div style={{ minWidth: 0 }}>
                 <div className="hub-identity-name">
-                  {activeGoogle?.displayName || "Browzzer Local Profile"}
+                  {activeGoogle?.displayName || "Vizzard Local Profile"}
                 </div>
                 <div className="hub-identity-email">
                   {activeGoogle?.email || "No Google ID selected — add or connect an account below"}
@@ -1038,25 +1092,18 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             )}
           </div>
 
-          <div className="hub-sublabel-row">
-            <strong>Website Quick Login</strong>
-          </div>
-          <div className="hub-card">
-            <div className="row-between">
-              <div>
-                <span>Automatic &ldquo;Continue with Google&rdquo; Popup</span>
-                <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>
-                  Show a floating quick-login banner whenever a website displays a login page or
-                  Google Sign-In button.
-                </div>
-              </div>
-              <input
-                type="checkbox"
+          <SettingsGroup title="Website Quick Login">
+            <SettingsRow
+              title={'Automatic "Continue with Google" Popup'}
+              description="Show a floating quick-login banner whenever a website displays a login page or Google Sign-In button."
+            >
+              <SettingsSwitch
+                label="Automatic Continue with Google Popup"
                 checked={settings.quickGoogleLoginEnabled !== false}
-                onChange={(e) => onUpdateSettings({ quickGoogleLoginEnabled: e.target.checked })}
+                onChange={(next) => onUpdateSettings({ quickGoogleLoginEnabled: next })}
               />
-            </div>
-          </div>
+            </SettingsRow>
+          </SettingsGroup>
         </div>
       );
     }
@@ -1345,9 +1392,12 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     <option value="bing">Bing</option>
                   </select>
                 </SettingsRow>
-                <SettingsRow title="Show Bookmarks Bar">
+                <SettingsRow
+                  title="Show Bookmarks in Left Sidebar"
+                  description="Display workspace bookmark favicons in the middle of the left sidebar."
+                >
                   <SettingsSwitch
-                    label="Show Bookmarks Bar"
+                    label="Show Bookmarks in Left Sidebar"
                     checked={settings.showBookmarksBar}
                     onChange={(next) => onUpdateSettings({ showBookmarksBar: next })}
                   />
@@ -1499,17 +1549,17 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                   title={`Installed: ${updateState?.currentVersion ? `v${updateState.currentVersion}` : "Checking..."}`}
                   description={
                     updateState?.status === "available" && updateState.latestVersion
-                      ? `Update ready: Browzzer v${updateState.latestVersion}`
+                      ? `Update ready: Vizzard v${updateState.latestVersion}`
                       : updateState?.status === "downloading"
                         ? `Downloading update (${updateState.progressPercent ?? 0}%)...`
                         : updateState?.status === "installing"
-                          ? "Applying update and restarting Browzzer..."
+                          ? "Applying update and restarting Vizzard..."
                           : updateState?.status === "checking"
                             ? "Checking GitHub Releases..."
                             : updateState?.status === "error"
                               ? `Update check issue: ${updateState.error || "Unknown error"}`
                               : updateState?.status === "up-to-date"
-                                ? "Browzzer is up to date."
+                                ? "Vizzard is up to date."
                                 : "Automatically checks GitHub Releases on launch."
                   }
                 >
@@ -1579,7 +1629,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 </SettingsRow>
                 <SettingsRow
                   title="Open Local Document"
-                  description="Open .pdf, .html, .svg, or .md files directly in Browzzer."
+                  description="Open .pdf, .html, .svg, or .md files directly in Vizzard."
                 >
                   <button
                     type="button"
@@ -1616,7 +1666,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                   <button
                     type="button"
                     className="secondary-btn"
-                    onClick={() => onNavigate("browzzer://apps")}
+                    onClick={() => onNavigate("vizzard://apps")}
                   >
                     Manage Apps
                   </button>
@@ -1998,7 +2048,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               <SettingsGroup title="External MCP Browser Control">
                 <div className="settings-subpad">
                   <div className="settings-row-desc">
-                    Expose the active Browzzer workspace over local loopback MCP (`127.0.0.1:43123`) using an in-memory bearer token.
+                    Expose the active Vizzard workspace over local loopback MCP (`127.0.0.1:43123`) using an in-memory bearer token.
                   </div>
                 </div>
                 <SettingsRow title="Allow Browser-Driving Actions" description="Navigate, click, type, and manage tabs.">
@@ -2111,7 +2161,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     <div className="settings-row-desc">
                       {mcpConnections.length === 0
                         ? "Connect Linear, Notion, HubSpot, GitHub, Gmail, Slack, and custom MCP tools in one click."
-                        : `${mcpConnections.length} external ${mcpConnections.length === 1 ? "app" : "apps"} connected for Browzzer AI.`}
+                        : `${mcpConnections.length} external ${mcpConnections.length === 1 ? "app" : "apps"} connected for Vizzard AI.`}
                     </div>
                     <button
                       type="button"
@@ -2119,7 +2169,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                       onClick={() =>
                         isHubRoute
                           ? selectHubSection("external-apps")
-                          : onNavigate("browzzer://external-apps")
+                          : onNavigate("vizzard://external-apps")
                       }
                     >
                       Manage External Apps
@@ -2136,7 +2186,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                           onClick={() =>
                             isHubRoute
                               ? selectHubSection("external-apps")
-                              : onNavigate("browzzer://external-apps")
+                              : onNavigate("vizzard://external-apps")
                           }
                         >
                           {conn.name} ({conn.toolCount} tools)
@@ -2150,7 +2200,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               <SettingsGroup title="Domain Keep-Out Firewall">
                 <div className="settings-subpad">
                   <div className="settings-row-desc">
-                    Block Browzzer AI and external MCP automation from opening, reading, or screenshotting sensitive sites. Manual browsing tabs remain unrestricted unless Strict mode is enabled.
+                    Block Vizzard AI and external MCP automation from opening, reading, or screenshotting sensitive sites. Manual browsing tabs remain unrestricted unless Strict mode is enabled.
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
                     <input
@@ -2340,7 +2390,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               </div>
               <div style={{ fontSize: 12, marginTop: 4 }}>
                 {records.length === 0
-                  ? "As you browse, Browzzer measures active time on each website so you can monitor your digital wellness."
+                  ? "As you browse, Vizzard measures active time on each website so you can monitor your digital wellness."
                   : "Try clearing your search query to see all tracked websites."}
               </div>
             </div>
@@ -2639,7 +2689,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                       {formatBytes(storageReport.totalBytes)}
                     </span>
                     <span className="browsetime-kpi-sub" title={storageReport.userDataDir}>
-                      On-disk Browzzer profile &amp; cache
+                      On-disk Vizzard profile &amp; cache
                     </span>
                   </div>
                   <div className="browsetime-kpi-card">
@@ -2669,24 +2719,24 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                       Location: {storageReport.userDataDir}
                     </span>
                   </div>
-                  <label className="row-between" style={{ cursor: "pointer" }}>
+                  <div className="row-between" style={{ padding: "4px 0" }}>
                     <span>
                       Clear personal cache files ({formatBytes(storageReport.cacheBytes)}) — keeps logins, bookmarks &amp; history
                     </span>
-                    <input
-                      type="checkbox"
+                    <SettingsSwitch
+                      label="Clear personal cache files"
                       checked={freeCachesChecked}
-                      onChange={(e) => setFreeCachesChecked(e.target.checked)}
+                      onChange={setFreeCachesChecked}
                     />
-                  </label>
-                  <label className="row-between" style={{ cursor: "pointer" }}>
+                  </div>
+                  <div className="row-between" style={{ padding: "4px 0" }}>
                     <span>Trim browsing history older than 30 days</span>
-                    <input
-                      type="checkbox"
+                    <SettingsSwitch
+                      label="Trim browsing history older than 30 days"
                       checked={freeOldHistoryChecked}
-                      onChange={(e) => setFreeOldHistoryChecked(e.target.checked)}
+                      onChange={setFreeOldHistoryChecked}
                     />
-                  </label>
+                  </div>
                   {workspaces.length > 0 && (
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                       <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
@@ -2787,7 +2837,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             ) : (
               <div className="card">
                 <span style={{ color: "var(--text-muted)" }}>
-                  Scanning Browzzer caches and personal storage folders on disk...
+                  Scanning Vizzard caches and personal storage folders on disk...
                 </span>
               </div>
             )}
@@ -3376,7 +3426,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     )}
                     {ext.isAdblocker && (
                       <div style={{ color: "var(--warn)", fontSize: 11 }}>
-                        External adblocker detected — Browzzer Shield can handle blocking natively.
+                        External adblocker detected — Vizzard Shield can handle blocking natively.
                       </div>
                     )}
                   </div>
@@ -3787,7 +3837,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
     );
   }
 
-  // Default: browzzer://newtab (UX Pilot cyber-green homescreen)
+  // Default: vizzard://newtab (UX Pilot cyber-green homescreen)
   const formatRelativeAgo = (ts: number): string => {
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
     if (diffSec < 60) return "Just now";
@@ -3951,7 +4001,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
             <div className="incognito-columns">
               <div className="incognito-info-card">
-                <h3>Browzzer won't save:</h3>
+                <h3>Vizzard won't save:</h3>
                 <ul>
                   <li>Your browsing history or browse-time statistics</li>
                   <li>Cookies, cache, localStorage, IndexedDB, or service workers after closure</li>
@@ -3997,7 +4047,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
           if (tabId && tabs?.some((t) => t.id === tabId)) {
             onFocusTab?.(tabId);
           } else if (fallbackUrl) {
-            void window.browzzerAPI?.invoke("tabs:create", {
+            void window.vizzardAPI?.invoke("tabs:create", {
               url: fallbackUrl,
               workspaceId: activeWorkspaceId,
               focus: true,
@@ -4135,28 +4185,28 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               </label>
             </div>
             <div className="uxp-quick-nav">
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://bookmarks")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://bookmarks")}>
                 Bookmarks
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://history")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://history")}>
                 History &amp; Data Usage
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://browsetime")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://browsetime")}>
                 Browse Time
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://downloads")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://downloads")}>
                 Downloads
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://apps")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://apps")}>
                 Apps
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://extensions")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://extensions")}>
                 Extensions
               </button>
-              <button className="uxp-panel-btn" onClick={() => onNavigate("browzzer://passwords")}>
+              <button className="uxp-panel-btn" onClick={() => onNavigate("vizzard://passwords")}>
                 Passwords
               </button>
-              <button className="uxp-panel-btn primary" onClick={() => onNavigate("browzzer://settings")}>
+              <button className="uxp-panel-btn primary" onClick={() => onNavigate("vizzard://settings")}>
                 Settings
               </button>
             </div>
@@ -4164,83 +4214,89 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         )}
 
         <main className="uxp-main">
-          <ParticleWordmark
-            src={browzzerWordmark}
-            alt="Browzzer"
-            accentHex={ACCENTS.find((a) => a.id === settings.accentPreset)?.hex ?? "#10b981"}
-            theme={settings.theme}
-          />
+          <div className="uxp-hero-cluster">
+            <ParticleWordmark
+              src={vizzardWordmark}
+              alt="Vizzard"
+              accentHex={ACCENTS.find((a) => a.id === settings.accentPreset)?.hex ?? "#10b981"}
+              theme={settings.theme}
+            />
 
-          <div
-            className="uxp-search-wrap"
-            onPointerMove={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              e.currentTarget.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
-              e.currentTarget.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
-            }}
-          >
-            <div className="uxp-search-neon-ring">
-              <div className="uxp-search-cursor-glow" aria-hidden="true" />
-              <form
-                className="uxp-search-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
-                    selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
-                  } else if (query.trim()) {
-                    onNavigate(query.trim());
-                  }
-                }}
-              >
-                <span className="uxp-search-icon">
-                  <IconSearch size={15} />
-                </span>
-                <input
-                  value={query}
-                  onFocus={() => setSearchFocused(true)}
-                  onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (newtabSuggestions.length === 0) return;
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
-                    } else if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      setSelectedNewtabIdx((i) =>
-                        i <= 0 ? newtabSuggestions.length - 1 : i - 1,
-                      );
-                    } else if (e.key === "Escape") {
-                      setSearchFocused(false);
-                      setSelectedNewtabIdx(-1);
+            <div
+              className="uxp-search-wrap uxp-search-arched"
+              onPointerMove={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                e.currentTarget.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+                e.currentTarget.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+              }}
+            >
+              <div className="uxp-search-neon-ring">
+                <div className="uxp-search-cursor-glow" aria-hidden="true" />
+                <form
+                  className="uxp-search-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
+                      selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
+                    } else if (query.trim()) {
+                      onNavigate(query.trim());
                     }
                   }}
-                  placeholder={`Search ${settings.searchEngine === "google" ? "the web" : settings.searchEngine} or enter URL...`}
-                  aria-label="Search the web or enter URL"
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  className="uxp-kbd-btn"
-                  title="Open Command Palette (Ctrl+K)"
-                  onClick={() => api && void api.invoke("command-palette:open", {})}
                 >
-                  {shortcutLabel}
-                </button>
-                <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
-                  <IconArrowRight size={14} />
-                </button>
-              </form>
-            </div>
-            {newtabSuggestions.length > 0 && (
-              <div className="newtab-suggest-panel uxp-suggest-panel">
-                <SuggestionList
-                  items={newtabSuggestions}
-                  selectedIndex={selectedNewtabIdx}
-                  onSelect={selectNewtabSuggestion}
-                />
+                  <span className="uxp-search-icon">
+                    <IconSearch size={15} />
+                  </span>
+                  <div className="uxp-input-stage">
+                    <AnimatedTypewriterPlaceholder active={query.length === 0} />
+                    <input
+                      className={query.length === 0 ? "is-empty-placeholder" : ""}
+                      value={query}
+                      onFocus={() => setSearchFocused(true)}
+                      onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (newtabSuggestions.length === 0) return;
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
+                        } else if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setSelectedNewtabIdx((i) =>
+                            i <= 0 ? newtabSuggestions.length - 1 : i - 1,
+                          );
+                        } else if (e.key === "Escape") {
+                          setSearchFocused(false);
+                          setSelectedNewtabIdx(-1);
+                        }
+                      }}
+                      placeholder=""
+                      aria-label="Search the web or enter URL"
+                      autoFocus
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="uxp-kbd-btn"
+                    title="Open Command Palette (Ctrl+K)"
+                    onClick={() => api && void api.invoke("command-palette:open", {})}
+                  >
+                    {shortcutLabel}
+                  </button>
+                  <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
+                    <IconArrowRight size={14} />
+                  </button>
+                </form>
               </div>
-            )}
+              {newtabSuggestions.length > 0 && (
+                <div className="newtab-suggest-panel uxp-suggest-panel">
+                  <SuggestionList
+                    items={newtabSuggestions}
+                    selectedIndex={selectedNewtabIdx}
+                    onSelect={selectNewtabSuggestion}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           {newtabWidgets.pulse && (
@@ -4249,7 +4305,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 type="button"
                 className="uxp-pulse-card"
                 onClick={() => onOpenDrawer?.("shield")}
-                title="Open Browzzer Shield"
+                title="Open Vizzard Shield"
               >
                 <span className="uxp-pulse-kicker">
                   <span className={`uxp-pulse-dot ${adblock.enabled ? "live" : ""}`} />
@@ -4257,13 +4313,13 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 </span>
                 <strong>{adblock.blockedTotal.toLocaleString()}</strong>
                 <span className="uxp-pulse-sub">
-                  {adblock.enabled ? "Browzzer Shield active" : "Shield paused"}
+                  {adblock.enabled ? "Vizzard Shield active" : "Shield paused"}
                 </span>
               </button>
               <button
                 type="button"
                 className="uxp-pulse-card"
-                onClick={() => onNavigate("browzzer://browsetime")}
+                onClick={() => onNavigate("vizzard://browsetime")}
                 title="Open Browse Time & Stats"
               >
                 <span className="uxp-pulse-kicker">Est. Bandwidth Saved</span>
@@ -4348,7 +4404,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 <button
                   type="button"
                   className="uxp-mono-link"
-                  onClick={() => onNavigate("browzzer://history")}
+                  onClick={() => onNavigate("vizzard://history")}
                 >
                   {recentVisitItems.length > 0 ? "Recent History" : "Suggested"}
                 </button>
@@ -4401,7 +4457,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
         <footer className="uxp-footer">
           <span>
-            {updateState?.currentVersion ? `browzzer v${updateState.currentVersion}` : "browzzer v1.5.1"}
+            {updateState?.currentVersion ? `vizzard v${updateState.currentVersion}` : "vizzard v1.5.2"}
           </span>
           <button
             type="button"

@@ -4,7 +4,7 @@ import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Se
 import { enforceWebRtcPrivacyPolicy } from "../network/leakGuard";
 
 function resolveAppIconPath(): string | undefined {
-  const candidate = path.resolve(__dirname, "../../../assets/browzzer.ico");
+  const candidate = path.resolve(__dirname, "../../../assets/vizzard.ico");
   return fs.existsSync(candidate) ? candidate : undefined;
 }
 

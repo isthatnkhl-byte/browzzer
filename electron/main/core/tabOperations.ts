@@ -1,5 +1,5 @@
 /**
- * Browzzer `TabOperationsGuard` (`agentOperations`):
+ * Vizzard `TabOperationsGuard` (`agentOperations`):
  * Generation-fenced concurrency barrier preventing in-flight CDP/DOM actions
  * from mutating a tab after control has transitioned to user takeover or app shutdown.
  */

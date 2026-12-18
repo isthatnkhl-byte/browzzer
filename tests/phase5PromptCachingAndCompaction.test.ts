@@ -271,7 +271,7 @@ describe("Phase 5: 3-Layer Prompt Caching, Context Compaction, Image Hysteresis 
     expect(parallel.toolOutput.maxTokens).toBe(6_250);
 
     // Disk spill via createContextOutput returning 500 head + 500 tail
-    const outDir = makeTempDir("bwz-out-");
+    const outDir = makeTempDir("vz-out-");
     const outStore = createContextOutput(outDir, "Owner context.");
     const bigPayload = "A".repeat(700) + "M".repeat(2000) + "Z".repeat(700);
     const spilled = await outStore.spillIfOversized({
@@ -462,7 +462,7 @@ describe("Phase 5: 3-Layer Prompt Caching, Context Compaction, Image Hysteresis 
     expect(dropped.messages).toHaveLength(2);
 
     // 4. SessionCheckpointStore persists JSONL, recovers from truncated tail, and rebases over threshold capping images to 4
-    const sessDir = makeTempDir("bwz-sess-");
+    const sessDir = makeTempDir("vz-sess-");
     const store = new SessionCheckpointStore(sessDir, 4096);
     const manyImages: CheckpointMessage[] = Array.from({ length: 10 }, (_, i) => ({
       id: `tr-${i}`,

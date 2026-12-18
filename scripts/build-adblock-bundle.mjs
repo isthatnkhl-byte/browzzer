@@ -21,7 +21,7 @@ function fetchTextSafe(url, depth = 0) {
     if (depth > 4) return resolve("");
     const req = https.get(
       url,
-      { headers: { "User-Agent": "Browzzer/1.1" }, timeout: 25000 },
+      { headers: { "User-Agent": "Vizzard/1.1" }, timeout: 25000 },
       (res) => {
         if (
           res.statusCode &&

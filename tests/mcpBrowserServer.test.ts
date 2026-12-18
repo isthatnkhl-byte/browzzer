@@ -12,7 +12,7 @@ afterEach(async () => {
   await Promise.all(runningServers.splice(0).map((server) => server.stop()));
 });
 
-describe("Browzzer inbound MCP server", () => {
+describe("Vizzard inbound MCP server", () => {
   it("supports independent Streamable HTTP client sessions and rejects browser origins", async () => {
     const server = new BrowserControlMcpServer({
       port: 0,

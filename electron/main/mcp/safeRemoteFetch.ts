@@ -76,7 +76,7 @@ async function requestOnce(
   const requestBody = init.body ? Buffer.from(await new Response(init.body as BodyInit).arrayBuffer()) : Buffer.alloc(0);
   if (requestBody.byteLength > MAX_REQUEST_BYTES) throw new Error("The MCP request body is too large.");
   const headers = new Headers(init.headers);
-  if (!headers.has("user-agent")) headers.set("user-agent", "Browzzer-MCP/1.0");
+  if (!headers.has("user-agent")) headers.set("user-agent", "Vizzard-MCP/1.0");
   const signal = init.signal ?? undefined;
   signal?.throwIfAborted();
 

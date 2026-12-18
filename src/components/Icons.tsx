@@ -5,22 +5,22 @@ interface IconProps {
   className?: string;
 }
 
-const BZ_SVG_ROWS = [
-  "######.......",
+const VZ_SVG_ROWS = [
   "##...##......",
   "##...##......",
   "##...##......",
-  "######..#####",
-  "##...##...##.",
-  "##...##..##..",
-  "##...##.##...",
-  "######..#####",
+  ".##.##.......",
+  ".##.##..#####",
+  ".##.##....##.",
+  "..###....##..",
+  "..###...##...",
+  "...#....#####",
 ];
 
 /**
- * Plain warm-cream emblem with an ASCII-written black B and small z beside it.
+ * Plain warm-cream emblem with an ASCII-written black V and small z beside it.
  */
-export const BrowzzerEmblem: React.FC<IconProps> = ({ size = 20 }) => (
+export const VizzardEmblem: React.FC<IconProps> = ({ size = 20 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <rect
       x="1.5"
@@ -32,7 +32,7 @@ export const BrowzzerEmblem: React.FC<IconProps> = ({ size = 20 }) => (
       stroke="#DDD3BE"
       strokeWidth="0.7"
     />
-    {BZ_SVG_ROWS.map((row, r) =>
+    {VZ_SVG_ROWS.map((row, r) =>
       Array.from(row).map((ch, c) =>
         ch === "#" ? (
           <rect

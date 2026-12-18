@@ -657,7 +657,7 @@ const PdfPageCanvas: React.FC<{
 };
 
 export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate }) => {
-  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+  const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
   const sourceParam = useMemo(() => extractFileParam(url), [url]);
 
   const [doc, setDoc] = useState<StudioPdfPayload | null>(null);
@@ -983,14 +983,14 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
       filePath?: string;
     };
     if (!res?.canceled && res?.filePath) {
-      onNavigate(`browzzer://tools?file=${encodeURIComponent(res.filePath)}`);
+      onNavigate(`vizzard://tools?file=${encodeURIComponent(res.filePath)}`);
     }
   };
 
   const handleExportNotes = async () => {
     if (!api || !doc) return;
     const lines: string[] = [
-      `# ${doc.fileName} — Browzzer PDF Studio Notes`,
+      `# ${doc.fileName} — Vizzard PDF Studio Notes`,
       `- Source: ${doc.source}`,
       `- Size: ${formatBytes(doc.sizeBytes)}`,
       `- Words: ${offlineSummary.wordCount} (~${offlineSummary.readingMinutes} min read)`,
@@ -1079,9 +1079,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
     const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
     if (!file?.path) return;
     if (file.path.toLowerCase().endsWith(".pdf")) {
-      onNavigate(`browzzer://tools?file=${encodeURIComponent(file.path)}`);
+      onNavigate(`vizzard://tools?file=${encodeURIComponent(file.path)}`);
     } else {
-      onNavigate(`browzzer://reader?file=${encodeURIComponent(file.path)}`);
+      onNavigate(`vizzard://reader?file=${encodeURIComponent(file.path)}`);
     }
   };
 
@@ -1115,7 +1115,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             <button
               type="button"
               className="doc-studio-tool-btn"
-              onClick={() => onNavigate("browzzer://reader")}
+              onClick={() => onNavigate("vizzard://reader")}
               title="Open Markdown, Word, Slides & Sheet Reader"
             >
               File Reader
@@ -1371,7 +1371,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 className={`doc-studio-tool-btn ${bookmarkedPages.includes(activePage) ? "active" : ""}`}
                 onClick={() => toggleBookmarkPage(activePage)}
               >
-                {bookmarkedPages.includes(activePage) ? "★ Marked" : "☆ Mark"}
+                {bookmarkedPages.includes(activePage) ? "Marked" : "Mark"}
               </button>
               <button type="button" className="doc-studio-tool-btn" onClick={() => void handleExportNotes()}>
                 Export
@@ -1400,7 +1400,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           onSubmit={(e) => {
             e.preventDefault();
             if (!urlInput.trim()) return;
-            onNavigate(`browzzer://tools?file=${encodeURIComponent(urlInput.trim())}`);
+            onNavigate(`vizzard://tools?file=${encodeURIComponent(urlInput.trim())}`);
             setUrlPromptOpen(false);
           }}
         >
@@ -1472,7 +1472,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                     onClick={() => jumpToPage(p)}
                   >
                     <span>
-                      {marked ? "★ " : ""}Page {p}
+                      Page {p}{marked ? " (Marked)" : ""}
                     </span>
                     {count > 0 && <span style={{ fontSize: 10.5, opacity: 0.75 }}>{count}</span>}
                   </button>
@@ -1512,7 +1512,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
             if (styleMenuOpen) setStyleMenuOpen(false);
           }}
         >
-          {loading && <div className="card">Loading PDF into Browzzer PDF Studio...</div>}
+          {loading && <div className="card">Loading PDF into Vizzard PDF Studio...</div>}
           {errorMsg && (
             <div className="card" style={{ maxWidth: 640, color: "var(--danger, #f43f5e)" }}>
               <strong>Could not open PDF</strong>
@@ -1565,7 +1565,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
           {!loading && !errorMsg && !doc && (
             <div className="doc-studio-empty">
               <div>
-                <h2 style={{ marginBottom: 6 }}>Browzzer PDF Studio</h2>
+                <h2 style={{ marginBottom: 6 }}>Vizzard PDF Studio</h2>
                 <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
                   Dedicated high-compatibility <strong>.pdf</strong> reader &amp; annotator (supporting encrypted PDFs, CJK fonts, scanned PDFs, &amp; native engine fallback). Looking for Markdown, Word, Slides, or Sheets? Open <strong>File Reader</strong> right beside Studio.
                 </div>
@@ -1577,7 +1577,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                 <button type="button" className="pill-btn" onClick={() => setUrlPromptOpen(true)}>
                   Open PDF URL / Path
                 </button>
-                <button type="button" className="pill-btn" onClick={() => onNavigate("browzzer://reader")}>
+                <button type="button" className="pill-btn" onClick={() => onNavigate("vizzard://reader")}>
                   Open Markdown / Office Reader
                 </button>
               </div>
@@ -1592,7 +1592,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({ url, onNavigate 
                         key={item.source}
                         type="button"
                         className="doc-studio-recent-card"
-                        onClick={() => onNavigate(`browzzer://tools?file=${encodeURIComponent(item.source)}`)}
+                        onClick={() => onNavigate(`vizzard://tools?file=${encodeURIComponent(item.source)}`)}
                       >
                         <strong style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {item.fileName}

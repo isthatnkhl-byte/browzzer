@@ -195,13 +195,13 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
 
     expect(extractSiteExceptionKey("https://sub.example.com/path?a=1")).toBe("example.com");
     expect(extractSiteExceptionKey("https://news.bbc.co.uk/article")).toBe("bbc.co.uk");
-    expect(extractSiteExceptionKey("browzzer://settings")).toBeUndefined();
+    expect(extractSiteExceptionKey("vizzard://settings")).toBeUndefined();
 
     const list1 = updateExceptedSitesList(["b.com"], "a.com", true);
     expect(list1).toEqual(["a.com", "b.com"]);
     expect(updateExceptedSitesList(list1, "a.com", false)).toEqual(["b.com"]);
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-shield-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-shield-"));
     try {
       const engine = new AdblockEngine({
         enabled: true,
@@ -359,8 +359,8 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
     expect(nextZoomFactor(1.0, "out")).toBe(0.9);
     expect(nextZoomFactor(1.5, "reset")).toBe(1.0);
 
-    expect(buildHighlightFragmentUrl("https://example.com/doc#top", "Browzzer isolation architecture"))
-      .toBe("https://example.com/doc#:~:text=Browzzer%20isolation%20architecture");
+    expect(buildHighlightFragmentUrl("https://example.com/doc#top", "Vizzard isolation architecture"))
+      .toBe("https://example.com/doc#:~:text=Vizzard%20isolation%20architecture");
   });
 
   it("normalizes inputs, enforces safe LLM URLs, and redacts sensitive parameters", () => {
@@ -430,7 +430,7 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
         },
         {
           id: "h2",
-          url: "https://github.com/browzzer-org/dots-index",
+          url: "https://github.com/vizzard-org/dots-index",
           title: "automation dots index repo",
           visitedAt: Date.now() - 1000,
         },
@@ -440,7 +440,7 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
     });
     expect(ranked[0].kind).toBe("tab");
     expect(ranked.some((s) => s.kind === "query" && s.label === "dots clone automation")).toBe(true);
-    expect(ranked.some((s) => s.kind === "history" && s.targetUrl === "https://github.com/browzzer-org/dots-index")).toBe(true);
+    expect(ranked.some((s) => s.kind === "history" && s.targetUrl === "https://github.com/vizzard-org/dots-index")).toBe(true);
     // Remote duplicate ("dots clone automation") is deduped and remote suggestions follow local matches
     const lastKind = ranked[ranked.length - 1].kind;
     expect(lastKind).toBe("search");
@@ -459,7 +459,7 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
       classifyLinkedInFamily("https://www.linkedin.com/search/results/people/?keywords=eng")?.family,
     ).toBe("people_search");
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-test-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-test-"));
     try {
       const store = new AppStore(tmpDir);
       const limiter = new AgentRateLimiter(store);
@@ -480,10 +480,10 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
   });
 
   it("isolates, syncs, and persists workspace-specific settings, data, and tabs across restarts", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-ws-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-ws-"));
     try {
       // Simulate migrating an existing legacy store file
-      const storePath = path.join(tmpDir, "browzzer-store.json");
+      const storePath = path.join(tmpDir, "vizzard-store.json");
       fs.writeFileSync(
         storePath,
         JSON.stringify({
@@ -539,7 +539,7 @@ describe("Adblock, URL Safety, and Rate Limiter", () => {
       );
       store1.flushSync();
 
-      // Reopen Browzzer (new AppStore instance) and verify all workspace data retains
+      // Reopen Vizzard (new AppStore instance) and verify all workspace data retains
       const store2 = new AppStore(tmpDir);
       expect(store2.getSettings("ws-general").searchEngine).toBe("duckduckgo");
       expect(store2.getSettings("ws-research").searchEngine).toBe("bing");

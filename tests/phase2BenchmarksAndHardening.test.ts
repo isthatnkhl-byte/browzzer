@@ -46,7 +46,7 @@ import {
 } from "../electron/main/network/wireguardParser";
 
 const tempDirs: string[] = [];
-function makeTempDir(prefix = "browzzer-p2-test-"): string {
+function makeTempDir(prefix = "vizzard-p2-test-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -194,7 +194,7 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
     expect(decrypted!.strippedDangerousDirectives).toEqual([]);
 
     // Tamper encrypted blob with another valid-looking dpapi payload on disk -> SHA-256 check MUST fail closed!
-    const diskPath = path.join(dir, "browzzer-vpn-profiles.json");
+    const diskPath = path.join(dir, "vizzard-vpn-profiles.json");
     const json = JSON.parse(fs.readFileSync(diskPath, "utf8")) as Array<{
       id: string;
       encryptedRawConfig: string;
@@ -275,9 +275,9 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
   });
 
   it("zero-wipes temporary wireproxy.conf right after startup and sweeps dead-PID runtime dirs without touching live ones", async () => {
-    const tmpBase = makeTempDir("browzzer-sweep-");
-    const deadDir = path.join(tmpBase, "browzzer-vpn-9999999-stale");
-    const liveDir = path.join(tmpBase, `browzzer-vpn-${process.pid}-active`);
+    const tmpBase = makeTempDir("vizzard-sweep-");
+    const deadDir = path.join(tmpBase, "vizzard-vpn-9999999-stale");
+    const liveDir = path.join(tmpBase, `vizzard-vpn-${process.pid}-active`);
     fs.mkdirSync(deadDir, { recursive: true });
     fs.mkdirSync(liveDir, { recursive: true });
     fs.writeFileSync(path.join(deadDir, "wireproxy.conf"), "PrivateKey = secret", "utf8");
@@ -321,8 +321,8 @@ describe("Phase 2 Deep Security Audit & Benchmarks (WireGuard, KeyStore, Sidecar
       const p = parseWireGuardConfig(benchConf);
       renderWireproxyConfig(p, {
         socksPort: 40000 + (i % 1000),
-        socksUsername: "bz_u",
-        socksPassword: "bz_p",
+        socksUsername: "vz_u",
+        socksPassword: "vz_p",
       });
     }
     const parseTotalMs = performance.now() - tParseStart;

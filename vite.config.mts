@@ -7,7 +7,7 @@ export default defineConfig({
   base: "./",
   resolve: {
     alias: {
-      "@shared": path.resolve(__dirname, "shared"),
+      "@shared": path.resolve(import.meta.dirname, "shared"),
     },
   },
   build: {

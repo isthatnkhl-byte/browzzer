@@ -56,7 +56,7 @@ export function isStudioSupportedDocument(
   opts?: { remoteOnlyRich?: boolean },
 ): boolean {
   const clean = (target || "").trim();
-  if (!clean || clean.toLowerCase().startsWith("browzzer://")) return false;
+  if (!clean || clean.toLowerCase().startsWith("vizzard://")) return false;
   const ext = getExtensionFromTarget(clean);
   if (!ext) return false;
   if (opts?.remoteOnlyRich && /^https?:/i.test(clean)) {
@@ -66,7 +66,7 @@ export function isStudioSupportedDocument(
 }
 
 export function buildStudioUrl(target: string): string {
-  return `browzzer://tools?file=${encodeURIComponent(target)}`;
+  return `vizzard://tools?file=${encodeURIComponent(target)}`;
 }
 
 export function extractStudioFileFromUrl(studioUrl: string): string | null {
@@ -303,7 +303,7 @@ export async function summarizeDocumentWithAi(
     ai.provider === "ollama" || (ai.provider === "compatible" && Boolean(ai.baseUrl?.trim()));
   if (!localEndpointWithoutKey && !ai.apiKey?.trim() && !hasBackupCredential) {
     throw new Error(
-      `No API key configured for "${ai.provider}". Configure AI in browzzer://settings or use the instant Offline Summary.`,
+      `No API key configured for "${ai.provider}". Configure AI in vizzard://settings or use the instant Offline Summary.`,
     );
   }
 
@@ -313,7 +313,7 @@ export async function summarizeDocumentWithAi(
     effort: lighterEffort(primarySpec.efforts, ai.effort ?? "medium", "background"),
   };
   const systemText =
-    "You are Browzzer PDF Studio's concise technical summarizer. Extract key facts, structure answers in Markdown, and inspect any attached page snapshots accurately.";
+    "You are Vizzard PDF Studio's concise technical summarizer. Extract key facts, structure answers in Markdown, and inspect any attached page snapshots accurately.";
   const turns: ConversationTurn[] = [
     {
       role: "user",

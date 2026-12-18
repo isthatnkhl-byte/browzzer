@@ -20,7 +20,7 @@ import {
   turnChainCteSql,
   waitingTurnSql,
 } from "../electron/main/agent/turnChain";
-import { createBrowzzerApplication } from "../electron/main/composition";
+import { createVizzardApplication } from "../electron/main/composition";
 import { DriveController } from "../electron/main/core/driveStateMachine";
 import {
   FencedTurnLockError,
@@ -39,7 +39,7 @@ import {
   TURN_MAX_WALL_CLOCK_MS,
   type CoalescedTurnBatch,
 } from "../electron/main/ports/locks";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -52,7 +52,7 @@ describe("Phase 3: Fenced Turn Locks, Lease Heartbeats & Wall-Clock Limits", () 
     expect(TURN_HEARTBEAT_MS).toBe(20_000);
     expect(TURN_MAX_WALL_CLOCK_MS).toBe(30 * 60_000);
 
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       db.primary.run(
         "INSERT INTO threads(id, owner_id, observer_session_id) VALUES ('th-lock', 'owner-local', 'obs-lock')",
@@ -103,7 +103,7 @@ describe("Phase 3: Fenced Turn Locks, Lease Heartbeats & Wall-Clock Limits", () 
   });
 
   it("aborts cleanly on hard wall-clock ceiling inside withTurnLock", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       db.primary.run(
         "INSERT INTO threads(id, owner_id, observer_session_id) VALUES ('th-wc', 'owner-local', 'obs-wc')",
@@ -138,7 +138,7 @@ describe("Phase 3: Fenced Turn Locks, Lease Heartbeats & Wall-Clock Limits", () 
 
 describe("Phase 3: Burst Coalescing, Mid-Turn Steering, Slash Commands & Abort Cascade", () => {
   it("coalesces 3 rapid messages into 1 leader turn batch without spawning duplicate parallel drives", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const dispatched: CoalescedTurnBatch[] = [];
     const queue = new ThreadQueue({
       database: db,
@@ -186,7 +186,7 @@ describe("Phase 3: Burst Coalescing, Mid-Turn Steering, Slash Commands & Abort C
   });
 
   it("increments task_revision on mid-turn steering and formats multi-message steeredInstruction batches", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     let holdTurn!: () => void;
     let runningBatch: CoalescedTurnBatch | null = null;
     let notifyStarted!: () => void;
@@ -256,7 +256,7 @@ describe("Phase 3: Burst Coalescing, Mid-Turn Steering, Slash Commands & Abort C
   });
 
   it("aborts in-flight operations in <100ms on /stop via controlDb and handles /clear, /tasks, /status cleanly", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     let holdRun!: () => void;
     const abortedAt: number[] = [];
 
@@ -345,8 +345,8 @@ describe("Phase 3: Coordinator Handoff Lock, Orphan Sweep & Drive Fence", () => 
   });
 
   it("sweeps orphaned running turns after reboot, reconciles queued turns, and fences DriveController releases", async () => {
-    const dir = makeTempDir("browzzer-p3-sweep-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p3-sweep-");
+    const db = openVizzardDatabase({ dataDir: dir });
     const releasedOrphans: string[] = [];
 
     const queue = new ThreadQueue({
@@ -400,7 +400,7 @@ describe("Phase 3: Coordinator Handoff Lock, Orphan Sweep & Drive Fence", () => 
       );
 
       // Composition boot + shutdown executes threadQueue.sweep automatically
-      const app = createBrowzzerApplication({ dataDir: dir });
+      const app = createVizzardApplication({ dataDir: dir });
       await app.boot();
       expect(app.threadQueue).toBeDefined();
       expect(app.locks).toBeDefined();
@@ -438,7 +438,7 @@ describe("Phase 3: Coordinator Handoff Lock, Orphan Sweep & Drive Fence", () => 
 
 describe("Phase 3: ThreadQueue & Cancellation Hardening & Benchmarks", () => {
   it("cancels obsolete waiting turns, supersedes open card interactions, and walks recursive withdraw lineage on /stop", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const queue = new ThreadQueue({ database: db, burstCoalesceMs: 0 });
 
     try {
@@ -513,7 +513,7 @@ describe("Phase 3: ThreadQueue & Cancellation Hardening & Benchmarks", () => {
   });
 
   it("enforces read-only retry eligibility guards, silent-end recovery, and burst ownerRequest resolution", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       db.primary.run(
         "INSERT INTO threads(id, owner_id, observer_session_id) VALUES ('th-ro', 'owner-local', 'obs-ro')",
@@ -590,7 +590,7 @@ describe("Phase 3: ThreadQueue & Cancellation Hardening & Benchmarks", () => {
   });
 
   it("handles 10 simultaneous concurrent Enter-press submits with 1 drive and meets Phase 3 lock/abort benchmarks", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const dispatched: CoalescedTurnBatch[] = [];
     const queue = new ThreadQueue({
       database: db,

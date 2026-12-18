@@ -24,7 +24,7 @@ import {
   type AppStorePort,
   type ApprovalPort,
   type ArtifactStorePort,
-  type BrowzzerDatabasePort,
+  type VizzardDatabasePort,
   type ComputerPort,
   type DocumentStudioPort,
   type ExtensionHostPort,
@@ -61,7 +61,7 @@ import {
 } from "./providers/desktopSystem";
 import { AppStore } from "./storage/appStore";
 import { createArtifactService } from "./storage/artifacts";
-import { openBrowzzerDatabase } from "./storage/database";
+import { openVizzardDatabase } from "./storage/database";
 import { createSqliteModelTraces } from "./storage/traces";
 import { VaultStore } from "./storage/vaultStore";
 import { createKeepOutStore, type KeepOutStore } from "./security/keepOutStore";
@@ -147,7 +147,7 @@ export function createDesktopShellState(initialLaunchUrl: string | null = null):
   };
 }
 
-export interface BrowzzerApplicationAdapters<
+export interface VizzardApplicationAdapters<
   TStore extends AppStorePort = AppStore,
   TVault extends VaultPort = VaultStore,
   TDocStudio extends DocumentStudioPort = DocumentStudioStore,
@@ -157,7 +157,7 @@ export interface BrowzzerApplicationAdapters<
   store: TStore;
   vault: TVault;
   docStudioStore: TDocStudio;
-  database: BrowzzerDatabasePort;
+  database: VizzardDatabasePort;
   threadQueue: ThreadQueue;
   rateLimiter: TRateLimiter;
   userRequests: TUserRequests;
@@ -203,12 +203,18 @@ export interface BrowzzerApplicationAdapters<
     rateLimiter: TRateLimiter;
     getSettings: () => BrowserSettings;
     onStateChanged: (state: ChatLoopState) => void;
+    onStreamDelta?: (delta: {
+      sessionId: string;
+      messageId: string;
+      text: string;
+      thinkingText?: string;
+    }) => void;
     integrations?: McpIntegrationPort;
     keepOutStore?: KeepOutStore;
   }) => AgentLoopPort;
 }
 
-export interface BrowzzerApplicationOptions<
+export interface VizzardApplicationOptions<
   TStore extends AppStorePort = AppStore,
   TVault extends VaultPort = VaultStore,
   TDocStudio extends DocumentStudioPort = DocumentStudioStore,
@@ -221,7 +227,7 @@ export interface BrowzzerApplicationOptions<
   onUserRequestsChanged?: (requests: UserRequestView[]) => void;
   onLifecycleChanged?: (state: ApplicationLifecycleState) => void;
   adapters?: Partial<
-    BrowzzerApplicationAdapters<TStore, TVault, TDocStudio, TRateLimiter, TUserRequests>
+    VizzardApplicationAdapters<TStore, TVault, TDocStudio, TRateLimiter, TUserRequests>
   >;
 }
 
@@ -235,7 +241,7 @@ export interface ShutdownReport {
   errors: Array<{ name: string; error: string }>;
 }
 
-export interface BrowzzerApplication<
+export interface VizzardApplication<
   TStore extends AppStorePort = AppStore,
   TVault extends VaultPort = VaultStore,
   TDocStudio extends DocumentStudioPort = DocumentStudioStore,
@@ -243,7 +249,7 @@ export interface BrowzzerApplication<
   TUserRequests extends UserRequestsPort = UserRequestsManager,
 > {
   readonly dataDir: string;
-  readonly database?: BrowzzerDatabasePort;
+  readonly database?: VizzardDatabasePort;
   readonly threadQueue?: ThreadQueue;
   readonly store: TStore;
   readonly vault: TVault;
@@ -288,6 +294,12 @@ export interface BrowzzerApplication<
   attachAgent(deps: {
     tabPool: TabPoolManager;
     onChatStateChanged: (state: ChatLoopState) => void;
+    onStreamDelta?: (delta: {
+      sessionId: string;
+      messageId: string;
+      text: string;
+      thinkingText?: string;
+    }) => void;
   }): AttachedAgentRuntime;
   registerTeardown(name: string, hook: () => Promise<void> | void): void;
   shutdown(timeoutMs?: number): Promise<ShutdownReport>;
@@ -340,25 +352,25 @@ function resolveBootOrder(stages: RegisteredBootStage[]): RegisteredBootStage[] 
 }
 
 /**
- * Single Composition Root for Browzzer's main process.
+ * Single Composition Root for Vizzard's main process.
  * Implements a DAG topological `boot()` scheduler,
  * priority-lane WorkAdmission, non-critical stage isolation, and live `getHealthReport()`.
  */
-export function createBrowzzerApplication<
+export function createVizzardApplication<
   TStore extends AppStorePort = AppStore,
   TVault extends VaultPort = VaultStore,
   TDocStudio extends DocumentStudioPort = DocumentStudioStore,
   TRateLimiter extends RateLimiterPort = AgentRateLimiter,
   TUserRequests extends UserRequestsPort = UserRequestsManager,
 >(
-  options: BrowzzerApplicationOptions<
+  options: VizzardApplicationOptions<
     TStore,
     TVault,
     TDocStudio,
     TRateLimiter,
     TUserRequests
   >,
-): BrowzzerApplication<TStore, TVault, TDocStudio, TRateLimiter, TUserRequests> {
+): VizzardApplication<TStore, TVault, TDocStudio, TRateLimiter, TUserRequests> {
   const createdAt = Date.now();
   const overrides = options.adapters ?? {};
   const failureLog = overrides.failureLog ?? createConsoleFailureLog();
@@ -371,15 +383,15 @@ export function createBrowzzerApplication<
   const trash = overrides.trash ?? createDesktopTrash();
   const keepAwake = overrides.keepAwake ?? createDesktopKeepAwake();
 
-  const database: BrowzzerDatabasePort | undefined =
+  const database: VizzardDatabasePort | undefined =
     overrides.database ??
     (!overrides.store
-      ? openBrowzzerDatabase({
+      ? openVizzardDatabase({
           dataDir: options.dataDir,
           inMemory: options.ephemeral,
         })
       : options.ephemeral
-        ? openBrowzzerDatabase({ inMemory: true })
+        ? openVizzardDatabase({ inMemory: true })
         : undefined);
   const ownsDatabase = !overrides.database && database !== undefined;
   const locks = overrides.locks ?? (database ? createTurnLockAdapter(database) : undefined);
@@ -523,6 +535,7 @@ export function createBrowzzerApplication<
         rateLimiter: deps.rateLimiter as unknown as AgentRateLimiter,
         getSettings: deps.getSettings,
         onStateChanged: deps.onStateChanged,
+        onStreamDelta: deps.onStreamDelta,
         threadQueue,
         traces,
         tasks,
@@ -667,6 +680,12 @@ export function createBrowzzerApplication<
   function attachAgent(deps: {
     tabPool: TabPoolManager;
     onChatStateChanged: (state: ChatLoopState) => void;
+    onStreamDelta?: (delta: {
+      sessionId: string;
+      messageId: string;
+      text: string;
+      thinkingText?: string;
+    }) => void;
   }): AttachedAgentRuntime {
     if (lifecycle === "draining" || lifecycle === "disposed") {
       throw new Error("Cannot attach agent runtime after application shutdown.");
@@ -689,6 +708,7 @@ export function createBrowzzerApplication<
       rateLimiter,
       getSettings: () => store.getSettings(),
       onStateChanged: deps.onChatStateChanged,
+      onStreamDelta: deps.onStreamDelta,
       integrations: overrides.integrations,
       keepOutStore,
     });

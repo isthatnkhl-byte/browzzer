@@ -99,7 +99,7 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
   });
 
   it("blocks history, browse time, permissions, bookmarks, and tabs from persisting in Incognito", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-incog-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-incog-"));
     try {
       const store = new AppStore(tmpDir);
 
@@ -149,7 +149,7 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
       );
       store.flushSync();
 
-      const dbText = fs.readFileSync(path.join(tmpDir, "browzzer.db"), "utf8");
+      const dbText = fs.readFileSync(path.join(tmpDir, "vizzard.db"), "utf8");
       expect(dbText).not.toContain(INCOGNITO_WORKSPACE_ID);
       expect(dbText).not.toContain("private-bank.example");
 
@@ -179,7 +179,7 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
     expect(rotatedSession.partition).not.toBe(firstSession.partition);
   });
 
-  it("renders compact metadata-only hover previews for internal Browzzer tabs without blank boxes", async () => {
+  it("renders compact metadata-only hover previews for internal Vizzard tabs without blank boxes", async () => {
     const childViews: any[] = [];
     const fakeWindow = {
       isDestroyed: () => false,
@@ -199,7 +199,7 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
       { x: 10, y: 80, width: 42, height: 42 },
       {
         title: "New Tab",
-        url: "browzzer://newtab",
+        url: "vizzard://newtab",
         isInternal: true,
         theme: "dark",
         accentHex: "#8b5cf6",
@@ -232,20 +232,20 @@ describe("Chrome-grade Incognito mode & clean internal tab previews", () => {
   it("spawns standalone --incognito OS process cleanly and keeps AppStore 100% RAM-only when ephemeral", () => {
     const packagedSpec = buildIncognitoSpawnSpec({
       isPackaged: true,
-      execPath: "C:\\Program Files\\Browzzer\\Browzzer.exe",
-      appPath: "C:\\Program Files\\Browzzer\\resources\\app",
+      execPath: "C:\\Program Files\\Vizzard\\Vizzard.exe",
+      appPath: "C:\\Program Files\\Vizzard\\resources\\app",
     });
     expect(packagedSpec.args).toEqual(["--incognito"]);
-    expect(extractDeepLinkTargetFromArgv(["Browzzer.exe", "--incognito"])).toBeNull();
+    expect(extractDeepLinkTargetFromArgv(["Vizzard.exe", "--incognito"])).toBeNull();
 
     const devSpec = buildIncognitoSpawnSpec({
       isPackaged: false,
       execPath: "electron.exe",
-      appPath: "C:\\work\\browzzer",
+      appPath: "C:\\work\\vizzard",
     });
-    expect(devSpec.args).toEqual(["C:\\work\\browzzer", "--incognito"]);
+    expect(devSpec.args).toEqual(["C:\\work\\vizzard", "--incognito"]);
 
-    const ghostDir = path.join(os.tmpdir(), `browzzer-ephemeral-${Date.now()}`);
+    const ghostDir = path.join(os.tmpdir(), `vizzard-ephemeral-${Date.now()}`);
     const ephStore = new AppStore(ghostDir, {
       ephemeral: true,
       initialSettings: { searchEngine: "duckduckgo", theme: "dark", mechanicalKeySounds: false },

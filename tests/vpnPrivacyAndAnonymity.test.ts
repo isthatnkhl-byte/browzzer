@@ -70,7 +70,7 @@ import type { WorkspaceNetworkConfig } from "../shared/types";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-vpn-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-vpn-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -195,7 +195,7 @@ describe("Phase 1-4 Privacy VPN, Anonymity & Leak Hardening", () => {
 
     // Internal browser schemes & shell UI chrome stay permitted so reconnect banner works
     expect(
-      mockSes.fireRequest({ webContentsId: 50, url: "browzzer://newtab", resourceType: "mainFrame" }),
+      mockSes.fireRequest({ webContentsId: 50, url: "vizzard://newtab", resourceType: "mainFrame" }),
     ).toEqual({ cancel: false });
     expect(
       mockSes.fireRequest({ webContentsId: 1, url: "https://icon.test/a.png", resourceType: "image" }),
@@ -313,11 +313,11 @@ describe("Phase 1-4 Privacy VPN, Anonymity & Leak Hardening", () => {
 
     const wpConf = renderWireproxyConfig(parsed, {
       socksPort: 50123,
-      socksUsername: "bz_user",
-      socksPassword: "bz_secret_password",
+      socksUsername: "vz_user",
+      socksPassword: "vz_secret_password",
     });
     expect(wpConf).toContain("BindAddress = 127.0.0.1:50123");
-    expect(wpConf).toContain("Username = bz_user");
+    expect(wpConf).toContain("Username = vz_user");
     expect(wpConf).not.toMatch(/PostUp|PreDown|powershell/i);
 
     // Malformed keys or ports must throw cleanly
@@ -336,7 +336,7 @@ describe("Phase 1-4 Privacy VPN, Anonymity & Leak Hardening", () => {
     });
     expect(saved.strippedDirectives).toEqual(["PostUp", "PreDown", "Table"]);
     expect(JSON.stringify(keyStore.listProfiles())).not.toContain(keys.privateKey);
-    const rawDisk = fs.readFileSync(path.join(dir, "browzzer-vpn-profiles.json"), "utf8");
+    const rawDisk = fs.readFileSync(path.join(dir, "vizzard-vpn-profiles.json"), "utf8");
     expect(rawDisk).not.toContain(`"privateKey":"${keys.privateKey}"`);
     expect(keyStore.getDecryptedParsedConfig(saved.profile.id)?.privateKey).toBe(keys.privateKey);
   });
@@ -404,7 +404,7 @@ describe("Phase 1-4 Privacy VPN, Anonymity & Leak Hardening", () => {
     const dir = makeTempDir();
     const torrc = renderTorrc({
       socksPort: 51111,
-      socksUsername: "bz_tor",
+      socksUsername: "vz_tor",
       socksPassword: "secret",
       controlPort: 51112,
       dataDir: path.join(dir, "data"),

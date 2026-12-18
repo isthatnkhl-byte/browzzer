@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AiProviderConfig } from "../shared/types";
 import {
   ClaudeAcpHost,
-  formatBrowzzerMcpToolAppendix,
+  formatVizzardMcpToolAppendix,
 } from "../electron/main/agent/claudeAcpHost";
 import {
   describeModelFailure,
@@ -749,8 +749,8 @@ describe("Phase 4: Streaming Multi-Provider Router, Fallback Chains & Watchdogs"
     expect(args).toContain("stream-json");
     expect(args).toContain("--mcp-config");
     expect(args).toContain("--allowedTools");
-    expect(formatBrowzzerMcpToolAppendix(AGENT_TOOL_DEFINITIONS)).toContain(
-      "mcp__browzzer__tab_click",
+    expect(formatVizzardMcpToolAppendix(AGENT_TOOL_DEFINITIONS)).toContain(
+      "mcp__vizzard__tab_click",
     );
   });
 

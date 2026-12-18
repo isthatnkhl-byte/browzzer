@@ -279,13 +279,13 @@ const DISPLAY_MEDIA_HTML = `<!doctype html>
     var audioChk = document.getElementById("audioChk");
 
     function sendCancel() {
-      if (window.__browzzerPopover) {
-        window.__browzzerPopover.sendAction({ scope: "displaymedia", type: "cancel" });
+      if (window.__vizzardPopover) {
+        window.__vizzardPopover.sendAction({ scope: "displaymedia", type: "cancel" });
       }
     }
     function sendShare() {
-      if (!selectedId || !window.__browzzerPopover) return;
-      window.__browzzerPopover.sendAction({
+      if (!selectedId || !window.__vizzardPopover) return;
+      window.__vizzardPopover.sendAction({
         scope: "displaymedia",
         type: "select",
         sourceId: selectedId,

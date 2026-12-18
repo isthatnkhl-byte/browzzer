@@ -162,7 +162,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
   const dockTextareaRef = useRef<HTMLTextAreaElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
-  const webTabs = tabs.filter((t) => !t.url.startsWith("browzzer://"));
+  const webTabs = tabs.filter((t) => !t.url.startsWith("vizzard://"));
   const targetTab =
     webTabs.find((t) => t.id === selectedTargetTabId) ?? webTabs[0] ?? null;
   const { skills, refreshSkills } = useAgentSkills(targetTab?.url);
@@ -378,7 +378,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
       ),
     );
     try {
-      await window.browzzerAPI?.invoke("handoff:save-login", { requestId });
+      await window.vizzardAPI?.invoke("handoff:save-login", { requestId });
       setSavablePrompts((prev) =>
         prev.map((item) =>
           item.requestId === requestId ? { ...item, saving: false, saved: true } : item,
@@ -509,7 +509,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
             type="button"
             className="icon-btn"
             title="Settings"
-            onClick={() => onNavigate("browzzer://settings?section=ai")}
+            onClick={() => onNavigate("vizzard://settings?section=ai")}
           >
             <IconSettings size={15} />
           </button>
@@ -606,7 +606,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                   onSelect={(app) => handlePickMention(app, introTextareaRef)}
                   onOpenExternalApps={() => {
                     setMentionMatch(null);
-                    onNavigate("browzzer://external-apps");
+                    onNavigate("vizzard://external-apps");
                   }}
                 />
               )}
@@ -640,7 +640,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                 <button
                   type="button"
                   className="studio-cap-btn"
-                  onClick={() => onNavigate("browzzer://external-apps")}
+                  onClick={() => onNavigate("vizzard://external-apps")}
                 >
                   <IconBot size={12} />
                   <span>
@@ -650,7 +650,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                 <button
                   type="button"
                   className="studio-cap-btn"
-                  onClick={() => onNavigate("browzzer://settings?section=passwords")}
+                  onClick={() => onNavigate("vizzard://settings?section=passwords")}
                 >
                   <IconKey size={12} />
                   <span>Vault</span>
@@ -658,7 +658,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                 <button
                   type="button"
                   className="studio-cap-btn"
-                  onClick={() => onNavigate("browzzer://tools")}
+                  onClick={() => onNavigate("vizzard://tools")}
                 >
                   <IconLayoutFocusLeft size={12} />
                   <span>PDF Studio</span>
@@ -666,7 +666,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                 <button
                   type="button"
                   className="studio-cap-btn"
-                  onClick={() => onNavigate("browzzer://reader")}
+                  onClick={() => onNavigate("vizzard://reader")}
                 >
                   <IconLayoutFocusLeft size={12} />
                   <span>Reader</span>
@@ -779,7 +779,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
               type="button"
               className="studio-cap-btn"
               style={{ width: "100%", justifyContent: "center" }}
-              onClick={() => onNavigate("browzzer://external-apps")}
+              onClick={() => onNavigate("vizzard://external-apps")}
             >
               <IconPuzzle size={13} />
               <span>
@@ -799,10 +799,10 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                     tabs={tabs}
                     onFocusTab={onFocusTab}
                     onCloseTab={(tabId) => {
-                      void window.browzzerAPI?.invoke("tabs:close", { tabId });
+                      void window.vizzardAPI?.invoke("tabs:close", { tabId });
                     }}
                     onStopSubagent={(subagentId) => {
-                      void window.browzzerAPI?.invoke("chat:stop-subagent", { subagentId });
+                      void window.vizzardAPI?.invoke("chat:stop-subagent", { subagentId });
                     }}
                   />
                 ))}
@@ -857,7 +857,7 @@ export const AgentChatStage: React.FC<AgentChatStageProps> = ({
                     onSelect={(app) => handlePickMention(app, dockTextareaRef)}
                     onOpenExternalApps={() => {
                       setMentionMatch(null);
-                      onNavigate("browzzer://external-apps");
+                      onNavigate("vizzard://external-apps");
                     }}
                   />
                 )}

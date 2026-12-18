@@ -22,9 +22,9 @@ export const SkillsManagerModal: React.FC<{
 
   useEffect(() => {
     if (!open) return;
-    window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: true } }));
+    window.dispatchEvent(new CustomEvent("vizzard:modal-overlay", { detail: { open: true } }));
     return () => {
-      window.dispatchEvent(new CustomEvent("browzzer:modal-overlay", { detail: { open: false } }));
+      window.dispatchEvent(new CustomEvent("vizzard:modal-overlay", { detail: { open: false } }));
     };
   }, [open]);
 
@@ -36,7 +36,7 @@ export const SkillsManagerModal: React.FC<{
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const api = window.browzzerAPI;
+    const api = window.vizzardAPI;
     if (!api) return;
     setSaving(true);
     try {
@@ -63,7 +63,7 @@ export const SkillsManagerModal: React.FC<{
   };
 
   const handleDelete = async (idOrSlug: string) => {
-    const api = window.browzzerAPI;
+    const api = window.vizzardAPI;
     if (!api) return;
     try {
       await api.invoke("skills:delete", { idOrSlug });

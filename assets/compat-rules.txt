@@ -1,4 +1,4 @@
-! Browzzer Shield explicit telemetry, attribution, CMP, and 3P tracking rules
+! Vizzard Shield explicit telemetry, attribution, CMP, and 3P tracking rules
 ! Synced identically by build-adblock-bundle.mjs and AdblockEngine.updateLists()
 ||analytics.oneplus.cn^$important
 ||open.oneplus.net^$important

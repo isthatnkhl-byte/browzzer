@@ -1,6 +1,6 @@
 ﻿# smtc-poll.ps1 — Polls Windows System Media Transport Controls every 2 seconds
 # Outputs one JSON line per tick to stdout.
-# Spawned by Browzzer Electron main process as a child PowerShell process.
+# Spawned by Vizzard Electron main process as a child PowerShell process.
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 

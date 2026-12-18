@@ -88,7 +88,7 @@ import {
 function sanitizeDesktopChromeUserAgent(rawUA: string): string {
   return rawUA
     .replace(/\s*Electron\/[\d.]+/, "")
-    .replace(/\s*Browzzer\/[\d.]+/, "")
+    .replace(/\s*Vizzard\/[\d.]+/, "")
     .replace(/\bElectron\b/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
@@ -273,7 +273,7 @@ export class TabRuntime {
   hasActiveCapture = false;
   lastActiveAt = Date.now();
 
-  private url = "browzzer://newtab";
+  private url = "vizzard://newtab";
   private title = "New Tab";
   private faviconUrl: string | undefined;
   private faviconSourceUrl: string | undefined;
@@ -376,7 +376,7 @@ export class TabRuntime {
     this.url = opts.initialUrl;
     this.title =
       opts.initialTitle ||
-      (opts.initialUrl.startsWith("browzzer://") ? "New Tab" : opts.initialUrl);
+      (opts.initialUrl.startsWith("vizzard://") ? "New Tab" : opts.initialUrl);
     this.faviconUrl = opts.initialFaviconUrl;
     this.isPinned = Boolean(opts.isPinned);
     this.preloadPath = opts.preloadPath;
@@ -491,7 +491,7 @@ export class TabRuntime {
       }
       if (
         method === "Runtime.bindingCalled" &&
-        params.name === "__bwzOverlayAction" &&
+        params.name === "__vzOverlayAction" &&
         typeof params.payload === "string" &&
         typeof params.executionContextId === "number" &&
         this.overlayContextId !== null &&
@@ -704,7 +704,7 @@ export class TabRuntime {
   }
 
   isInternalPage(): boolean {
-    return this.url.startsWith("browzzer://");
+    return this.url.startsWith("vizzard://");
   }
 
   isAgentActivelyControlling(): boolean {
@@ -722,7 +722,7 @@ export class TabRuntime {
     }
   }
 
-  setViewportBounds(bounds: LayoutViewportRect, visible: boolean): void {
+  setViewportBounds(bounds: LayoutViewportRect, visible: boolean, force = false): void {
     this.viewportBounds = bounds;
     if (this.isHibernated || this.isInPip || !this.view) return;
     const wc = this.getAliveWebContents();
@@ -730,7 +730,7 @@ export class TabRuntime {
     const shouldShow = visible && !this.isInternalPage() && this.errorInfo === null;
     if (!shouldShow) {
       // Keep previous non-zero bounds so switching tabs never forces a 0x0 Chromium reflow
-      if (this.lastAppliedVisible !== false) {
+      if (force || this.lastAppliedVisible !== false) {
         this.view?.setVisible(false);
         this.lastAppliedVisible = false;
       }
@@ -743,6 +743,7 @@ export class TabRuntime {
       };
       const prev = this.lastAppliedBounds;
       if (
+        force ||
         !prev ||
         prev.x !== nextRect.x ||
         prev.y !== nextRect.y ||
@@ -752,9 +753,16 @@ export class TabRuntime {
         this.view?.setBounds(nextRect);
         this.lastAppliedBounds = nextRect;
       }
-      if (this.lastAppliedVisible !== true) {
+      if (force || this.lastAppliedVisible !== true) {
         this.view?.setVisible(true);
         this.lastAppliedVisible = true;
+      }
+      if (force) {
+        try {
+          wc.invalidate?.();
+        } catch {
+          // Ignore invalidate errors
+        }
       }
     }
     this.syncAgentRenderingMode(shouldShow);
@@ -912,13 +920,13 @@ export class TabRuntime {
     if (!wc) return;
     let targetUrl = fromHistory ? url : this.resolveNavigationTargetWithHttpsOnly(url);
     if (
-      !targetUrl.startsWith("browzzer://") &&
+      !targetUrl.startsWith("vizzard://") &&
       !targetUrl.includes("#raw") &&
       isStudioSupportedDocument(targetUrl, { remoteOnlyRich: true })
     ) {
       targetUrl = buildStudioUrl(targetUrl);
     } else if (
-      !targetUrl.startsWith("browzzer://") &&
+      !targetUrl.startsWith("vizzard://") &&
       !targetUrl.includes("#raw") &&
       isReaderSupportedDocument(targetUrl, { remoteOnlyRich: true })
     ) {
@@ -930,11 +938,11 @@ export class TabRuntime {
     this.errorInfo = null;
     this.lastRawNavigationInput = rawInput;
     this.fallbackSearchActive = isFallbackSearch;
-    if (targetUrl.startsWith("browzzer://")) {
+    if (targetUrl.startsWith("vizzard://")) {
       if (!fromHistory) {
         this.recordNavEntry(targetUrl);
       }
-      const page = targetUrl.replace("browzzer://", "").split(/[?#]/)[0];
+      const page = targetUrl.replace("vizzard://", "").split(/[?#]/)[0];
       this.title =
         page === "newtab"
           ? "New Tab"
@@ -1044,7 +1052,7 @@ export class TabRuntime {
       const wasInternal = this.isInternalPage();
       const targetUrl = this.navEntries[nextIdx];
       this.navIndex = nextIdx;
-      if (targetUrl.startsWith("browzzer://")) {
+      if (targetUrl.startsWith("vizzard://")) {
         this.navigate(targetUrl, targetUrl, false, true);
         return;
       }
@@ -1114,11 +1122,11 @@ export class TabRuntime {
     if (!wc) return;
     try {
       for (const frame of wc.mainFrame.framesInSubtree) {
-        frame.send("browzzer:set-volume", { volume: this.volume });
+        frame.send("vizzard:set-volume", { volume: this.volume });
       }
     } catch {
       try {
-        wc.send("browzzer:set-volume", { volume: this.volume });
+        wc.send("vizzard:set-volume", { volume: this.volume });
       } catch {
         // Ignore
       }
@@ -1266,7 +1274,7 @@ export class TabRuntime {
       this.lastCursorOverlayPos = null;
       this.lastCursorOverlayActivity = "idle";
       this.lastCursorOverlayPushAt = now;
-      const clearExpr = `(() => { const el = document.getElementById('__bwz-ai-cursor-root'); if (el) el.remove(); window.__bwzCursorMotion = null; })()`;
+      const clearExpr = `(() => { const el = document.getElementById('__vz-ai-cursor-root'); if (el) el.remove(); window.__vzCursorMotion = null; })()`;
       if (this.agentDOM.isCdpAttached()) {
         void this.agentDOM.evalInOverlayWorld(clearExpr).catch(() => {});
       }
@@ -1761,7 +1769,7 @@ export class TabRuntime {
         this.onSnapshotChanged();
         return;
       }
-      console.warn(`[Browzzer] Tab ${this.id} renderer gone (${details.reason}). Reloading...`);
+      console.warn(`[Vizzard] Tab ${this.id} renderer gone (${details.reason}). Reloading...`);
       // Brief delay so GPU process has time to recover before we request a new frame
       setTimeout(() => {
         if (this.released || wc.isDestroyed()) return;
@@ -1782,12 +1790,12 @@ export class TabRuntime {
       // Don't force-kill — give the page 10 s to recover on its own
       // (heavy video decoding can legitimately block for a few seconds).
       // If it's still unresponsive the user can reload manually via the UI.
-      console.warn(`[Browzzer] Tab ${this.id} became unresponsive.`);
+      console.warn(`[Vizzard] Tab ${this.id} became unresponsive.`);
     });
 
     wc.on("responsive", () => {
       if (this.released) return;
-      console.info(`[Browzzer] Tab ${this.id} responsive again.`);
+      console.info(`[Vizzard] Tab ${this.id} responsive again.`);
     });
 
     wc.on("did-start-navigation", (_ev, navUrl, isInPlace, isMainFrame) => {
@@ -2341,7 +2349,7 @@ export class TabPoolManager {
     const workspaceId = opts.workspaceId || this.getActiveWorkspaceId();
     const normalized = opts.url
       ? normalizeNavigationInput(opts.url, this.getSettings(workspaceId).searchEngine)
-      : "browzzer://newtab";
+      : "vizzard://newtab";
 
     const runtime = new TabRuntime({
       id,
@@ -2465,7 +2473,7 @@ export class TabPoolManager {
       this.lastActiveTabByWorkspace.set(workspaceId, id);
     }
 
-    if (!opts.startHibernated && !normalized.startsWith("browzzer://")) {
+    if (!opts.startHibernated && !normalized.startsWith("vizzard://")) {
       runtime.navigate(normalized, opts.url);
     }
     this.relayout();
@@ -2839,7 +2847,7 @@ export class TabPoolManager {
     }
     const tabWsId = tab.workspaceId;
     const incognitoTab = isIncognitoWorkspace(tabWsId);
-    if (!incognitoTab && tab.currentUrl && tab.currentUrl !== "browzzer://newtab") {
+    if (!incognitoTab && tab.currentUrl && tab.currentUrl !== "vizzard://newtab") {
       this.closedTabs.push({
         url: tab.currentUrl,
         title: tab.currentTitle,
@@ -2902,7 +2910,7 @@ export class TabPoolManager {
         this.onLastIncognitoTabClosed?.();
         return true;
       }
-      this.createTab({ url: "browzzer://newtab", workspaceId: tabWsId, focus: true });
+      this.createTab({ url: "vizzard://newtab", workspaceId: tabWsId, focus: true });
       return true;
     }
     if (remainingWsIds.length === 0 && incognitoTab) {
@@ -3077,7 +3085,7 @@ export class TabPoolManager {
       (id) => this.tabs.get(id)?.workspaceId === sourceWsId,
     );
     if (remainingAfter.length === 0 && sourceWsId === this.getActiveWorkspaceId()) {
-      this.createTab({ url: "browzzer://newtab", workspaceId: sourceWsId, focus: true });
+      this.createTab({ url: "vizzard://newtab", workspaceId: sourceWsId, focus: true });
       return true;
     }
 
@@ -3241,7 +3249,7 @@ export class TabPoolManager {
     ordered.forEach((t, i) => idToIndex.set(t.id, i));
 
     const tabs: PersistedTabRecord[] = ordered.map((t) => ({
-      url: t.currentUrl || "browzzer://newtab",
+      url: t.currentUrl || "vizzard://newtab",
       title: t.currentTitle || "New Tab",
       faviconUrl: t.currentFaviconUrl,
       workspaceId: t.workspaceId,
@@ -3326,7 +3334,7 @@ export class TabPoolManager {
     const idToIdx = new Map<string, number>();
     wsTabs.forEach((t, i) => idToIdx.set(t.id, i));
     const tabs = wsTabs.map((t) => ({
-      url: t.currentUrl || "browzzer://newtab",
+      url: t.currentUrl || "vizzard://newtab",
       title: t.currentTitle || "New Tab",
       faviconUrl: t.currentFaviconUrl,
     }));
@@ -3418,7 +3426,7 @@ export class TabPoolManager {
       const toClose: string[] = [];
       for (const tab of prioritized) {
         const snap = tab.getSnapshot();
-        if (!snap.url || snap.url.startsWith("browzzer://")) continue;
+        if (!snap.url || snap.url.startsWith("vizzard://")) continue;
         const normalized = snap.url.split("#")[0];
         if (seenUrls.has(normalized)) {
           if (tab.id !== this.activeTabId && !snap.isPinned && !snap.isAudible && !snap.isInPip) {
@@ -3443,7 +3451,7 @@ export class TabPoolManager {
           !s.isPinned &&
           !s.isAudible &&
           !s.isInPip &&
-          !s.url.startsWith("browzzer://") &&
+          !s.url.startsWith("vizzard://") &&
           t.lastActiveAt <= cutoff
         );
       });
@@ -3469,7 +3477,7 @@ export class TabPoolManager {
       const wsTabs = getWsTabs();
       const getDomainKey = (rawUrl: string): string => {
         try {
-          if (rawUrl.startsWith("browzzer://")) return "__internal__";
+          if (rawUrl.startsWith("vizzard://")) return "__internal__";
           return new URL(rawUrl).hostname.replace(/^www\./, "").toLowerCase();
         } catch {
           return "__other__";
@@ -3542,11 +3550,11 @@ export class TabPoolManager {
     this.relayout();
   }
 
-  relayout(): void {
+  relayout(force = false): void {
     if (this.window.isDestroyed()) return;
     if (this.dragPreviewHidden) {
       for (const tab of this.tabs.values()) {
-        tab.setViewportBounds(this.viewportBounds.primary, false);
+        tab.setViewportBounds(this.viewportBounds.primary, false, force);
       }
       return;
     }
@@ -3564,22 +3572,22 @@ export class TabPoolManager {
                 ? this.viewportBounds.secondary
                 : null);
           if (rect) {
-            tab.setViewportBounds(rect, true);
+            tab.setViewportBounds(rect, true, force);
             continue;
           }
         }
-        tab.setViewportBounds(this.viewportBounds.primary, false);
+        tab.setViewportBounds(this.viewportBounds.primary, false, force);
       }
       return;
     }
 
     for (const tab of this.tabs.values()) {
       if (tab.id === this.activeTabId) {
-        tab.setViewportBounds(this.viewportBounds.primary, true);
+        tab.setViewportBounds(this.viewportBounds.primary, true, force);
       } else if (tab.id === this.splitTabId && this.viewportBounds.secondary) {
-        tab.setViewportBounds(this.viewportBounds.secondary, true);
+        tab.setViewportBounds(this.viewportBounds.secondary, true, force);
       } else {
-        tab.setViewportBounds(this.viewportBounds.primary, false);
+        tab.setViewportBounds(this.viewportBounds.primary, false, force);
       }
     }
     if (this.peekView && !this.window.isDestroyed()) {

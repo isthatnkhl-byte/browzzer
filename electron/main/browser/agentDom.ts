@@ -275,7 +275,7 @@ export function buildSemanticRefsFromAXTrees(
 /**
  * Read-only non-mutating fallback indexer (used ONLY when CDP Accessibility tree is
  * unavailable or for non-ARIA canvas widgets). Stores element references inside an
- * in-page Map/WeakRef lookup — ZERO DOM `bwz-*` attributes written onto React/Vue nodes!
+ * in-page Map/WeakRef lookup — ZERO DOM `vz-*` attributes written onto React/Vue nodes!
  */
 function buildReadonlyDomSnapshotScript(scopeSelector?: string): string {
   const scopeLiteral = scopeSelector ? JSON.stringify(scopeSelector) : "null";
@@ -300,9 +300,9 @@ function buildReadonlyDomSnapshotScript(scopeSelector?: string): string {
       if (el.shadowRoot) roots.push(el.shadowRoot);
     }
   }
-  const store = scopeSel && globalThis.__bwzReadonlyNodes instanceof Map
-    ? globalThis.__bwzReadonlyNodes
-    : (globalThis.__bwzReadonlyNodes = new Map());
+  const store = scopeSel && globalThis.__vzReadonlyNodes instanceof Map
+    ? globalThis.__vzReadonlyNodes
+    : (globalThis.__vzReadonlyNodes = new Map());
   let seq = store.size + 1;
   const clip = (txt, max = 90) => {
     const flat = String(txt || '').replace(/\\s+/g, ' ').trim();
@@ -497,7 +497,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 }
 
 /**
- * Browzzer Native CDP Accessibility & Semantic `@eN` Engine:
+ * Vizzard Native CDP Accessibility & Semantic `@eN` Engine:
  * - Zero DOM attribute mutation (`Accessibility.getFullAXTree` across main + OOP iframes)
  * - Main-process `@eN` ref map with monotonic `refVersions` & `browser_target_changed` guard
  * - Native trusted `DOM.scrollIntoViewIfNeeded`, `DOM.getBoxModel`, `Input.dispatch*` events
@@ -527,7 +527,7 @@ export class AgentDomService {
 
   evalInOverlayWorld(
     expression: string,
-    bindingName = "__bwzOverlayAction",
+    bindingName = "__vzOverlayAction",
   ): Promise<number | null> {
     return this.cdp.evalInOverlayWorld(expression, bindingName);
   }
@@ -1438,7 +1438,7 @@ export class AgentDomService {
       if (target.fallbackKey) {
         const located = (await this.host.webContents.executeJavaScript(
           `(() => {
-            const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(target.fallbackKey)});
+            const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(target.fallbackKey)});
             if (!el || !el.isConnected) return { found: false };
             el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
             const r = el.getBoundingClientRect();
@@ -1557,7 +1557,7 @@ export class AgentDomService {
         } else if (entry.fallbackKey) {
           const pt = (await this.host.webContents.executeJavaScript(
             `(() => {
-              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
               if (!el || !el.isConnected) return null;
               el.scrollIntoView({ block: 'center', behavior: 'instant' });
               const r = el.getBoundingClientRect();
@@ -1639,7 +1639,7 @@ export class AgentDomService {
         if (entry.fallbackKey) {
           const located = (await this.host.webContents.executeJavaScript(
             `(() => {
-              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
               if (!el || !el.isConnected) return { ok: false };
               el.scrollIntoView({ block: 'center', behavior: 'instant' });
               el.focus();
@@ -1755,7 +1755,7 @@ export class AgentDomService {
       if (entry.fallbackKey) {
         const res = (await this.host.webContents.executeJavaScript(
           `(() => {
-            const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+            const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
             if (!el || !el.isConnected || el.tagName.toLowerCase() !== 'select') return { ok: false, error: 'Not a select element' };
             const r = el.getBoundingClientRect();
             const opts = Array.from(el.options);
@@ -1838,7 +1838,7 @@ export class AgentDomService {
         if (entry.fallbackKey) {
           const pt = (await this.host.webContents.executeJavaScript(
             `(() => {
-              const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
+              const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)});
               if (!el) return null;
               const r = el.getBoundingClientRect();
               el.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'smooth' });
@@ -1965,7 +1965,7 @@ export class AgentDomService {
           await this.cdp.send("DOM.focus", { backendNodeId: entry.backendNodeId }, entry.sessionId, 3_000, opts.signal);
         } else if (entry.fallbackKey) {
           await this.host.webContents.executeJavaScript(
-            `(() => { const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)}); el?.focus?.(); })()`,
+            `(() => { const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)}); el?.focus?.(); })()`,
             true,
           );
         }
@@ -2034,7 +2034,7 @@ export class AgentDomService {
           await this.cdp.send("DOM.focus", { backendNodeId: entry.backendNodeId }, entry.sessionId, 3_000, opts.signal);
         } else if (entry.fallbackKey) {
           await this.host.webContents.executeJavaScript(
-            `(() => { const el = globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)}); el?.scrollIntoView?.({ block: 'center' }); el?.focus?.(); })()`,
+            `(() => { const el = globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)}); el?.scrollIntoView?.({ block: 'center' }); el?.focus?.(); })()`,
             true,
           );
         }
@@ -2349,7 +2349,7 @@ export class AgentDomService {
     const raw = (await this.host.webContents
       .executeJavaScript(
         `(() => {
-          const el = ${entry?.fallbackKey ? `globalThis.__bwzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)})` : `document.querySelector(${JSON.stringify(selectorOrRef)})`};
+          const el = ${entry?.fallbackKey ? `globalThis.__vzReadonlyNodes?.get(${JSON.stringify(entry.fallbackKey)})` : `document.querySelector(${JSON.stringify(selectorOrRef)})`};
           if (!el) return null;
           return el.href || el.getAttribute?.('href') || null;
         })()`,

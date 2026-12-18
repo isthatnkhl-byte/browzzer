@@ -51,7 +51,7 @@ export function useChatAttachments() {
 
   const pickAttachments = useCallback(
     async (mode: "files" | "folder" | "zip") => {
-      const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+      const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
       if (!api) return;
       setBusy(true);
       try {
@@ -72,7 +72,7 @@ export function useChatAttachments() {
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList);
       if (!files.length) return;
-      const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+      const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
 
       const diskPaths: string[] = [];
       const fallbackFiles: File[] = [];

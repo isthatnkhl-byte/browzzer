@@ -72,7 +72,7 @@ async function readPageBlobDownload(
   signal?: AbortSignal,
 ): Promise<{ bytes: Buffer; mimeType: string } | { tooLarge: true }> {
   signal?.throwIfAborted();
-  const key = `__bwz_download_${crypto.randomUUID().replace(/-/g, "")}`;
+  const key = `__vz_download_${crypto.randomUUID().replace(/-/g, "")}`;
   try {
     const metadata = await webContents.executeJavaScript(`(async () => {
       if (location.origin !== ${JSON.stringify(expectedOrigin)}) throw new Error("Page origin changed.");
@@ -832,13 +832,13 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "create_file",
     description:
-      "Create a clean local Markdown (.md), text (.txt), CSV (.csv), JSON (.json), or HTML (.html) file on disk and return its path + browzzer://reader preview link. Optionally open a preview tab immediately.",
+      "Create a clean local Markdown (.md), text (.txt), CSV (.csv), JSON (.json), or HTML (.html) file on disk and return its path + vizzard://reader preview link. Optionally open a preview tab immediately.",
     parameters: {
       type: "object",
       properties: {
         fileName: { type: "string", description: "Filename or safe output path (e.g. 'ai-brief.md' or 'C:\\\\Users\\\\...\\\\brief.md')." },
         content: { type: "string", description: "Full UTF-8 file contents (Markdown tables, headers, colors, bold text, data, etc.)." },
-        openPreview: { type: "boolean", description: "Default true: opens the created file in Browzzer File Reader tab." },
+        openPreview: { type: "boolean", description: "Default true: opens the created file in Vizzard File Reader tab." },
       },
       required: ["fileName", "content"],
     },
@@ -846,7 +846,7 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "create_document",
     description:
-      "Create a formatted Microsoft Word (.docx) document with headings, bold/italic paragraphs, bullet lists, and tables, and open it in Browzzer File Reader.",
+      "Create a formatted Microsoft Word (.docx) document with headings, bold/italic paragraphs, bullet lists, and tables, and open it in Vizzard File Reader.",
     parameters: {
       type: "object",
       properties: {
@@ -881,7 +881,7 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "create_presentation",
     description:
-      "Create a styled PowerPoint (.pptx) widescreen slide deck with titles, bullet points, tables, accent colors, and speaker notes, and open it in Browzzer Slide Previewer.",
+      "Create a styled PowerPoint (.pptx) widescreen slide deck with titles, bullet points, tables, accent colors, and speaker notes, and open it in Vizzard Slide Previewer.",
     parameters: {
       type: "object",
       properties: {
@@ -917,7 +917,7 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "create_spreadsheet",
     description:
-      "Create a Google Sheets / Excel compatible spreadsheet (.xlsx multi-sheet workbook supporting numbers, headers, and formulas like =SUM(B2:B6), or .csv) and open it in Browzzer Sheet Previewer.",
+      "Create a Google Sheets / Excel compatible spreadsheet (.xlsx multi-sheet workbook supporting numbers, headers, and formulas like =SUM(B2:B6), or .csv) and open it in Vizzard Sheet Previewer.",
     parameters: {
       type: "object",
       properties: {
@@ -944,7 +944,7 @@ export const EXTERNAL_MCP_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "external_mcp_servers",
     description:
-      "List external MCP services connected in Browzzer Settings (such as mail, calendar, issue trackers, docs, or custom APIs).",
+      "List external MCP services connected in Vizzard Settings (such as mail, calendar, issue trackers, docs, or custom APIs).",
     parameters: {
       type: "object",
       properties: {},
@@ -1092,7 +1092,7 @@ const MAX_TOOL_RESULT_CACHE_ENTRIES = 512;
 export { wrapUntrusted };
 
 /**
- * Browzzer `executeTabBuiltin` + `ToolExecutor`:
+ * Vizzard `executeTabBuiltin` + `ToolExecutor`:
  * Enforces URL safety, takeover protection (`pageIsProtected`), rate-limiting,
  * and idempotent tool-call caching per toolCallId.
  */
@@ -1617,7 +1617,7 @@ export class ToolExecutor {
     this.confirmCommitStep = opts.confirmCommitStep;
     this.downloadQuarantine =
       opts.downloadQuarantine ??
-      new DownloadQuarantine(opts.downloadsDir ?? path.join(os.tmpdir(), "browzzer-downloads"));
+      new DownloadQuarantine(opts.downloadsDir ?? path.join(os.tmpdir(), "vizzard-downloads"));
     this.fetchImpl = opts.fetchFn;
     this.targetHmacKey = opts.targetHmacKey ?? crypto.randomBytes(32);
     this.workflowScripts = new WorkflowScriptsStore();
@@ -1790,7 +1790,7 @@ export class ToolExecutor {
             const problem = issues.join("; ");
             if (opts.flattenPresentationOnRetry) {
               const plainParams = withoutCard(
-                { path: "/presentation", kind: "BrowzzerPresentation" },
+                { path: "/presentation", kind: "VizzardPresentation" },
                 input,
               );
               if (plainParams && typeof plainParams.text === "string" && plainParams.text.trim()) {
@@ -2607,7 +2607,7 @@ export class ToolExecutor {
             const staging = await this.downloadQuarantine.allocateStagingFile();
             type DownloadEventItem = Parameters<typeof waitForElectronDownloadItem>[0] & {
               setSavePath?: (savePath: string) => void;
-              __bwzQuarantineClaimed?: boolean;
+              __vzQuarantineClaimed?: boolean;
             };
             let cleanupWait = () => {};
             const itemPromise = new Promise<DownloadEventItem>((resolveItem, rejectItem) => {
@@ -2634,7 +2634,7 @@ export class ToolExecutor {
                 itemWc?: WebContents,
               ) => {
                 if (itemWc && wc && itemWc !== wc) return;
-                item.__bwzQuarantineClaimed = true;
+                item.__vzQuarantineClaimed = true;
                 try {
                   if (!item.getSavePath?.()) {
                     item.setSavePath?.(staging.filePath);

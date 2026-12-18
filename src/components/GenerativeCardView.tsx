@@ -217,7 +217,7 @@ export const GenerativeCardView: React.FC<{
   }, [card.rows, sortCol, sortAsc]);
 
   const handleSaveCard = async (kind: "markdown" | "xlsx") => {
-    const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+    const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
     const baseSlug =
       card.title
         .toLowerCase()

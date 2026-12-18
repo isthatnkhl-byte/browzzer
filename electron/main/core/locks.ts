@@ -7,7 +7,7 @@ import {
   type TurnLockOptions,
 } from "../ports/locks";
 import type {
-  BrowzzerDatabasePort,
+  VizzardDatabasePort,
   DatabaseClientPort,
   SqlBindValue,
 } from "../ports/storage";
@@ -285,7 +285,7 @@ export function requeueReadOnlyTurnFenced(
  * renewal + `30m` hard wall-clock timer (`60s` default lease).
  */
 export function startTurnLease(
-  db: BrowzzerDatabasePort,
+  db: VizzardDatabasePort,
   options: TurnLockOptions,
 ): TurnLeaseHandle {
   const ownerId = options.ownerId ?? "owner-local";
@@ -474,7 +474,7 @@ export function startTurnLease(
  * Executes an async operation inside a fenced, heartbeated turn lease (`withTurnLock`).
  */
 export async function withTurnLock<T>(
-  db: BrowzzerDatabasePort,
+  db: VizzardDatabasePort,
   turn: string | TurnLockOptions,
   fn: (lease: TurnLeaseHandle) => Promise<T>,
 ): Promise<T> {
@@ -499,7 +499,7 @@ export async function withTurnLock<T>(
  * Creates a hexagonal `LockPort` adapter backed by SQLite fenced locks and transactions.
  */
 export function createTurnLockAdapter(
-  db: BrowzzerDatabasePort,
+  db: VizzardDatabasePort,
   defaultOwnerId = "owner-local",
 ): LockPort {
   return {

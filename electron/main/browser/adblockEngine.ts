@@ -285,9 +285,9 @@ export function parseFilterLines(lines: string[]): {
  * Built-in anti-blocker & tracker scriptlets (`abort-on-property-read`, `prevent-bab`, `href-sanitizer`, `alert-buster`)
  * plus site compatibility fixes.
  */
-const BROWZZER_SHIELD_SCRIPTLET = `(() => {
-  if (window.__browzzerShieldInstalled) return;
-  window.__browzzerShieldInstalled = true;
+const VIZZARD_SHIELD_SCRIPTLET = `(() => {
+  if (window.__vizzardShieldInstalled) return;
+  window.__vizzardShieldInstalled = true;
 
   // 1. Neutralize common anti-adblock bait checks (abort-on-property-read / set-constant style)
   const safeDefineConst = (obj, prop, val) => {
@@ -391,11 +391,11 @@ function normalizeResourceType(resourceType: string): RequestType {
 }
 
 /**
- * Browzzer Shield Engine powered by full compiled EasyList, EasyPrivacy,
+ * Vizzard Shield Engine powered by full compiled EasyList, EasyPrivacy,
  * uBlock Origin Filters, AdGuard DNS Filter, HaGeZi Pro Plus, and Peter Lowe lists:
  * - Hash-indexed O(1) network rule & exception matching via `@ghostery/adblocker`
  * - Enforces per-site exceptions (`exceptedSites` by registrable domain)
- * - Injects dynamic + static cosmetic CSS hiding & uBO/Browzzer scriptlets into non-excepted tabs
+ * - Injects dynamic + static cosmetic CSS hiding & uBO/Vizzard scriptlets into non-excepted tabs
  * - Tracks per-tab blocked request counts & hostnames
  * - Supports live remote filter list updates (`adblock:update-lists`)
  */
@@ -970,7 +970,7 @@ export class AdblockEngine {
         styles: hostOnly.styles || "",
         script: [
           ...hostOnly.scripts.filter(Boolean).map((s) => `try { ${s} } catch {}`),
-          BROWZZER_SHIELD_SCRIPTLET,
+          VIZZARD_SHIELD_SCRIPTLET,
         ].join("\n"),
       };
       if (this.cosmeticHostCache.size > 256) {
@@ -1087,7 +1087,7 @@ export class AdblockEngine {
     if (!this.enabled) {
       return {
         success: false,
-        message: "Turn on Browzzer Shield to update filter lists.",
+        message: "Turn on Vizzard Shield to update filter lists.",
         ruleCount: this.getTotalRulesCount(),
       };
     }
@@ -1099,7 +1099,7 @@ export class AdblockEngine {
           if (depth > 4) return resolve("");
           const req = https.get(
             url,
-            { headers: { "User-Agent": "Browzzer/1.1" }, timeout: 25000 },
+            { headers: { "User-Agent": "Vizzard/1.1" }, timeout: 25000 },
             (res) => {
               if (
                 res.statusCode &&

@@ -88,9 +88,9 @@ export function createConsoleFailureLog(customSink?: FailureLogSink): FailureLog
     }
     const detail = error instanceof Error ? error.message : String(error);
     if (context) {
-      console.warn(`[Browzzer][${event}]`, detail, context);
+      console.warn(`[Vizzard][${event}]`, detail, context);
     } else {
-      console.warn(`[Browzzer][${event}]`, detail);
+      console.warn(`[Vizzard][${event}]`, detail);
     }
   };
 

@@ -40,7 +40,7 @@ describe("Google Workspace Sync, Live Sheet Formulas & Generative UI Presentatio
     const buf = generateDocxFromBlocks({
       blocks: [
         { kind: "h1", text: "Updated Project Spec" },
-        { kind: "p", text: "Edited offline in Browzzer Reader." },
+        { kind: "p", text: "Edited offline in Vizzard Reader." },
         { kind: "li", text: "Inline editing works cleanly" },
         { kind: "table", rows: [["ColA", "ColB"], ["1", "2"]] },
       ],

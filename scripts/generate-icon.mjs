@@ -61,23 +61,23 @@ function blendPixel(rgba, width, height, x, y, r, g, b, a) {
   rgba[idx + 3] = Math.round(outA * 255);
 }
 
-// Crisp ASCII block matrix: uppercase black "B" with smaller lowercase "z" beside its baseline.
-const BZ_ASCII_ROWS = [
-  "######.......",
+// Crisp ASCII block matrix: uppercase black "V" with smaller lowercase "z" beside its baseline.
+const VZ_ASCII_ROWS = [
   "##...##......",
   "##...##......",
   "##...##......",
-  "######..#####",
-  "##...##...##.",
-  "##...##..##..",
-  "##...##.##...",
-  "######..#####",
+  ".##.##.......",
+  ".##.##..#####",
+  ".##.##....##.",
+  "..###....##..",
+  "..###...##...",
+  "...#....#####",
 ];
 
 /**
- * Renders a plain warm-cream rounded square with an ASCII-written black B and small z beside it.
+ * Renders a plain warm-cream rounded square with an ASCII-written black V and small z beside it.
  */
-function renderBrowzzerIconPng(size) {
+function renderVizzardIconPng(size) {
   const rgba = Buffer.alloc(size * size * 4);
   const half = size / 2;
   const pad = size * 0.06;
@@ -97,8 +97,8 @@ function renderBrowzzerIconPng(size) {
     }
   }
 
-  const cols = BZ_ASCII_ROWS[0].length; // 12
-  const rows = BZ_ASCII_ROWS.length; // 8
+  const cols = VZ_ASCII_ROWS[0].length; // 13
+  const rows = VZ_ASCII_ROWS.length; // 9
   const glyphW = size * 0.64;
   const glyphH = size * 0.52;
   const cellW = glyphW / cols;
@@ -107,7 +107,7 @@ function renderBrowzzerIconPng(size) {
   const startY = (size - glyphH) * 0.5;
 
   for (let r = 0; r < rows; r++) {
-    const rowStr = BZ_ASCII_ROWS[r];
+    const rowStr = VZ_ASCII_ROWS[r];
     for (let c = 0; c < cols; c++) {
       if (rowStr[c] !== "#") continue;
       const x0 = Math.floor(startX + c * cellW);
@@ -131,7 +131,7 @@ function renderBrowzzerIconPng(size) {
 }
 
 function buildMultiSizeIco(sizes) {
-  const images = sizes.map((sz) => ({ sz, png: renderBrowzzerIconPng(sz) }));
+  const images = sizes.map((sz) => ({ sz, png: renderVizzardIconPng(sz) }));
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
   header.writeUInt16LE(1, 2);
@@ -159,6 +159,6 @@ function buildMultiSizeIco(sizes) {
 
 const outDir = path.resolve(process.cwd(), "assets");
 fs.mkdirSync(outDir, { recursive: true });
-const icoPath = path.join(outDir, "browzzer.ico");
+const icoPath = path.join(outDir, "vizzard.ico");
 fs.writeFileSync(icoPath, buildMultiSizeIco([256, 128, 64, 48, 32, 16]));
 console.log("Generated icon:", icoPath);

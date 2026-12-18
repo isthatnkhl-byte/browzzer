@@ -125,7 +125,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
   isIncognito = false,
   connectedGoogleEmail,
 }) => {
-  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+  const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
 
   const [connections, setConnections] = useState<McpConnectionSummaryUi[]>([]);
   const [search, setSearch] = useState<string>("");
@@ -664,7 +664,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
             <h1 className="extapps-title">External Apps</h1>
             <p className="extapps-subtitle">
               {connectedCount === 0
-                ? "Connect your apps in one click so Browzzer AI can read context and act across your tools."
+                ? "Connect your apps in one click so Vizzard AI can read context and act across your tools."
                 : `${connectedCount} ${connectedCount === 1 ? "app" : "apps"} connected. Browse and connect more apps below.`}
             </p>
           </div>
@@ -673,7 +673,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
               <button
                 type="button"
                 className="extapps-ghost-btn"
-                onClick={() => onNavigate("browzzer://chat")}
+                onClick={() => onNavigate("vizzard://chat")}
               >
                 <IconBot size={14} />
                 <span>Open Chat</span>
@@ -928,7 +928,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
                 <div className="extapps-spinner" aria-hidden="true" />
                 <div className="extapps-auth-waiting-title">Waiting for sign-in...</div>
                 <p className="extapps-auth-waiting-desc">
-                  Finish signing in inside the Browzzer authorization popup. As soon as you approve
+                  Finish signing in inside the Vizzard authorization popup. As soon as you approve
                   access, your {connectApp.name} MCP tools will connect automatically.
                 </p>
                 <div className="extapps-modal-footer">
@@ -960,7 +960,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
                         onClick={() => {
                           setConnectApp(null);
                           if (onLaunchPrompt) onLaunchPrompt(p);
-                          else onNavigate("browzzer://chat");
+                          else onNavigate("vizzard://chat");
                         }}
                       >
                         <span>{p}</span>
@@ -982,7 +982,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
                     className="extapps-primary-btn"
                     onClick={() => {
                       setConnectApp(null);
-                      onNavigate("browzzer://chat");
+                      onNavigate("vizzard://chat");
                     }}
                   >
                     Open Agent Chat
@@ -1388,7 +1388,7 @@ export const ExternalAppsPage: React.FC<ExternalAppsPageProps> = ({
                   className="extapps-primary-btn"
                   onClick={() => {
                     setInspectConnection(null);
-                    onNavigate("browzzer://chat");
+                    onNavigate("vizzard://chat");
                   }}
                 >
                   Use in Chat

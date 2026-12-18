@@ -279,7 +279,7 @@ describe("MCP remote connection manager", () => {
       updatedAt: Date.now(),
       secret: JSON.stringify({
         redirectUri: "http://127.0.0.1:43124/oauth/callback",
-        clientInformation: { client_id: "browzzer-test" },
+        clientInformation: { client_id: "vizzard-test" },
         tokens: {
           access_token: "access-v1-secret",
           refresh_token: "refresh-secret-token",
@@ -339,7 +339,7 @@ describe("MCP remote connection manager", () => {
       "3000",
     ]);
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-stdio-mcp-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-stdio-mcp-"));
     const scriptPath = path.join(tmpDir, "stdio-mcp-server.mjs");
     const sdkStdioServerPath = path.resolve(
       process.cwd(),

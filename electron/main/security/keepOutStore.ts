@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { VizzardDatabasePort } from "../ports/storage";
 
 export const MAX_KEEP_OUT_RULES = 100;
 
@@ -142,11 +142,11 @@ export function matchesKeepOutRule(rawUrl: string, rule: Pick<KeepOutRule, "patt
  * `tab_list`, `web_search`, `fetch_content`, and network redirects.
  */
 export class KeepOutStore {
-  private readonly database?: BrowzzerDatabasePort;
+  private readonly database?: VizzardDatabasePort;
   private readonly ownerId: string;
   private cache: KeepOutRule[] = [];
 
-  constructor(opts: { database?: BrowzzerDatabasePort; ownerId?: string } = {}) {
+  constructor(opts: { database?: VizzardDatabasePort; ownerId?: string } = {}) {
     this.database = opts.database;
     this.ownerId = opts.ownerId ?? "owner-local";
     this.reload();
@@ -382,7 +382,7 @@ export class KeepOutStore {
 }
 
 export function createKeepOutStore(opts: {
-  database?: BrowzzerDatabasePort;
+  database?: VizzardDatabasePort;
   ownerId?: string;
 } = {}): KeepOutStore {
   return new KeepOutStore(opts);

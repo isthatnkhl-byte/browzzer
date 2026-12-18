@@ -42,12 +42,12 @@ function resolvePs1Path(): string | null {
 
 /** Writes a tiny C# snippet to a temp .ps1 and runs it for media key injection. */
 function sendMediaKey(vk: number): void {
-  const tmpFile = path.join(os.tmpdir(), `bwz-mk-${Date.now()}.ps1`);
+  const tmpFile = path.join(os.tmpdir(), `vz-mk-${Date.now()}.ps1`);
   const script = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public class BwzMediaKey {
+public class VzMediaKey {
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   public static void Send(byte vk) {
     keybd_event(vk, 0, 0, UIntPtr.Zero);
@@ -55,7 +55,7 @@ public class BwzMediaKey {
   }
 }
 "@ -Language CSharp
-[BwzMediaKey]::Send(${vk})
+[VzMediaKey]::Send(${vk})
 `;
   fs.writeFileSync(tmpFile, script, "utf8");
   execFile(

@@ -82,7 +82,7 @@ export function buildCombinedSuggestions(opts: {
 }): SearchSuggestionItem[] {
   const limit = opts.limit ?? 8;
   const q = opts.query.trim();
-  const isInternalQuery = q.startsWith("browzzer://");
+  const isInternalQuery = q.startsWith("vizzard://");
   if (isInternalQuery) return [];
 
   const localCandidates: Array<{ score: number; order: number; item: SearchSuggestionItem }> = [];
@@ -92,7 +92,7 @@ export function buildCombinedSuggestions(opts: {
 
   // 1. Open tabs (skip internal newtab and currently focused tab unless explicitly matching)
   for (const tab of opts.tabs) {
-    if (!tab.url || tab.url.startsWith("browzzer://")) continue;
+    if (!tab.url || tab.url.startsWith("vizzard://")) continue;
     if (!q && tab.id === opts.activeTabId) continue;
     const s = scoreMatch(q, tab.title, tab.url);
     if (s <= 0) continue;
@@ -135,7 +135,7 @@ export function buildCombinedSuggestions(opts: {
 
   // 3. History: extract previous search queries AND visited non-SERP URLs/indexes
   for (const h of opts.history) {
-    if (!h.url || h.url.startsWith("browzzer://")) continue;
+    if (!h.url || h.url.startsWith("vizzard://")) continue;
     const prevSearch = extractSearchQueryFromUrl(h.url);
     if (prevSearch) {
       const qKey = prevSearch.toLowerCase();

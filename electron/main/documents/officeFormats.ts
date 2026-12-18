@@ -1048,7 +1048,7 @@ export function resolveSafeOutputFilePath(opts: {
 
   const rootDir = opts.baseDir
     ? path.resolve(opts.baseDir)
-    : path.join(os.homedir(), "Downloads", "Browzzer");
+    : path.join(os.homedir(), "Downloads", "Vizzard");
   fs.mkdirSync(rootDir, { recursive: true });
 
   // Strip directory components if caller only gave a filename or relative subpath
@@ -1060,7 +1060,7 @@ export function resolveSafeOutputFilePath(opts: {
   if (!isAbsolute) {
     const rel = path.relative(rootDir, targetPath);
     if (rel.startsWith("..") || path.isAbsolute(rel)) {
-      throw new Error("Relative output path cannot escape the Browzzer output directory.");
+      throw new Error("Relative output path cannot escape the Vizzard output directory.");
     }
   } else {
     const lower = targetPath.toLowerCase();

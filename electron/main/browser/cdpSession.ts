@@ -226,8 +226,8 @@ export function clipBrowserOutput(
 
 /**
  * Builds a zero-attribute reversible secret masking script evaluated inside an isolated
- * CDP execution world (`browzzer-dom-private`), supporting both open AND pierced closed
- * shadow roots without mutating any bwz-* attribute onto page DOM nodes.
+ * CDP execution world (`vizzard-dom-private`), supporting both open AND pierced closed
+ * shadow roots without mutating any vz-* attribute onto page DOM nodes.
  */
 export function buildMaskSensitiveScript(
   on: boolean,
@@ -237,16 +237,16 @@ export function buildMaskSensitiveScript(
 ): string {
   return `(() => {
     try {
-      globalThis.__bwzMaskObserver?.disconnect();
-      delete globalThis.__bwzMaskObserver;
-      const types = globalThis.__bwzMaskedTypes ??= new Map();
+      globalThis.__vzMaskObserver?.disconnect();
+      delete globalThis.__vzMaskObserver;
+      const types = globalThis.__vzMaskedTypes ??= new Map();
       for (const [node, prevType] of types) {
         if (!node || !node.isConnected) continue;
         if (prevType === null) node.removeAttribute('type');
         else node.setAttribute('type', prevType);
       }
       types.clear();
-      const styles = globalThis.__bwzMaskedStyles ??= new Map();
+      const styles = globalThis.__vzMaskedStyles ??= new Map();
       for (const [node, entry] of styles) {
         if (!node || !node.isConnected) continue;
         const [hadStyle, prevProps] = entry;
@@ -290,7 +290,7 @@ export function buildMaskSensitiveScript(
         return false;
       };
 
-      const roots = [...new Set([document, ...(globalThis.__bwzClosedRoots ?? [])])];
+      const roots = [...new Set([document, ...(globalThis.__vzClosedRoots ?? [])])];
       for (let i = 0; i < roots.length; i++) {
         const root = roots[i];
         if (!root || !root.querySelectorAll) continue;
@@ -365,7 +365,7 @@ async function withCdpTimeout<T>(
 }
 
 /**
- * Auto-attaching CDP 1.3 controller for Browzzer agent tabs.
+ * Auto-attaching CDP 1.3 controller for Vizzard agent tabs.
  * Maintains root + OOP-iframe child session lifetimes (`Target.setAutoAttach`),
  * isolated worlds with pierced closed shadow roots, multi-level frame coordinate
  * translation, Accessibility trees, and native trusted `Input.*` dispatch.
@@ -675,7 +675,7 @@ export class CdpSessionController {
     if (existing !== undefined) return existing;
     const res = await this.send<{ executionContextId: number }>(
       "Page.createIsolatedWorld",
-      { frameId, worldName: "browzzer-dom-private" },
+      { frameId, worldName: "vizzard-dom-private" },
       sessionId,
       4_000,
       signal,
@@ -685,13 +685,13 @@ export class CdpSessionController {
   }
 
   /**
-   * Evaluates UI overlay code inside CDP's isolated world (`browzzer-dom-private`),
-   * ensuring a binding like `__bwzOverlayAction` is registered solely in that
+   * Evaluates UI overlay code inside CDP's isolated world (`vizzard-dom-private`),
+   * ensuring a binding like `__vzOverlayAction` is registered solely in that
    * isolated world so untrusted page scripts cannot invoke or spoof host actions.
    */
   async evalInOverlayWorld(
     expression: string,
-    bindingName = "__bwzOverlayAction",
+    bindingName = "__vzOverlayAction",
   ): Promise<number | null> {
     try {
       await this.ensureAttached();
@@ -703,7 +703,7 @@ export class CdpSessionController {
         await this.send("Runtime.enable", {}, undefined, 2_000).catch(() => {});
         await this.send(
           "Runtime.addBinding",
-          { name: bindingName, executionContextName: "browzzer-dom-private" },
+          { name: bindingName, executionContextName: "vizzard-dom-private" },
           undefined,
           2_000,
         ).catch(() => {});
@@ -766,7 +766,7 @@ export class CdpSessionController {
           {
             backendNodeId,
             executionContextId: contextId,
-            objectGroup: "bwz-closed-roots",
+            objectGroup: "vz-closed-roots",
           },
           sessionId,
           2_000,
@@ -781,7 +781,7 @@ export class CdpSessionController {
           "Runtime.callFunctionOn",
           {
             executionContextId: contextId,
-            functionDeclaration: "function(...roots) { globalThis.__bwzClosedRoots = roots; }",
+            functionDeclaration: "function(...roots) { globalThis.__vzClosedRoots = roots; }",
             arguments: args,
           },
           sessionId,
@@ -808,7 +808,7 @@ export class CdpSessionController {
       if (closedBackendNodeIds.length > 0) {
         await this.send(
           "Runtime.releaseObjectGroup",
-          { objectGroup: "bwz-closed-roots" },
+          { objectGroup: "vz-closed-roots" },
           sessionId,
           1_500,
           signal,
@@ -1527,7 +1527,7 @@ export class CdpSessionController {
 
   /**
    * Resolves an ancestor `<form>` target (`{ method, to }`) for a button, input, label, or focused field
-   * cleanly in-place via `Runtime.callFunctionOn` (porting Nod's `submitsScript`).
+   * cleanly in-place via `Runtime.callFunctionOn`.
    */
   async inspectFormSubmits(
     backendNodeId: number,

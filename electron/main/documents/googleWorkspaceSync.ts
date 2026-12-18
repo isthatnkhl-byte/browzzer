@@ -30,7 +30,7 @@ export function buildMultipartDrivePayload(opts: {
   sourceMimeType: string;
   bytes: Buffer;
 }): { boundary: string; body: Buffer; contentType: string } {
-  const boundary = `browzzer_${crypto.randomUUID().replace(/-/g, "")}`;
+  const boundary = `vizzard_${crypto.randomUUID().replace(/-/g, "")}`;
   const metadataJson = JSON.stringify({
     name: opts.name,
     mimeType: GOOGLE_MIME_MAP[opts.target],

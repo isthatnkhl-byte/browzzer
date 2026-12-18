@@ -24,7 +24,7 @@ const tempFiles: string[] = [];
 function makeMinimalSettings(): BrowserSettings {
   return {
     searchEngine: "google",
-    homeUrl: "browzzer://home",
+    homeUrl: "vizzard://home",
     theme: "dark",
     ai: {
       provider: "gemini",
@@ -107,7 +107,7 @@ describe("Agent File Creation & Previewers (.md, .docx, .pptx, .xlsx/.csv)", () 
   });
 
   it("blocks path traversal and system directory escapes in resolveSafeOutputFilePath", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bwz-safe-out-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vz-safe-out-"));
     tempFiles.push(dir);
     expect(() =>
       resolveSafeOutputFilePath({ fileName: "../../escape.md", defaultExt: ".md", baseDir: dir }),
@@ -119,8 +119,8 @@ describe("Agent File Creation & Previewers (.md, .docx, .pptx, .xlsx/.csv)", () 
     }
   });
 
-  it("creates .md, .docx, .pptx, and .xlsx files via ToolExecutor, opens browzzer://reader previews, and humanizes labels", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bwz-create-tools-"));
+  it("creates .md, .docx, .pptx, and .xlsx files via ToolExecutor, opens vizzard://reader previews, and humanizes labels", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vz-create-tools-"));
     tempFiles.push(dir);
     const createdTabs: string[] = [];
     const tabPool = {
@@ -154,7 +154,7 @@ describe("Agent File Creation & Previewers (.md, .docx, .pptx, .xlsx/.csv)", () 
     });
     expect(mdOut.isError).toBeFalsy();
     const mdParsed = JSON.parse(mdOut.output) as { filePath: string; previewUrl: string };
-    expect(mdParsed.previewUrl).toContain("browzzer://reader?file=");
+    expect(mdParsed.previewUrl).toContain("vizzard://reader?file=");
     const loadedMd = await loadReaderDocument(mdParsed.filePath);
     expect(loadedMd.kind).toBe("markdown");
     expect(loadedMd.textContent).toContain("Release Notes");

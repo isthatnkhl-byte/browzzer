@@ -124,7 +124,7 @@ describe("Discord WebRTC DTLS & Adblock Reliability", () => {
   });
 
   it("exempts Discord voice gateway, latency probe, and media endpoints in AdblockEngine", () => {
-    const dir = makeTempDir("browzzer-adblock-discord-");
+    const dir = makeTempDir("vizzard-adblock-discord-");
     const engine = new AdblockEngine({
       enabled: true,
       initialBlockedTotal: 0,
@@ -159,7 +159,7 @@ describe("Discord WebRTC DTLS & Adblock Reliability", () => {
 
 describe("AppStore Multi-Google Profile Persistence", () => {
   it("adds, switches, deduplicates, removes, and persists Google accounts across restarts", () => {
-    const dir = makeTempDir("browzzer-profile-store-");
+    const dir = makeTempDir("vizzard-profile-store-");
     const store1 = new AppStore(dir);
 
     const first = store1.addGoogleAccount({
@@ -207,11 +207,11 @@ describe("AppStore Multi-Google Profile Persistence", () => {
     store2.close();
   });
 
-  it("validates tabs:navigate payload ({ tabId, input }) and routes browzzer://profile as a dedicated internal page", () => {
+  it("validates tabs:navigate payload ({ tabId, input }) and routes vizzard://profile as a dedicated internal page", () => {
     expect(() =>
       validateIpcPayload("tabs:navigate", {
         tabId: "tab-1",
-        input: "browzzer://profile",
+        input: "vizzard://profile",
       }),
     ).not.toThrow();
     expect(() =>
@@ -220,7 +220,7 @@ describe("AppStore Multi-Google Profile Persistence", () => {
         url: "http://example.com",
       }),
     ).not.toThrow();
-    expect(isDedicatedInternalRoute("browzzer://profile")).toBe(true);
-    expect(mapChromeInternalUrl("chrome://profile")).toBe("browzzer://profile");
+    expect(isDedicatedInternalRoute("vizzard://profile")).toBe(true);
+    expect(mapChromeInternalUrl("chrome://profile")).toBe("vizzard://profile");
   });
 });

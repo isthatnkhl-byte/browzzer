@@ -128,6 +128,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
   const connectedApps = useConnectedMcpApps();
   const { skills, refreshSkills } = useAgentSkills(activeTab?.url);
   const sidebarTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -150,9 +151,17 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
   const activePresetMeta =
     COMPANION_PRESETS.find((p) => p.id === companionVariant) ?? COMPANION_PRESETS[0];
 
+  const lastMessage = chat.messages[chat.messages.length - 1];
+  const liveTextLen = (lastMessage?.text?.length ?? 0) + (lastMessage?.thinkingText?.length ?? 0);
+
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [chat.messages.length, requests.length]);
+    const el = threadRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 140 || lastMessage?.streaming) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chat.messages.length, requests.length, liveTextLen, lastMessage?.streaming]);
 
   const handleSaveVaultLogin = async (requestId: string) => {
     setSavablePrompts((prev) =>
@@ -161,7 +170,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
       ),
     );
     try {
-      await window.browzzerAPI?.invoke("handoff:save-login", { requestId });
+      await window.vizzardAPI?.invoke("handoff:save-login", { requestId });
       setSavablePrompts((prev) =>
         prev.map((item) =>
           item.requestId === requestId ? { ...item, saving: false, saved: true } : item,
@@ -352,7 +361,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
         </div>
       </div>
 
-      {activeTab && !activeTab.url.startsWith("browzzer://") && (
+      {activeTab && !activeTab.url.startsWith("vizzard://") && (
         <div className="ai-context-ribbon" title={activeTab.url}>
           <SiteLogo faviconUrl={activeTab.faviconUrl} pageUrl={activeTab.url} size={13} />
           <span className="ai-context-label">Page</span>
@@ -452,7 +461,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
         </div>
       )}
 
-      <div className="ai-thread">
+      <div ref={threadRef} className="ai-thread">
         {chat.messages.length === 0 && (
           <div className="ai-empty-stage">
             <CompanionSlot
@@ -501,10 +510,10 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
             tabs={tabs}
             onFocusTab={onFocusTab}
             onCloseTab={(tabId) => {
-              void window.browzzerAPI?.invoke("tabs:close", { tabId });
+              void window.vizzardAPI?.invoke("tabs:close", { tabId });
             }}
             onStopSubagent={(subagentId) => {
-              void window.browzzerAPI?.invoke("chat:stop-subagent", { subagentId });
+              void window.vizzardAPI?.invoke("chat:stop-subagent", { subagentId });
             }}
           />
         ))}
@@ -551,8 +560,8 @@ export const AiSidebar: React.FC<AiSidebarProps> = React.memo(({
               onSelect={handlePickSidebarMention}
               onOpenExternalApps={() => {
                 setMentionMatch(null);
-                void window.browzzerAPI?.invoke("tabs:create", {
-                  url: "browzzer://external-apps",
+                void window.vizzardAPI?.invoke("tabs:create", {
+                  url: "vizzard://external-apps",
                   focus: true,
                 });
               }}

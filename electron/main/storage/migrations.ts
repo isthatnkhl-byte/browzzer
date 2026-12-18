@@ -10,12 +10,16 @@ export interface DatabaseMigration {
   version: number;
   name: string;
   sql: string;
+  legacyChecksums?: readonly string[];
 }
 
 const MIGRATIONS: readonly DatabaseMigration[] = [
   {
     version: 1,
     name: "core_agent_platform_and_fts5_schema",
+    legacyChecksums: [
+      "0e6db2d7cc6d8da448e434466f7ebe992c7942053cb9983dbc6500e0f39258ad",
+    ],
     sql: `
       CREATE TABLE IF NOT EXISTS locks (
         key TEXT PRIMARY KEY,
@@ -275,7 +279,7 @@ const MIGRATIONS: readonly DatabaseMigration[] = [
       CREATE INDEX IF NOT EXISTS approvals_confirmation_message
         ON approvals(confirmation_message_id);
       CREATE INDEX IF NOT EXISTS approvals_memory_save
-        ON approvals(owner_id, source_message_id) WHERE action = 'browzzer_memory_save';
+        ON approvals(owner_id, source_message_id) WHERE action = 'vizzard_memory_save';
 
       CREATE TABLE IF NOT EXISTS card_offers (
         id TEXT NOT NULL,
@@ -738,7 +742,7 @@ const MIGRATIONS: readonly DatabaseMigration[] = [
   },
   {
     version: 2,
-    name: "browzzer_browser_store_and_history_fts5",
+    name: "vizzard_browser_store_and_history_fts5",
     sql: `
       CREATE TABLE IF NOT EXISTS browser_store_meta (
         key TEXT PRIMARY KEY,
@@ -1076,24 +1080,47 @@ export function runDatabaseMigrations(client: DatabaseClientPort): MigrationRepo
         );
       `);
 
-      const existingRows = tx.all<{ version: number; checksum: string }>(
-        "SELECT version, checksum FROM schema_migrations ORDER BY version ASC",
+      const existingRows = tx.all<{ version: number; name: string; checksum: string }>(
+        "SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC",
       );
-      const existingByVersion = new Map<number, string>();
+      const existingByVersion = new Map<number, { name: string; checksum: string }>();
       let previousVersion = 0;
       for (const row of existingRows) {
-        existingByVersion.set(row.version, row.checksum);
+        existingByVersion.set(row.version, { name: row.name, checksum: row.checksum });
         if (row.version > previousVersion) previousVersion = row.version;
       }
 
       const applied: MigrationRecord[] = [];
       for (const migration of MIGRATIONS) {
         const digest = sha256(migration.sql);
-        const alreadyChecksum = existingByVersion.get(migration.version);
-        if (alreadyChecksum) {
-          if (alreadyChecksum !== digest) {
+        const already = existingByVersion.get(migration.version);
+        if (already) {
+          if (already.checksum !== digest) {
+            if (migration.legacyChecksums?.includes(already.checksum)) {
+              if (migration.version === 1) {
+                tx.exec(`
+                  DROP INDEX IF EXISTS approvals_memory_save;
+                  CREATE INDEX IF NOT EXISTS approvals_memory_save
+                    ON approvals(owner_id, source_message_id) WHERE action = 'vizzard_memory_save';
+                `);
+              }
+              tx.run(
+                "UPDATE schema_migrations SET checksum = ?, name = ? WHERE version = ?",
+                digest,
+                migration.name,
+                migration.version,
+              );
+              continue;
+            }
             throw new Error(
               `Schema migration checksum mismatch for v${migration.version} (${migration.name}).`,
+            );
+          }
+          if (already.name !== migration.name) {
+            tx.run(
+              "UPDATE schema_migrations SET name = ? WHERE version = ?",
+              migration.name,
+              migration.version,
             );
           }
           continue;

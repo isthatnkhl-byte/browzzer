@@ -207,20 +207,20 @@ const SITE_INFO_HTML = `<!doctype html>
     var currentOrigin = "";
 
     document.getElementById("closeBtn").addEventListener("click", function() {
-      if (window.__browzzerPopover) {
-        window.__browzzerPopover.sendAction({ scope: "siteinfo", type: "close" });
+      if (window.__vizzardPopover) {
+        window.__vizzardPopover.sendAction({ scope: "siteinfo", type: "close" });
       }
     });
 
     document.getElementById("clearBtn").addEventListener("click", function() {
-      if (!currentOrigin || !window.__browzzerPopover) return;
-      window.__browzzerPopover.sendAction({ scope: "siteinfo", type: "clear-data", origin: currentOrigin });
+      if (!currentOrigin || !window.__vizzardPopover) return;
+      window.__vizzardPopover.sendAction({ scope: "siteinfo", type: "clear-data", origin: currentOrigin });
       document.getElementById("clearedMsg").style.display = "inline";
     });
 
     window.addEventListener("keydown", function(e) {
-      if (e.key === "Escape" && window.__browzzerPopover) {
-        window.__browzzerPopover.sendAction({ scope: "siteinfo", type: "close" });
+      if (e.key === "Escape" && window.__vizzardPopover) {
+        window.__vizzardPopover.sendAction({ scope: "siteinfo", type: "close" });
       }
     });
 
@@ -245,7 +245,7 @@ const SITE_INFO_HTML = `<!doctype html>
         statusEl.textContent = "Connection is not encrypted (HTTP)";
       } else {
         statusEl.classList.add("internal");
-        statusEl.textContent = "Built-in Browzzer page";
+        statusEl.textContent = "Built-in Vizzard page";
       }
 
       permsSection.textContent = "";
@@ -253,7 +253,7 @@ const SITE_INFO_HTML = `<!doctype html>
         var note = document.createElement("div");
         note.className = "perm-label";
         note.style.opacity = "0.7";
-        note.textContent = "Built-in pages run locally inside Browzzer with no external permissions.";
+        note.textContent = "Built-in pages run locally inside Vizzard with no external permissions.";
         permsSection.appendChild(note);
         footBar.style.display = "none";
         return;
@@ -290,8 +290,8 @@ const SITE_INFO_HTML = `<!doctype html>
             sel.appendChild(opt);
           }
           sel.addEventListener("change", function() {
-            if (window.__browzzerPopover) {
-              window.__browzzerPopover.sendAction({
+            if (window.__vizzardPopover) {
+              window.__vizzardPopover.sendAction({
                 scope: "siteinfo",
                 type: "set-permission",
                 origin: currentOrigin,
@@ -320,8 +320,8 @@ const SITE_INFO_HTML = `<!doctype html>
         sleepChk.checked = !!data.neverSleep;
         sleepChk.style.cursor = "pointer";
         sleepChk.addEventListener("change", function() {
-          if (window.__browzzerPopover) {
-            window.__browzzerPopover.sendAction({
+          if (window.__vizzardPopover) {
+            window.__vizzardPopover.sendAction({
               scope: "siteinfo",
               type: "set-never-sleep",
               host: data.host,

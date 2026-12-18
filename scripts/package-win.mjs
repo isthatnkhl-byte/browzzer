@@ -5,7 +5,7 @@ import { packager } from "@electron/packager";
 
 const rootDir = process.cwd();
 const outDir = path.join(rootDir, "release");
-const iconPath = path.join(rootDir, "assets", "browzzer.ico");
+const iconPath = path.join(rootDir, "assets", "vizzard.ico");
 
 function findCachedZipDir(version, platform, arch) {
   const filename = `electron-v${version}-${platform}-${arch}.zip`;
@@ -41,7 +41,7 @@ async function main() {
     : undefined;
   const appPaths = await packager({
     dir: rootDir,
-    name: "Browzzer",
+    name: "Vizzard",
     platform: "win32",
     arch: "x64",
     out: outDir,
@@ -58,8 +58,8 @@ async function main() {
       /^\/scripts($|\/)/,
       /^\/release($|\/)/,
       /^\/\.git($|\/)/,
-      /^\/vite\.config\.ts$/,
-      /^\/vitest\.config\.ts$/,
+      /^\/vite\.config\.m?ts$/,
+      /^\/vitest\.config\.m?ts$/,
       /^\/tsconfig.*\.json$/,
     ],
   });
@@ -67,6 +67,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Failed to package Browzzer:", err);
+  console.error("Failed to package Vizzard:", err);
   process.exit(1);
 });

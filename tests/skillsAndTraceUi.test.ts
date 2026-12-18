@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { WorkflowScriptsStore } from "../electron/main/agent/workflowScripts";
 import { AiAgentLoop } from "../electron/main/agent/aiLoop";
 import { AgentRateLimiter } from "../electron/main/agent/rateLimiter";
@@ -18,7 +18,7 @@ import { formatToolActionDisplay } from "../src/components/AgentTracePrimitives"
 function makeMinimalSettings(): BrowserSettings {
   return {
     searchEngine: "google",
-    homeUrl: "browzzer://home",
+    homeUrl: "vizzard://home",
     theme: "dark",
     ai: {
       provider: "gemini",
@@ -119,7 +119,7 @@ describe("Humanized Action Labels, Agent Skills / Commands & Single Live Preview
   });
 
   it("persists custom /command skills alongside workflow scripts in SQLite learned_skills", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       const store = new WorkflowScriptsStore({ database: db });
       const saved = store.savePromptSkill({

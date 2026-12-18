@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  createBrowzzerApplication,
+  createVizzardApplication,
   createDesktopShellState,
 } from "../electron/main/composition";
 import { TabOperationsGuard } from "../electron/main/core/tabOperations";
@@ -260,7 +260,7 @@ describe("Phase 1: DAG Boot Scheduler, Health Diagnostics & Fault Isolation", ()
     const lifecycleHistory: string[] = [];
     const failureRecord = vi.fn();
 
-    const app = createBrowzzerApplication({
+    const app = createVizzardApplication({
       dataDir: "C:/nonexistent-dag-test",
       onLifecycleChanged: (s) => lifecycleHistory.push(s),
       adapters: {
@@ -373,7 +373,7 @@ describe("Phase 1: DAG Boot Scheduler, Health Diagnostics & Fault Isolation", ()
 
   it("detects circular boot dependencies upfront before executing hooks", async () => {
     const spy = vi.fn();
-    const app = createBrowzzerApplication({
+    const app = createVizzardApplication({
       dataDir: "C:/nonexistent-cycle-test",
       adapters: {
         store: createMockStore(),
@@ -547,7 +547,7 @@ describe("Phase 1: Composition Port Overrides, Pricing, Errors & KeepAwake", () 
     };
 
     const tabOps = new TabOperationsGuard();
-    const app = createBrowzzerApplication({
+    const app = createVizzardApplication({
       dataDir: "C:/nonexistent-test-dir",
       adapters: {
         store: createMockStore(flushSpy),
@@ -588,8 +588,8 @@ describe("Phase 1: Composition Port Overrides, Pricing, Errors & KeepAwake", () 
     expect(app.modelBackend?.requestFacts?.({})).toEqual({ requestPhase: "stream" });
     expect(await app.locks?.withTurnLock("t-1", async (tok) => tok)).toBe(1);
 
-    const shellState = createDesktopShellState("browzzer://settings");
-    expect(shellState.pendingLaunchUrl).toBe("browzzer://settings");
+    const shellState = createDesktopShellState("vizzard://settings");
+    expect(shellState.pendingLaunchUrl).toBe("vizzard://settings");
 
     const first = app.attachAgent({ tabPool: {} as never, onChatStateChanged: () => {} });
     expect(app.getAgentRuntime()).toBe(first);

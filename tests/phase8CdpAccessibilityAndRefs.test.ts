@@ -333,9 +333,9 @@ describe("Phase 8.2 & 8.3 — FullAXTree @eN Refs, Zero DOM Mutation, Native Tru
 
     const page = await dom.readPage(true);
 
-    // Zero bwz-id / setAttribute('bwz-id') scripts run when reading via CDP!
-    expect(scriptsExecuted.some((s) => s.includes("bwz-id"))).toBe(false);
-    expect(buildMaskSensitiveScript(true, ["secret"])).not.toContain("bwz-id");
+    // Zero vz-id / setAttribute('vz-id') scripts run when reading via CDP!
+    expect(scriptsExecuted.some((s) => s.includes("vz-id"))).toBe(false);
+    expect(buildMaskSensitiveScript(true, ["secret"])).not.toContain("vz-id");
 
     // Semantic @eN refs + concise tree + OOPIF inclusion + password masking + secret redaction
     expect(page.summaryLines).toEqual([

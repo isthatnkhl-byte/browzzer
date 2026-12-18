@@ -37,16 +37,16 @@ export interface WebMcpInvokeResult {
  */
 export const WEBMCP_PAGE_BRIDGE_SCRIPT = `(() => {
   try {
-    if (globalThis.__bwzWebMcpInstalled && document.modelContext) return true;
+    if (globalThis.__vzWebMcpInstalled && document.modelContext) return true;
 
-    const registry = globalThis.__bwzWebMcpTools instanceof Map
-      ? globalThis.__bwzWebMcpTools
+    const registry = globalThis.__vzWebMcpTools instanceof Map
+      ? globalThis.__vzWebMcpTools
       : new Map();
-    globalThis.__bwzWebMcpTools = registry;
+    globalThis.__vzWebMcpTools = registry;
 
     const notifyChange = () => {
       try {
-        window.dispatchEvent(new CustomEvent("browzzer:webmcp-changed"));
+        window.dispatchEvent(new CustomEvent("vizzard:webmcp-changed"));
       } catch {}
     };
 
@@ -156,7 +156,7 @@ export const WEBMCP_PAGE_BRIDGE_SCRIPT = `(() => {
         }
         // Per Chrome WebMCP declarative integration: if a <form toolname="..."> already claims this
         // tool name declaratively and the caller passes a form wrapper, signal InvalidStateError so
-        // ChromeLabs webmcp-declarative polyfill yields cleanly to Browzzer's native declarative handler.
+        // ChromeLabs webmcp-declarative polyfill yields cleanly to Vizzard's native declarative handler.
         const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(entry.name) : entry.name.replace(/["\\\\]/g, "\\\\$&");
         const nativeFormClaimed = Boolean(
           typeof document !== "undefined" &&
@@ -477,7 +477,7 @@ export const WEBMCP_PAGE_BRIDGE_SCRIPT = `(() => {
       };
     };
 
-    Object.defineProperty(globalThis, "__bwzWebMcpHost", {
+    Object.defineProperty(globalThis, "__vzWebMcpHost", {
       value: {
         listTools: listAllTools,
         invokeTool,
@@ -485,7 +485,7 @@ export const WEBMCP_PAGE_BRIDGE_SCRIPT = `(() => {
       configurable: true,
       enumerable: false,
     });
-    globalThis.__bwzWebMcpInstalled = true;
+    globalThis.__vzWebMcpInstalled = true;
     return true;
   } catch {
     return false;
@@ -508,7 +508,7 @@ export async function installWebMcpOnWebContents(wc: WebContents): Promise<void>
     frames.map((frame) =>
       frame
         .executeJavaScript(
-          `if (!globalThis.__bwzWebMcpInstalled) { ${WEBMCP_PAGE_BRIDGE_SCRIPT}; }`,
+          `if (!globalThis.__vzWebMcpInstalled) { ${WEBMCP_PAGE_BRIDGE_SCRIPT}; }`,
           false,
         )
         .catch(() => false),
@@ -526,10 +526,10 @@ export async function discoverTabWebMcpTools(
       try {
         const list = (await frame.executeJavaScript(
           `(() => {
-            if (!globalThis.__bwzWebMcpHost) {
+            if (!globalThis.__vzWebMcpHost) {
               ${WEBMCP_PAGE_BRIDGE_SCRIPT};
             }
-            return globalThis.__bwzWebMcpHost ? globalThis.__bwzWebMcpHost.listTools() : [];
+            return globalThis.__vzWebMcpHost ? globalThis.__vzWebMcpHost.listTools() : [];
           })()`,
           false,
         )) as unknown;
@@ -686,13 +686,13 @@ export async function invokeTabWebMcpTool(
 
   const response = (await targetFrame.executeJavaScript(
     `(async () => {
-      if (!globalThis.__bwzWebMcpHost) {
+      if (!globalThis.__vzWebMcpHost) {
         ${WEBMCP_PAGE_BRIDGE_SCRIPT};
       }
-      if (!globalThis.__bwzWebMcpHost) {
+      if (!globalThis.__vzWebMcpHost) {
         return { ok: false, error: "WebMCP host runtime failed to initialize in this frame." };
       }
-      return await globalThis.__bwzWebMcpHost.invokeTool(
+      return await globalThis.__vzWebMcpHost.invokeTool(
         ${JSON.stringify(tool.name)},
         ${JSON.stringify(args)},
         { allowSubmit: ${opts.allowSubmit === true ? "true" : "false"} }

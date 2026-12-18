@@ -1,4 +1,4 @@
-import type { BrowzzerDatabasePort, DatabaseClientPort } from "../ports/storage";
+import type { VizzardDatabasePort, DatabaseClientPort } from "../ports/storage";
 import { afterCommit } from "../storage/transaction";
 import { laterSupersedingTurnSql } from "./turnChain";
 
@@ -98,7 +98,7 @@ export interface CancelTurnsScope {
   withdrawRequest?: boolean;
   withdrawWholeRequest?: boolean;
   /**
-   * When true (default, matching nod's `withdraw(..., requireOwnerWords = true)`),
+   * When true (default, matching `withdraw(..., requireOwnerWords = true)`),
    * only mark turns `withdrawn = 1` if their ancestor/target lineage actually contains
    * owner words (`message_id IS NOT NULL`, `source = 'user'`, or a `'user'` row in `messages`).
    */
@@ -272,7 +272,7 @@ export function cancelTurnsInTx(
  * so `/stop` and dismissals complete immediately without queueing behind primary writers.
  */
 export async function stopThreadUrgently(
-  db: BrowzzerDatabasePort,
+  db: VizzardDatabasePort,
   scope: CancelTurnsScope,
 ): Promise<CancelTurnsResult> {
   const result = await db.cancellationTransaction((ctrl) =>

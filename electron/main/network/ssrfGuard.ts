@@ -404,8 +404,8 @@ export function createSsrfProxyServer(
  * (`withoutPasskeys` parity with agent-browser).
  */
 export const WITHOUT_PASSKEYS_SCRIPT = `(() => {
-  if (window.__bwzWithoutPasskeysApplied) return;
-  Object.defineProperty(window, '__bwzWithoutPasskeysApplied', { value: true, configurable: false });
+  if (window.__vzWithoutPasskeysApplied) return;
+  Object.defineProperty(window, '__vzWithoutPasskeysApplied', { value: true, configurable: false });
   const container = window.CredentialsContainer && CredentialsContainer.prototype;
   if (container) {
     const unavailable = () =>

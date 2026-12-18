@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { createTrustGate } from "../electron/main/trust/trust";
 import {
   AiAgentLoop,
@@ -36,7 +36,7 @@ describe("Permission Modes (Ask Before Action, Ask Necessary, Autopilot) & Conti
     const evalCalls: string[] = [];
     const askedPrompts: string[] = [];
 
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       const trustGate = createTrustGate({
         database: db,

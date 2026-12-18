@@ -105,8 +105,8 @@ const PIP_CHROME_HTML = `<!doctype html>
   </div>
   <script>
     document.getElementById("returnBtn").addEventListener("click", function() {
-      if (window.__browzzerPopover) {
-        window.__browzzerPopover.sendAction({ scope: "pip", type: "return" });
+      if (window.__vizzardPopover) {
+        window.__vizzardPopover.sendAction({ scope: "pip", type: "return" });
       }
     });
     window.__setPipTitle = function(t) {
@@ -167,9 +167,9 @@ export class PipWindowController {
         alwaysOnTop: true,
         resizable: true,
         skipTaskbar: false,
-        icon: path.join(__dirname, "../../../assets/browzzer.ico"),
+        icon: path.join(__dirname, "../../../assets/vizzard.ico"),
         backgroundColor: "#101116",
-        title: "Browzzer Picture-in-Picture",
+        title: "Vizzard Picture-in-Picture",
       });
       pipWin.setAlwaysOnTop(true, "floating");
       this.pipWin = pipWin;

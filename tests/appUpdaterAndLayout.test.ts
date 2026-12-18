@@ -30,30 +30,30 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
     expect(isNewerSemver("v1.2.1", "1.2.2")).toBe(false);
   });
 
-  it("selects Browzzer-win32-x64.zip over setup executables and resolves extracted root", () => {
+  it("selects Vizzard-win32-x64.zip over setup executables and resolves extracted root", () => {
     const picked = selectReleaseAsset([
-      { name: "BrowzzerSetup.exe", browser_download_url: "https://example.com/BrowzzerSetup.exe", size: 39000 },
-      { name: "Browzzer-win32-x64.zip", browser_download_url: "https://example.com/Browzzer-win32-x64.zip", size: 141000000 },
+      { name: "VizzardSetup.exe", browser_download_url: "https://example.com/VizzardSetup.exe", size: 39000 },
+      { name: "Vizzard-win32-x64.zip", browser_download_url: "https://example.com/Vizzard-win32-x64.zip", size: 141000000 },
     ]);
-    expect(picked?.name).toBe("Browzzer-win32-x64.zip");
+    expect(picked?.name).toBe("Vizzard-win32-x64.zip");
 
     const fallback = selectReleaseAsset([
-      { name: "BrowzzerSetup.exe", browser_download_url: "https://example.com/BrowzzerSetup.exe" },
+      { name: "VizzardSetup.exe", browser_download_url: "https://example.com/VizzardSetup.exe" },
     ]);
-    expect(fallback?.name).toBe("BrowzzerSetup.exe");
+    expect(fallback?.name).toBe("VizzardSetup.exe");
     expect(
       selectReleaseSetupAsset([
-        { name: "Browzzer-win32-x64.zip", browser_download_url: "https://example.com/zip.zip" },
-        { name: "BrowzzerSetup.exe", browser_download_url: "https://example.com/BrowzzerSetup.exe" },
+        { name: "Vizzard-win32-x64.zip", browser_download_url: "https://example.com/zip.zip" },
+        { name: "VizzardSetup.exe", browser_download_url: "https://example.com/VizzardSetup.exe" },
       ])?.name,
-    ).toBe("BrowzzerSetup.exe");
+    ).toBe("VizzardSetup.exe");
     expect(selectReleaseAsset([])).toBeNull();
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-extract-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-extract-"));
     try {
-      const nested = path.join(tmpDir, "Browzzer-win32-x64");
+      const nested = path.join(tmpDir, "Vizzard-win32-x64");
       fs.mkdirSync(nested, { recursive: true });
-      fs.writeFileSync(path.join(nested, "Browzzer.exe"), "MZ");
+      fs.writeFileSync(path.join(nested, "Vizzard.exe"), "MZ");
       expect(resolveExtractedAppRoot(tmpDir)).toBe(nested);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -61,7 +61,7 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
   });
 
   it("defaults tabLayout to left and persists top layout preference in AppStore", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-layout-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-layout-"));
     try {
       const store = new AppStore(tmpDir);
       expect(store.getSettings().tabLayout).toBe("left");
@@ -78,7 +78,7 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
   });
 
   it("rejects stalled or truncated mid-stream update downloads instead of hanging at 28%", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-upd-stall-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-upd-stall-"));
     try {
       const stalledDest = path.join(tmpDir, "stalled.zip");
       const fakeStallGet = ((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
@@ -103,9 +103,9 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
 
       await expect(
         downloadBinaryWithProgress(
-          "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.0/Browzzer-win32-x64.zip",
+          "https://github.com/isthatnkhl-byte/vizzard-browser/releases/download/v1.4.0/Vizzard-win32-x64.zip",
           stalledDest,
-          "Browzzer/1.3.5",
+          "Vizzard/1.3.5",
           () => {},
           1,
           { idleTimeoutMs: 120, httpsGet: fakeStallGet },
@@ -136,9 +136,9 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
 
       await expect(
         downloadBinaryWithProgress(
-          "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.0/Browzzer-win32-x64.zip",
+          "https://github.com/isthatnkhl-byte/vizzard-browser/releases/download/v1.4.0/Vizzard-win32-x64.zip",
           truncatedDest,
-          "Browzzer/1.3.5",
+          "Vizzard/1.3.5",
           () => {},
           1,
           { idleTimeoutMs: 500, httpsGet: fakeTruncatedGet },
@@ -152,18 +152,59 @@ describe("In-App GitHub Updater & Top/Left Tab Layout", () => {
 
   it("extracts release tag from GitHub web redirect fallback when REST API returns HTTP 403", () => {
     expect(
-      extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/browzzer/releases/tag/v1.4.2"),
+      extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/vizzard-browser/releases/tag/v1.4.2"),
     ).toBe("v1.4.2");
-    expect(extractTagFromReleaseRedirectUrl("/isthatnkhl-byte/browzzer/releases/tag/v1.4.2")).toBe("v1.4.2");
-    expect(extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/browzzer/releases")).toBeNull();
+    expect(extractTagFromReleaseRedirectUrl("/isthatnkhl-byte/vizzard-browser/releases/tag/v1.4.2")).toBe("v1.4.2");
+    expect(extractTagFromReleaseRedirectUrl("https://github.com/isthatnkhl-byte/vizzard-browser/releases")).toBeNull();
 
     const payload = buildFallbackReleasePayloadFromTag("v1.4.2");
     expect(payload.tag_name).toBe("v1.4.2");
     expect(selectReleaseAsset(payload.assets)?.url).toBe(
-      "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.2/Browzzer-win32-x64.zip",
+      "https://github.com/isthatnkhl-byte/vizzard-browser/releases/download/v1.4.2/Vizzard-win32-x64.zip",
     );
     expect(selectReleaseSetupAsset(payload.assets)?.url).toBe(
-      "https://github.com/isthatnkhl-byte/browzzer/releases/download/v1.4.2/BrowzzerSetup.exe",
+      "https://github.com/isthatnkhl-byte/vizzard-browser/releases/download/v1.4.2/VizzardSetup.exe",
     );
+  });
+
+  it("renders floating top notch chrome and left-middle bookmark strips by default", () => {
+    const appSource = fs.readFileSync(path.resolve("src/App.tsx"), "utf8");
+    const appStoreSource = fs.readFileSync(path.resolve("electron/main/storage/appStore.ts"), "utf8");
+    const overlaySource = fs.readFileSync(
+      path.resolve("electron/main/browser/topNotchOverlays.ts"),
+      "utf8",
+    );
+
+    expect(appSource).toContain("omnibox-notch-pill");
+    expect(appSource).toContain("omnibox-notch-handle");
+    expect(appSource).toContain('data-notch-trigger="true"');
+    expect(appSource).toContain("tools-notch-pill");
+    expect(appSource).toContain("rail-bookmarks-strip");
+    expect(appSource).toContain("ws-bookmarks-section");
+    expect(appSource).not.toContain('className="bookmarks-bar"');
+    expect(appSource).not.toContain("omnibox-notch-text");
+    expect(appStoreSource).toMatch(/showBookmarksBar:\s*true/);
+    expect(overlaySource).toContain("OmniboxNotchController");
+    expect(overlaySource).toContain("ToolsNotchController");
+    expect(overlaySource).toContain("getCursorScreenPoint");
+    expect(appSource.replace(/\r\n/g, "\n")).toContain(
+      '{!isHtmlFullscreenActive && (\n          <div className="nav-toolbar">',
+    );
+    expect(appSource).toContain('"chat.delta"');
+  });
+
+  it("registers Windows default browser protocols and .pdf/.md file associations in osIntegration & installer", () => {
+    const osSource = fs.readFileSync(
+      path.resolve("electron/main/browser/osIntegration.ts"),
+      "utf8",
+    );
+    const setupSource = fs.readFileSync(path.resolve("installer/VizzardSetup.cs"), "utf8");
+    for (const ext of [".pdf", ".md", ".markdown", ".html", ".htm"]) {
+      expect(osSource).toContain(`"${ext}"`);
+      expect(setupSource).toContain(`"${ext}"`);
+    }
+    expect(osSource).toContain("Software\\\\Clients\\\\StartMenuInternet\\\\Vizzard\\\\Capabilities");
+    expect(setupSource).toContain("OpenWithProgids");
+    expect(setupSource).toContain("SupportedTypes");
   });
 });

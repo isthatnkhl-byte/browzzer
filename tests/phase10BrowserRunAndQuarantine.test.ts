@@ -26,8 +26,8 @@ import { ToolExecutor } from "../electron/main/agent/toolExecutor";
 
 describe("Phase 10.1 & 10.2 — Zero-Network, Zero-Codegen tab_run VM Sandbox & Hard Budgets", () => {
   it("exposes exact 22 frozen page methods and blocks eval, new Function, require, process, fetch, and WebSocket", async () => {
-    const prevSecret = process.env.BROWZZER_TEST_SECRET;
-    process.env.BROWZZER_TEST_SECRET = "TOP_SECRET_SHOULD_NOT_LEAK";
+    const prevSecret = process.env.VIZZARD_TEST_SECRET;
+    process.env.VIZZARD_TEST_SECRET = "TOP_SECRET_SHOULD_NOT_LEAK";
     try {
       const result = await runBrowserScript(
         `
@@ -93,8 +93,8 @@ describe("Phase 10.1 & 10.2 — Zero-Network, Zero-Codegen tab_run VM Sandbox & 
       expect(text).not.toContain("TOP_SECRET_SHOULD_NOT_LEAK");
       expect(BROWSER_RUN_PAGE_METHODS.length).toBe(22);
     } finally {
-      if (prevSecret === undefined) delete process.env.BROWZZER_TEST_SECRET;
-      else process.env.BROWZZER_TEST_SECRET = prevSecret;
+      if (prevSecret === undefined) delete process.env.VIZZARD_TEST_SECRET;
+      else process.env.VIZZARD_TEST_SECRET = prevSecret;
     }
   });
 
@@ -355,7 +355,7 @@ describe("Phase 10.4 — Event-Driven tab_wait & MOTW Download Quarantine", () =
     expect(waitUrl.matched).toBe("url");
 
     // 3. Download quarantine enforces 50 MiB cap, path-traversal guard, PDF sniffing & Zone.Identifier MOTW
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-quarantine-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-quarantine-"));
     try {
       const quarantine = new DownloadQuarantine(tmpDir, 4096);
       const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", "utf8");
@@ -472,7 +472,7 @@ describe("Phase 10.4 — Event-Driven tab_wait & MOTW Download Quarantine", () =
   });
 
   it("wires tab_download click -> will-download -> DownloadQuarantine, validates 302 redirects safely, and surfaces tab_run step failures", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p10-fix-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p10-fix-"));
     try {
       const quarantine = new DownloadQuarantine(tmpDir);
       const sessionEmitter = new EventEmitter();
@@ -529,7 +529,7 @@ describe("Phase 10.4 — Event-Driven tab_wait & MOTW Download Quarantine", () =
             };
             sessionEmitter.emit("will-download", {}, item, mockWc);
             expect(chosenSavePath).not.toBe("");
-            expect((item as { __bwzQuarantineClaimed?: boolean }).__bwzQuarantineClaimed).toBe(true);
+            expect((item as { __vzQuarantineClaimed?: boolean }).__vzQuarantineClaimed).toBe(true);
             await fsp.writeFile(chosenSavePath, itemPayload);
             setTimeout(() => itemEmitter.emit("done", {}, "completed"), 15);
             return { success: true, message: "Clicked @e4" };

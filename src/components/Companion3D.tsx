@@ -150,7 +150,7 @@ export const Companion3D: React.FC<Companion3DProps> = React.memo(
     const fallbackNode = (
       <div
         className={`companion-3d-fallback ${className}`.trim()}
-        aria-label={label || 'Browzzer 3D Companion'}
+        aria-label={label || 'Vizzard 3D Companion'}
         onClick={onAvatarClick}
       >
         <span className="companion-3d-fallback-mark" />
@@ -166,7 +166,7 @@ export const Companion3D: React.FC<Companion3DProps> = React.memo(
         <canvas
           ref={canvasRef}
           className={`companion-3d-canvas ${interactive ? 'is-interactive' : ''} ${className}`.trim()}
-          aria-label={label || 'Browzzer 3D Companion'}
+          aria-label={label || 'Vizzard 3D Companion'}
           onPointerEnter={interactive ? () => handleRef.current?.setHover(true) : undefined}
           onPointerLeave={
             interactive

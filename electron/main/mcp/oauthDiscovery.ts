@@ -52,7 +52,7 @@ function createProvider(
   return {
     redirectUrl: state.redirectUri,
     clientMetadata: {
-      client_name: "Browzzer",
+      client_name: "Vizzard",
       redirect_uris: [state.redirectUri],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -189,12 +189,12 @@ async function bindCallbackListener(
           crypto.timingSafeEqual(Buffer.from(expectedState), Buffer.from(receivedState));
         if (!stateMatches) {
           res.writeHead(400, { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" });
-          res.end("Authorization state did not match. Return to Browzzer and try again.");
+          res.end("Authorization state did not match. Return to Vizzard and try again.");
           return;
         }
         if (providerError) {
           res.writeHead(400, { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" });
-          res.end("The MCP service did not authorize this connection. Return to Browzzer.");
+          res.end("The MCP service did not authorize this connection. Return to Vizzard.");
           settleReject?.(new Error(`MCP authorization was declined (${providerError.slice(0, 120)}).`));
           return;
         }
@@ -212,7 +212,7 @@ async function bindCallbackListener(
           "Referrer-Policy": "no-referrer",
         });
         res.end(
-          `<!doctype html><html><head><meta charset="utf-8"><title>Connected to Browzzer</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111216;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif}.card{padding:28px 32px;border:1px solid #262932;border-radius:14px;background:#17191f;max-width:420px;text-align:center}h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#9ca3af;margin:0}</style></head><body><div class="card"><h1>Connected to Browzzer</h1><p>Sign-in succeeded. You can close this window and return to Browzzer.</p></div><script>try{window.close()}catch{}</script></body></html>`,
+          `<!doctype html><html><head><meta charset="utf-8"><title>Connected to Vizzard</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111216;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif}.card{padding:28px 32px;border:1px solid #262932;border-radius:14px;background:#17191f;max-width:420px;text-align:center}h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#9ca3af;margin:0}</style></head><body><div class="card"><h1>Connected to Vizzard</h1><p>Sign-in succeeded. You can close this window and return to Vizzard.</p></div><script>try{window.close()}catch{}</script></body></html>`,
         );
         settleResolve?.({ code, state: receivedState });
       });
@@ -360,7 +360,7 @@ export async function beginMcpOAuth(
     try {
       await options.openAuthorizationUrl(authorizationUrl.href, callbackController.signal);
     } catch (openErr) {
-      const msg = openErr instanceof Error && openErr.message ? openErr.message : "Browzzer could not open the MCP sign-in page.";
+      const msg = openErr instanceof Error && openErr.message ? openErr.message : "Vizzard could not open the MCP sign-in page.";
       callbackController.abort(new Error(msg));
       await pendingCode.catch(() => {});
       throw new Error(msg);

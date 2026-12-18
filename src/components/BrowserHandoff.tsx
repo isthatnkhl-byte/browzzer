@@ -48,7 +48,7 @@ export const BrowserHandoff: React.FC<BrowserHandoffProps> = ({
   onAbort,
   onSavableLogin,
 }) => {
-  const api = window.browzzerAPI;
+  const api = window.vizzardAPI;
   const screenRef = useRef<HTMLDivElement>(null);
   const pendingRef = useRef<BrowserHandoffInput[]>([]);
   const sendingRef = useRef<Promise<void> | null>(null);

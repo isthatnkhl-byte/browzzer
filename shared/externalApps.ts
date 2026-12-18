@@ -21,8 +21,8 @@ export const EXTERNAL_APP_CATEGORIES: ExternalAppCategoryMeta[] = [
 ];
 
 /**
- * How Browzzer connects to this external app with minimal user steps:
- * - `oauth_direct`: Click '+' -> launches OAuth sign-in directly inside Browzzer -> connected.
+ * How Vizzard connects to this external app with minimal user steps:
+ * - `oauth_direct`: Click '+' -> launches OAuth sign-in directly inside Vizzard -> connected.
  * - `oauth_or_token`: Supports direct OAuth sign-in OR 1-paste API key / PAT.
  * - `bearer_token`: Single API key / token paste with direct link to token settings.
  * - `stdio_preset`: One-step local MCP preset (`npx`) with guided credential inputs.
@@ -465,7 +465,7 @@ export const EXTERNAL_APPS_CATALOG: ExternalAppDefinition[] = [
     endpoint: "https://api.githubcopilot.com/mcp/",
     supportsDcr: false,
     docsUrl: "https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp",
-    tokenPageUrl: "https://github.com/settings/tokens/new?description=Browzzer+MCP&scopes=repo,read:user",
+    tokenPageUrl: "https://github.com/settings/tokens/new?description=Vizzard+MCP&scopes=repo,read:user",
     tokenLabel: "GitHub Personal Access Token (recommended)",
     tokenPlaceholder: "ghp_... or github_pat_...",
     setupHint: "Create or paste a GitHub Personal Access Token for instant 1-step connection.",
@@ -633,7 +633,7 @@ export const EXTERNAL_APPS_CATALOG: ExternalAppDefinition[] = [
     docsUrl: "https://docs.n8n.io/advanced-ai/accessing-n8n-mcp-server/",
     tokenPageUrl: "http://localhost:5678/settings/mcp",
     tokenLabel: "n8n MCP Access Token",
-    setupHint: "Browzzer automatically checks if n8n is running locally on port 5678. Use OAuth or paste your n8n MCP token.",
+    setupHint: "Vizzard automatically checks if n8n is running locally on port 5678. Use OAuth or paste your n8n MCP token.",
     prompts: [
       "List active workflows exposed on my n8n instance",
       "Trigger the lead-enrichment workflow for the domain open in this tab",

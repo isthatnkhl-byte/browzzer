@@ -343,7 +343,7 @@ export class McpManager implements McpIntegrationPort {
   private vault(): VaultPort & Required<Pick<VaultPort, "listMcpConnections" | "saveMcpConnection" | "deleteMcpConnection">> {
     const vault = this.getVault();
     if (!vault.listMcpConnections || !vault.saveMcpConnection || !vault.deleteMcpConnection) {
-      throw new Error("Secure MCP connection storage is unavailable in this Browzzer instance.");
+      throw new Error("Secure MCP connection storage is unavailable in this Vizzard instance.");
     }
     return vault as VaultPort & Required<Pick<VaultPort, "listMcpConnections" | "saveMcpConnection" | "deleteMcpConnection">>;
   }
@@ -589,7 +589,7 @@ export class McpManager implements McpIntegrationPort {
           if (serialized.length > 160_000) {
             return {
               truncated: true,
-              excerpt: `${serialized.slice(0, 160_000)}\n[Remote MCP result truncated by Browzzer.]`,
+              excerpt: `${serialized.slice(0, 160_000)}\n[Remote MCP result truncated by Vizzard.]`,
             };
           }
           return JSON.parse(serialized) as unknown;
@@ -755,7 +755,7 @@ export class McpManager implements McpIntegrationPort {
       transport.stderr?.on("data", (chunk: Buffer | string) => {
         stderrTail = `${stderrTail}${chunk.toString()}`.slice(-1_500);
       });
-      const client = new Client({ name: "Browzzer", version: "1.4.7" });
+      const client = new Client({ name: "Vizzard", version: "1.4.7" });
       try {
         await client.connect(transport, { timeout: TOOL_TIMEOUT_MS });
       } catch (error) {
@@ -823,7 +823,7 @@ export class McpManager implements McpIntegrationPort {
     const headers: Record<string, string> = authorization ? { Authorization: authorization } : {};
     const fetchFn = this.fetchFn as unknown as typeof fetch;
     const endpoint = new URL(connection.endpoint);
-    let client = new Client({ name: "Browzzer", version: "1.4.7" });
+    let client = new Client({ name: "Vizzard", version: "1.4.7" });
     let transportKind: RuntimeConnection["transportKind"] = "streamable-http";
     try {
       await client.connect(
@@ -841,7 +841,7 @@ export class McpManager implements McpIntegrationPort {
         throw new Error(`Could not connect to MCP service: ${sanitizedError(error, [secret])}`);
       }
       await client.close().catch(() => {});
-      client = new Client({ name: "Browzzer", version: "1.4.7" });
+      client = new Client({ name: "Vizzard", version: "1.4.7" });
       try {
         await client.connect(
           new SSEClientTransport(endpoint, {

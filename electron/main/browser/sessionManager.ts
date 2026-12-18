@@ -156,7 +156,7 @@ export function getWorkspaceSession(workspaceId: string): Session {
   return session.fromPartition(`persist:ws-${workspaceId}`);
 }
 
-let activeIncognitoPartition = `browzzer-incognito-${Date.now()}-init`;
+let activeIncognitoPartition = `vizzard-incognito-${Date.now()}-init`;
 
 /** Ephemeral in-memory Chromium session partition (no `persist:` => zero disk cookies/cache/IndexedDB). */
 export function getIncognitoSession(): Session {
@@ -166,7 +166,7 @@ export function getIncognitoSession(): Session {
 /** Wipe all in-memory storage/cookies/cache/auth from the active Incognito partition and rotate partition ID. */
 export async function clearAndRotateIncognitoSession(): Promise<void> {
   const prev = session.fromPartition(activeIncognitoPartition);
-  activeIncognitoPartition = `browzzer-incognito-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  activeIncognitoPartition = `vizzard-incognito-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   await prev.clearStorageData().catch(() => {});
   await prev.clearCache().catch(() => {});
   await prev.clearAuthCache().catch(() => {});
@@ -480,7 +480,7 @@ export function ensureSessionHooks(
     const framePreloadPath = path.join(__dirname, "../../preload/webMcpFramePreload.js");
     if (typeof targetSession.registerPreloadScript === "function" && fs.existsSync(framePreloadPath)) {
       targetSession.registerPreloadScript({
-        id: "browzzer-webmcp-frame",
+        id: "vizzard-webmcp-frame",
         type: "frame",
         filePath: framePreloadPath,
         matches: ["http://*/*", "https://*/*"],
@@ -574,7 +574,7 @@ export function ensureSessionHooks(
     for (const headerKey of Object.keys(reqHeaders)) {
       const lower = headerKey.toLowerCase();
       const val = reqHeaders[headerKey];
-      if (lower === "user-agent" && typeof val === "string" && /Electron|Browzzer/i.test(val)) {
+      if (lower === "user-agent" && typeof val === "string" && /Electron|Vizzard/i.test(val)) {
         mutated ??= { ...reqHeaders };
         mutated[headerKey] = opts.normalizeUserAgent(val);
       } else if (lower === "sec-ch-ua" && typeof val === "string") {

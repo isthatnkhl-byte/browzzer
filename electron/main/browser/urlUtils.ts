@@ -106,21 +106,21 @@ export function resolveUnreachableDomainSearchUrl(
 }
 
 const CHROME_INTERNAL_ROUTE_MAP: Record<string, string> = {
-  extensions: "browzzer://extensions",
-  settings: "browzzer://settings",
-  profile: "browzzer://profile",
-  history: "browzzer://history",
-  bookmarks: "browzzer://bookmarks",
-  downloads: "browzzer://downloads",
-  passwords: "browzzer://passwords",
-  apps: "browzzer://apps",
-  "external-apps": "browzzer://external-apps",
-  newtab: "browzzer://newtab",
+  extensions: "vizzard://extensions",
+  settings: "vizzard://settings",
+  profile: "vizzard://profile",
+  history: "vizzard://history",
+  bookmarks: "vizzard://bookmarks",
+  downloads: "vizzard://downloads",
+  passwords: "vizzard://passwords",
+  apps: "vizzard://apps",
+  "external-apps": "vizzard://external-apps",
+  newtab: "vizzard://newtab",
 };
 
 /**
  * Maps common `chrome://` internal URLs (e.g. `chrome://extensions`) to their
- * corresponding `browzzer://` internal page.
+ * corresponding `vizzard://` internal page.
  */
 export function mapChromeInternalUrl(rawUrl: string): string | null {
   const lower = rawUrl.trim().toLowerCase();
@@ -137,11 +137,11 @@ export function normalizeNavigationInput(
   engine: BrowserSettings["searchEngine"] = "google",
 ): string {
   const trimmed = rawInput.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-  if (!trimmed) return "browzzer://newtab";
+  if (!trimmed) return "vizzard://newtab";
   if (DANGEROUS_SCHEME_REGEX.test(trimmed)) {
     return "about:blank";
   }
-  if (trimmed.toLowerCase().startsWith("browzzer://")) {
+  if (trimmed.toLowerCase().startsWith("vizzard://")) {
     const qIdx = trimmed.search(/[?#]/);
     if (qIdx === -1) return trimmed.toLowerCase();
     return `${trimmed.slice(0, qIdx).toLowerCase()}${trimmed.slice(qIdx)}`;
@@ -191,22 +191,22 @@ export function normalizeNavigationInput(
 }
 
 const DEDICATED_INTERNAL_ROUTES = new Set([
-  "browzzer://profile",
-  "browzzer://settings",
-  "browzzer://history",
-  "browzzer://bookmarks",
-  "browzzer://downloads",
-  "browzzer://extensions",
-  "browzzer://apps",
-  "browzzer://external-apps",
-  "browzzer://browsetime",
-  "browzzer://passwords",
-  "browzzer://tools",
-  "browzzer://reader",
+  "vizzard://profile",
+  "vizzard://settings",
+  "vizzard://history",
+  "vizzard://bookmarks",
+  "vizzard://downloads",
+  "vizzard://extensions",
+  "vizzard://apps",
+  "vizzard://external-apps",
+  "vizzard://browsetime",
+  "vizzard://passwords",
+  "vizzard://tools",
+  "vizzard://reader",
 ]);
 
 /**
- * Returns true for dedicated Browzzer management pages (`settings`, `history`, etc.)
+ * Returns true for dedicated Vizzard management pages (`settings`, `history`, etc.)
  * that should open in their own tab rather than overwriting an active web tab.
  */
 export function isDedicatedInternalRoute(rawUrl: string): boolean {
@@ -218,7 +218,7 @@ const SAFE_NAVIGATION_SCHEMES = new Set([
   "http",
   "https",
   "about",
-  "browzzer",
+  "vizzard",
   "blob",
   "data",
   "file",
@@ -284,7 +284,7 @@ export function assertSafeUrlForLLM(
     if (
       parsed.protocol === "http:" ||
       parsed.protocol === "https:" ||
-      parsed.protocol === "browzzer:" ||
+      parsed.protocol === "vizzard:" ||
       parsed.protocol === "about:"
     ) {
       return { ok: true, normalized: parsed.toString() };

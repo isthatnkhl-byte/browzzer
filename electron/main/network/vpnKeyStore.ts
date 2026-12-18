@@ -33,7 +33,7 @@ export class VpnKeyStore {
 
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
-    this.filePath = path.join(dataDir, "browzzer-vpn-profiles.json");
+    this.filePath = path.join(dataDir, "vizzard-vpn-profiles.json");
     this.load();
   }
 

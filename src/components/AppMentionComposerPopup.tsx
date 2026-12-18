@@ -61,7 +61,7 @@ export function useConnectedMcpApps(): ConnectedAppSummary[] {
   const [apps, setApps] = useState<ConnectedAppSummary[]>([]);
 
   useEffect(() => {
-    const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+    const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
     if (!api) return;
     let cancelled = false;
     void api

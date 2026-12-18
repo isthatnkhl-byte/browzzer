@@ -97,7 +97,7 @@ const VERTEX_SHADER = `
     vEnergy = aEnergy;
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     float perspective = uCamDist / max(90.0, -mvPosition.z);
-    gl_PointSize = clamp(aSize * uPixelRatio * perspective * (0.98 + aEnergy * 0.48), 1.4, 24.0);
+    gl_PointSize = clamp(aSize * uPixelRatio * perspective * (0.42 + aEnergy * 0.28), 1.35, 9.5);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -113,26 +113,26 @@ const FRAGMENT_SHADER = `
     float d = length(uv);
     if (d > 0.5) discard;
 
-    float core = smoothstep(0.48, 0.12, d);
-    float hotCenter = smoothstep(0.26, 0.0, d);
+    float core = smoothstep(0.49, 0.08, d);
+    float hotCenter = smoothstep(0.24, 0.0, d);
     float luma = clamp(dot(vColor, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
-    float midRamp = smoothstep(0.12, 0.74, luma);
-    float whiteHot = pow(smoothstep(0.56, 0.96, luma), 1.3);
+    float midRamp = smoothstep(0.14, 0.78, luma);
+    float whiteHot = pow(smoothstep(0.62, 0.98, luma), 1.35);
 
     if (uIsLight > 0.5) {
-      vec3 deepInk = mix(uAccentColor * 0.55, uAccentColor * 0.2, midRamp);
-      vec3 edgeAccent = uAccentColor * 1.15;
+      vec3 deepInk = mix(uAccentColor * 0.52, uAccentColor * 0.18, midRamp);
+      vec3 edgeAccent = uAccentColor * 1.12;
       vec3 dotCol = mix(edgeAccent, deepInk, clamp(0.45 + 0.55 * midRamp, 0.0, 1.0));
-      vec3 glint = mix(dotCol, uAccentColor * 1.3 + vec3(0.18), hotCenter * (0.25 + vEnergy * 0.4));
-      float alpha = clamp((core * 0.9 + hotCenter * 0.35) * (0.88 + vEnergy * 0.14), 0.0, 1.0);
+      vec3 glint = mix(dotCol, uAccentColor * 1.28 + vec3(0.16), hotCenter * (0.22 + vEnergy * 0.38));
+      float alpha = clamp((core * 0.88 + hotCenter * 0.32) * (0.86 + vEnergy * 0.14), 0.0, 1.0);
       gl_FragColor = vec4(glint, alpha);
     } else {
-      vec3 shadowTint = uAccentColor * (0.26 + 0.92 * midRamp);
-      vec3 vividMid = max(shadowTint, uAccentColor * (0.85 + 0.5 * midRamp));
-      vec3 peakWhite = mix(uAccentColor, vec3(1.0, 1.0, 1.0), 0.9);
-      float highlightMix = clamp(whiteHot * 0.88 + hotCenter * (0.34 + vEnergy * 0.42), 0.0, 1.0);
+      vec3 shadowTint = uAccentColor * (0.36 + 0.72 * midRamp);
+      vec3 vividMid = mix(shadowTint, uAccentColor * 1.24, midRamp);
+      vec3 peakWhite = mix(uAccentColor, vec3(1.0, 1.0, 1.0), 0.72);
+      float highlightMix = clamp(whiteHot * 0.28 + hotCenter * (0.22 + vEnergy * 0.45), 0.0, 0.78);
       vec3 finalColor = mix(vividMid, peakWhite, highlightMix);
-      float alpha = (core * 0.86 + hotCenter * 0.52) * (0.84 + 0.2 * midRamp + vEnergy * 0.24);
+      float alpha = (core * 0.62 + hotCenter * 0.34) * (0.68 + 0.18 * midRamp + vEnergy * 0.22);
       gl_FragColor = vec4(finalColor * alpha, alpha);
     }
   }
@@ -142,14 +142,98 @@ const FIELD_FOV_DEG = 38;
 const BLEED_X = 140;
 const BLEED_Y = 100;
 
+const ARCHED_GLYPHS: ReadonlyArray<{
+  char: string;
+  xFrac: number;
+  topFrac: number;
+  heightFrac: number;
+  weight: number;
+  widthScale: number;
+}> = [
+  { char: "V", xFrac: 0.084, topFrac: 0.07, heightFrac: 0.84, weight: 700, widthScale: 0.84 },
+  { char: "I", xFrac: 0.196, topFrac: 0.085, heightFrac: 0.68, weight: 700, widthScale: 0.8 },
+  { char: "Z", xFrac: 0.33, topFrac: 0.1, heightFrac: 0.44, weight: 600, widthScale: 0.82 },
+  { char: "Z", xFrac: 0.482, topFrac: 0.105, heightFrac: 0.39, weight: 600, widthScale: 0.82 },
+  { char: "A", xFrac: 0.634, topFrac: 0.1, heightFrac: 0.44, weight: 600, widthScale: 0.84 },
+  { char: "R", xFrac: 0.782, topFrac: 0.085, heightFrac: 0.68, weight: 700, widthScale: 0.82 },
+  { char: "D", xFrac: 0.916, topFrac: 0.07, heightFrac: 0.84, weight: 700, widthScale: 0.84 },
+];
+
+/**
+ * Computes the vertical arch profile (`heightFraction`) across [0..1] for VIZZARD
+ * where outer V/I and R/D sweep taller downward around a curved center hollow under ZZA.
+ */
+export function computeArchedLetterHeightFrac(xFrac: number): number {
+  const distFromCenter = Math.min(1, Math.abs(xFrac - 0.5) * 2);
+  const eased = Math.pow(distFromCenter, 1.85);
+  return 0.39 + eased * 0.45;
+}
+
+/**
+ * Rasterizes the sculptural arched "VIZZARD" wordmark onto an offscreen canvas so outer
+ * V/I and R/D form curved pillars framing a center hollow arch beneath ZZA with zero inter-glyph bleed.
+ */
+export function renderArchedWordmarkCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): void {
+  ctx.clearRect(0, 0, width, height);
+  const fontFamily = '"Inter", "Space Grotesk", "Segoe UI", system-ui, sans-serif';
+
+  for (const g of ARCHED_GLYPHS) {
+    const cx = g.xFrac * width;
+    const topY = g.topFrac * height;
+    const targetH = g.heightFrac * height;
+
+    // Draw each glyph crisp without blur/stroke halo so counters (A, R, D) stay completely open.
+    const tmp = document.createElement("canvas");
+    tmp.width = 220;
+    tmp.height = 220;
+    const tctx = tmp.getContext("2d");
+    if (!tctx) continue;
+
+    tctx.font = `${g.weight} 152px ${fontFamily}`;
+    tctx.textAlign = "center";
+    tctx.textBaseline = "alphabetic";
+    const metrics = tctx.measureText(g.char);
+    const ascent = metrics.actualBoundingBoxAscent || 114;
+    const descent = metrics.actualBoundingBoxDescent || 4;
+    const inkH = Math.max(1, ascent + descent);
+    const inkW = Math.max(24, metrics.width);
+
+    const yBase = 24 + ascent;
+    const grad = tctx.createLinearGradient(110 - inkW * 0.35, 24, 110 + inkW * 0.35, yBase + descent);
+    grad.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+    grad.addColorStop(0.55, "rgba(180, 212, 255, 0.88)");
+    grad.addColorStop(1, "rgba(116, 178, 224, 0.84)");
+
+    tctx.fillStyle = grad;
+    tctx.fillText(g.char, 110, yBase);
+
+    const drawW = (inkW / inkH) * targetH * g.widthScale;
+    ctx.drawImage(
+      tmp,
+      110 - inkW * 0.52,
+      23,
+      inkW * 1.04,
+      inkH + 2,
+      cx - drawW * 0.52,
+      topY,
+      drawW * 1.04,
+      targetH,
+    );
+  }
+}
+
 export const ParticleWordmark: React.FC<{
-  src: string;
+  src?: string;
   alt?: string;
   accentHex?: string;
   theme?: "dark" | "light";
 }> = ({
-  src,
-  alt = "Browzzer",
+  src = "",
+  alt = "Vizzard",
   accentHex = "#10b981",
   theme = "dark"
 }) => {
@@ -341,23 +425,20 @@ export const ParticleWordmark: React.FC<{
       resizeObserver.observe(wrap);
     }
 
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-
-    const initParticlesFromImage = () => {
+    const initParticlesFromArchedWordmark = () => {
       if (cancelled || !renderer || initializedParticles) return;
       initializedParticles = true;
-      const sampleW = 360;
-      const sampleH = Math.max(48, Math.round((img.height / Math.max(1, img.width)) * sampleW));
+      const sampleW = 920;
+      const sampleH = 280;
       const off = document.createElement("canvas");
       off.width = sampleW;
       off.height = sampleH;
       const octx = off.getContext("2d");
       if (!octx) return;
 
-      octx.drawImage(img, 0, 0, sampleW, sampleH);
+      renderArchedWordmarkCanvas(octx, sampleW, sampleH);
       const imageData = octx.getImageData(0, 0, sampleW, sampleH);
-      const sampled = sampleParticlesFromRgba(imageData.data, sampleW, sampleH, 7800);
+      const sampled = sampleParticlesFromRgba(imageData.data, sampleW, sampleH, 4800);
       if (sampled.length === 0) return;
 
       count = sampled.length;
@@ -576,11 +657,7 @@ export const ParticleWordmark: React.FC<{
       }
     };
 
-    img.onload = initParticlesFromImage;
-    img.src = src;
-    if (img.complete && img.naturalWidth > 0) {
-      initParticlesFromImage();
-    }
+    initParticlesFromArchedWordmark();
 
     return () => {
       cancelled = true;
@@ -603,14 +680,41 @@ export const ParticleWordmark: React.FC<{
     };
   }, [src]);
 
+  const fallbackSvg = (
+    <svg
+      viewBox="0 0 920 280"
+      className={webglReady ? "uxp-logo-img uxp-logo-img-hidden" : "uxp-logo-img"}
+      role="img"
+      aria-label={alt}
+    >
+      <defs>
+        <linearGradient id="vz-arch-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="var(--accent-secondary)" />
+          <stop offset="55%" stopColor="var(--accent)" />
+          <stop offset="100%" stopColor="var(--uxp-text)" stopOpacity="0.92" />
+        </linearGradient>
+      </defs>
+      {ARCHED_GLYPHS.map((g, idx) => (
+        <text
+          key={`${g.char}-${idx}`}
+          x={g.xFrac * 920}
+          y={g.topFrac * 280 + 185 * (g.heightFrac / 0.85)}
+          textAnchor="middle"
+          fill="url(#vz-arch-grad)"
+          fontFamily='"Space Grotesk", "Montserrat", "Segoe UI", system-ui, sans-serif'
+          fontWeight={g.weight}
+          fontSize="168"
+          transform={`translate(${g.xFrac * 920}, ${g.topFrac * 280}) scale(${g.widthScale}, ${g.heightFrac / 0.85}) translate(${-g.xFrac * 920}, ${-g.topFrac * 280})`}
+        >
+          {g.char}
+        </text>
+      ))}
+    </svg>
+  );
+
   return (
-    <div ref={wrapRef} className="uxp-logo-wrap uxp-particle-logo">
-      <img
-        src={src}
-        alt={alt}
-        className={webglReady ? "uxp-logo-img uxp-logo-img-hidden" : "uxp-logo-img"}
-        draggable={false}
-      />
+    <div ref={wrapRef} className="uxp-logo-wrap uxp-particle-logo" data-src={src ? "configured" : "procedural"}>
+      {fallbackSvg}
       <div ref={hostRef} className="uxp-particle-canvas" aria-hidden="true" />
     </div>
   );

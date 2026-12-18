@@ -11,7 +11,7 @@ import {
 
 describe("Mechanical Keyboard Sounds & Focus Mode Settings", () => {
   it("enables mechanicalKeySounds by default and persists toggle in AppStore", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-keysound-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-keysound-"));
     try {
       const store = new AppStore(tmpDir);
       expect(store.getSettings().mechanicalKeySounds).toBe(true);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { WorkflowScriptsStore } from "../electron/main/agent/workflowScripts";
 import { AgentRateLimiter } from "../electron/main/agent/rateLimiter";
 import { ToolExecutor } from "../electron/main/agent/toolExecutor";
@@ -21,7 +21,7 @@ import {
 function makeMinimalSettings(): BrowserSettings {
   return {
     searchEngine: "google",
-    homeUrl: "browzzer://home",
+    homeUrl: "vizzard://home",
     theme: "dark",
     ai: {
       provider: "gemini",
@@ -59,7 +59,7 @@ describe("Post-completion Trace Collapse, Learned Scripts, Horizontal Scroll & S
   });
 
   it("persists reusable quiz/workflow scripts in SQLite learned_skills and tracks outcome stats", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       const store = new WorkflowScriptsStore({ database: db });
       const saved = store.saveScript({

@@ -11,8 +11,8 @@ import type { AgentRateLimiter } from "../electron/main/agent/rateLimiter";
 import type { ToolExecutor } from "../electron/main/agent/toolExecutor";
 import { summarizeDocumentWithAi } from "../electron/main/browser/documentStudio";
 import type { TabPoolManager } from "../electron/main/browser/tabManager";
-import { createBrowzzerApplication } from "../electron/main/composition";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { createVizzardApplication } from "../electron/main/composition";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { createSqliteModelTraces } from "../electron/main/storage/traces";
 
 interface MockRequest {
@@ -257,13 +257,13 @@ afterAll(async () => {
 
 describe("Cross-Phase Architecture & Runtime Wiring", () => {
   it("wires SQLite model_call_traces by default in composition and supports 14-day retention pruning", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-traces-comp-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-traces-comp-"));
     try {
-      const app = createBrowzzerApplication({ dataDir: tmpDir, ephemeral: true });
+      const app = createVizzardApplication({ dataDir: tmpDir, ephemeral: true });
       expect(app.traces).toBeDefined();
       expect(app.traces?.active()).toBe(true);
 
-      const db = openBrowzzerDatabase({ inMemory: true });
+      const db = openVizzardDatabase({ inMemory: true });
       const traces = createSqliteModelTraces({ database: db, retentionDays: 14 });
       const recentId = "trace-recent-1";
       const oldId = "trace-expired-1";
@@ -329,9 +329,9 @@ describe("Cross-Phase Architecture & Runtime Wiring", () => {
   });
 
   it("persists AiAgentLoop chat to SQLite FTS5, enforces CoordinatorHandoffGuard, appends localResultTimes, and supports 14+ steps", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const traces = createSqliteModelTraces({ database: db });
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-loop-"));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-loop-"));
     const states: string[] = [];
 
     const executeSpy = vi.fn(async (req: { name: string; input: Record<string, unknown> }) => {
@@ -412,8 +412,8 @@ describe("Cross-Phase Architecture & Runtime Wiring", () => {
   });
 
   it("triggers automatic scratch compaction when token usage crosses reserve threshold / stopReason length", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-compact-"));
+    const db = openVizzardDatabase({ inMemory: true });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-compact-"));
     const loop = new AiAgentLoop({
       tabPool: {
         getActiveTabId: () => null,
@@ -502,7 +502,7 @@ describe("Cross-Phase Architecture & Runtime Wiring", () => {
   });
 
   it("Quantitative Cross-Phase Benchmark: 1,000x localResultTimes & 500x SQLite ModelTrace writes", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const traces = createSqliteModelTraces({ database: db });
     const jsonSample = JSON.stringify({
       createdAt: "2026-07-01T08:15:00Z",

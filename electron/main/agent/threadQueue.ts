@@ -14,7 +14,7 @@ import {
   type CoalescedTurnBatch,
   type TurnLeaseHandle,
 } from "../ports/locks";
-import type { BrowzzerDatabasePort, DatabaseClientPort } from "../ports/storage";
+import type { VizzardDatabasePort, DatabaseClientPort } from "../ports/storage";
 import { afterCommit } from "../storage/transaction";
 import {
   abortTurns,
@@ -200,7 +200,7 @@ export function formatSteeredInstruction(
 }
 
 export interface ThreadQueueOptions {
-  database: BrowzzerDatabasePort;
+  database: VizzardDatabasePort;
   ownerId?: string;
   burstCoalesceMs?: number;
   leaseMs?: number;
@@ -236,7 +236,7 @@ export type ThreadSubmissionResult =
     };
 
 export class ThreadQueue {
-  private readonly db: BrowzzerDatabasePort;
+  private readonly db: VizzardDatabasePort;
   private readonly ownerId: string;
   private readonly burstCoalesceMs: number;
   private readonly leaseMs: number;

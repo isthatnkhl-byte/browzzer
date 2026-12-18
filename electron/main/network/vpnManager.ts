@@ -176,7 +176,7 @@ export function sweepStaleVpnRuntimeDirs(baseTmpDir = os.tmpdir()): number {
   try {
     for (const entry of fs.readdirSync(baseTmpDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const m = entry.name.match(/^browzzer-vpn-(\d+)-/);
+      const m = entry.name.match(/^vizzard-vpn-(\d+)-/);
       if (!m) continue;
       const ownerPid = Number(m[1]);
       if (isProcessAlive(ownerPid)) continue;
@@ -448,9 +448,9 @@ export class VpnManager {
 
     const socksPort = await allocateLoopbackPort();
     const controlPort = opts.mode === "tor" ? await allocateLoopbackPort() : undefined;
-    const socksUsername = `bz_${crypto.randomBytes(6).toString("hex")}`;
+    const socksUsername = `vz_${crypto.randomBytes(6).toString("hex")}`;
     const socksPassword = crypto.randomBytes(16).toString("hex");
-    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), `browzzer-vpn-${process.pid}-`));
+    const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), `vizzard-vpn-${process.pid}-`));
 
     this.proxyAuth.register({
       port: socksPort,

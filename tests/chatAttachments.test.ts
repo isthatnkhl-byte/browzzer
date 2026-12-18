@@ -61,7 +61,7 @@ function buildStoredAndDeflatedZip(
 
 describe("Chat Attachment Ingestion (Files, Images, Folders, ZIPs)", () => {
   it("ingests files, images, folders, and ZIP archives safely and formats prompt XML", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bwz-att-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vz-att-"));
     try {
       const subDir = path.join(tmpDir, "project");
       fs.mkdirSync(subDir, { recursive: true });

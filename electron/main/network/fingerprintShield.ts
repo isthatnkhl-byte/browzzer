@@ -128,8 +128,8 @@ export function buildFingerprintShieldScript(profile: FingerprintProfile): strin
 
   return `(() => {
   try {
-    if (window.__bwzFpShieldApplied) return;
-    Object.defineProperty(window, "__bwzFpShieldApplied", { value: true, enumerable: false, configurable: false });
+    if (window.__vzFpShieldApplied) return;
+    Object.defineProperty(window, "__vzFpShieldApplied", { value: true, enumerable: false, configurable: false });
     const C = ${cfg};
     const defineProp = (obj, prop, getter) => {
       if (!obj) return;

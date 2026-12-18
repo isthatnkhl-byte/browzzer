@@ -4,14 +4,14 @@ import { execFileSync } from "node:child_process";
 
 const rootDir = process.cwd();
 const releaseDir = path.join(rootDir, "release");
-const appDir = path.join(releaseDir, "Browzzer-win32-x64");
-const zipPath = path.join(releaseDir, "Browzzer-win32-x64.zip");
-const setupCs = path.join(rootDir, "installer", "BrowzzerSetup.cs");
-const setupOut = path.join(releaseDir, "BrowzzerSetup.exe");
-const iconPath = path.join(rootDir, "assets", "browzzer.ico");
+const appDir = path.join(releaseDir, "Vizzard-win32-x64");
+const zipPath = path.join(releaseDir, "Vizzard-win32-x64.zip");
+const setupCs = path.join(rootDir, "installer", "VizzardSetup.cs");
+const setupOut = path.join(releaseDir, "VizzardSetup.exe");
+const iconPath = path.join(rootDir, "assets", "vizzard.ico");
 
-if (!fs.existsSync(appDir) || !fs.existsSync(path.join(appDir, "Browzzer.exe"))) {
-  console.error("Missing release/Browzzer-win32-x64/Browzzer.exe. Run `npm run package:exe` first.");
+if (!fs.existsSync(appDir) || !fs.existsSync(path.join(appDir, "Vizzard.exe"))) {
+  console.error("Missing release/Vizzard-win32-x64/Vizzard.exe. Run `npm run package:exe` first.");
   process.exit(1);
 }
 

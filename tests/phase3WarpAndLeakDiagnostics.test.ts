@@ -32,7 +32,7 @@ import { parseWireGuardConfig } from "../electron/main/network/wireguardParser";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p3-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p3-test-"));
   tempDirs.push(dir);
   return dir;
 }

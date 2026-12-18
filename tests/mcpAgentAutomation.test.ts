@@ -11,7 +11,7 @@ import type { BrowserSettings } from "../shared/types";
 function makeTestSettings(overrides?: Partial<BrowserSettings["ai"]>): BrowserSettings {
   return {
     searchEngine: "google",
-    homeUrl: "browzzer://home",
+    homeUrl: "vizzard://home",
     theme: "dark",
     adblockEnabled: true,
     httpsOnlyMode: false,
@@ -148,7 +148,7 @@ describe("Agent Automation with External MCP & CLI Tool Loop", () => {
   it("parseCliToolCallsFromText allows dynamic mcp__* calls when external_mcp_call is enabled", () => {
     const allowed = new Set(["tab_open", "external_mcp_call"]);
     const parsed = parseCliToolCallsFromText(
-      `Checking mail now.\n\`\`\`browzzer_tool_call\n{"name":"mcp__github__list_issues","input":{"repo":"owner/repo"}}\n\`\`\``,
+      `Checking mail now.\n\`\`\`vizzard_tool_call\n{"name":"mcp__github__list_issues","input":{"repo":"owner/repo"}}\n\`\`\``,
       allowed,
     );
     expect(parsed.cleanText).toBe("Checking mail now.");
@@ -275,7 +275,7 @@ describe("Agent Automation with External MCP & CLI Tool Loop", () => {
     expect(loop.getState().messages.at(-1)?.text).toContain("Flight confirmation");
   });
 
-  it("AiAgentLoop runs custom-cli provider through runToolLoop with real subprocess execution of browzzer_tool_call and MCP tools", async () => {
+  it("AiAgentLoop runs custom-cli provider through runToolLoop with real subprocess execution of vizzard_tool_call and MCP tools", async () => {
     const rateLimiter = new AgentRateLimiter({ consumeRateAlerts: () => [] } as never);
     const userRequests = new UserRequestsManager(rateLimiter, () => {});
     const tabPool = {
@@ -306,7 +306,7 @@ describe("Agent Automation with External MCP & CLI Tool Loop", () => {
     const fs = await import("node:fs");
     const os = await import("node:os");
     const path = await import("node:path");
-    const scriptPath = path.join(os.tmpdir(), `bwz-cli-mcp-loop-${Date.now()}.cjs`);
+    const scriptPath = path.join(os.tmpdir(), `vz-cli-mcp-loop-${Date.now()}.cjs`);
     fs.writeFileSync(
       scriptPath,
       [
@@ -314,10 +314,10 @@ describe("Agent Automation with External MCP & CLI Tool Loop", () => {
         "process.stdin.setEncoding('utf8');",
         "process.stdin.on('data', (c) => (data += c));",
         "process.stdin.on('end', () => {",
-        "  if (data.includes('<browzzer_tool_result tool_call_id=')) {",
+        "  if (data.includes('<vizzard_tool_result tool_call_id=')) {",
         "    process.stdout.write('You have 3 unread items.');",
         "  } else {",
-        "    process.stdout.write('Checking inbox...\\n```browzzer_tool_call\\n{\"name\":\"mcp__inbox__unread_count\",\"input\":{}}\\n```\\n');",
+        "    process.stdout.write('Checking inbox...\\n```vizzard_tool_call\\n{\"name\":\"mcp__inbox__unread_count\",\"input\":{}}\\n```\\n');",
         "  }",
         "});",
       ].join("\n"),
@@ -331,8 +331,8 @@ describe("Agent Automation with External MCP & CLI Tool Loop", () => {
     // Spawn node with script path cleanly via a temp .cmd wrapper on Windows or .sh elsewhere
     const wrapperPath =
       process.platform === "win32"
-        ? path.join(os.tmpdir(), `bwz-cli-mcp-loop-${Date.now()}.cmd`)
-        : path.join(os.tmpdir(), `bwz-cli-mcp-loop-${Date.now()}.sh`);
+        ? path.join(os.tmpdir(), `vz-cli-mcp-loop-${Date.now()}.cmd`)
+        : path.join(os.tmpdir(), `vz-cli-mcp-loop-${Date.now()}.sh`);
     if (process.platform === "win32") {
       fs.writeFileSync(wrapperPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
     } else {

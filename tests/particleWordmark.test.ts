@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { sampleParticlesFromRgba } from "../src/components/ParticleWordmark";
+import {
+  computeArchedLetterHeightFrac,
+  sampleParticlesFromRgba,
+} from "../src/components/ParticleWordmark";
 
 describe("ParticleWordmark depth particle sampling", () => {
   it("extracts luminous non-transparent pixels with depth factors and normalized coordinates", () => {
@@ -59,5 +62,12 @@ describe("ParticleWordmark depth particle sampling", () => {
   it("returns empty array for invalid or empty buffers", () => {
     expect(sampleParticlesFromRgba(new Uint8ClampedArray(0), 0, 0)).toEqual([]);
     expect(sampleParticlesFromRgba(new Uint8ClampedArray(16), 2, 2)).toEqual([]);
+  });
+
+  it("shapes VIZZARD outer pillars taller than the center arch hollow", () => {
+    expect(computeArchedLetterHeightFrac(0.08)).toBeGreaterThan(computeArchedLetterHeightFrac(0.5));
+    expect(computeArchedLetterHeightFrac(0.92)).toBeGreaterThan(computeArchedLetterHeightFrac(0.5));
+    expect(computeArchedLetterHeightFrac(0.22)).toBeGreaterThan(computeArchedLetterHeightFrac(0.5));
+    expect(computeArchedLetterHeightFrac(0.78)).toBeGreaterThan(computeArchedLetterHeightFrac(0.5));
   });
 });

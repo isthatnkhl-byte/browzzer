@@ -30,7 +30,7 @@ const WORKSPACE_CACHE_SUBDIRS = [
 
 const PROFILE_EXCLUDE_NAMES = new Set([
   "Partitions",
-  "browzzer-data",
+  "vizzard-data",
   ...TOP_LEVEL_CACHE_DIRS,
 ]);
 
@@ -63,7 +63,7 @@ export function computePathSizeBytes(targetPath: string): number {
   }
 }
 
-export function inspectBrowzzerDiskUsage(opts: {
+export function inspectVizzardDiskUsage(opts: {
   userDataDir: string;
   dataDir: string;
   workspaces: Workspace[];
@@ -139,9 +139,9 @@ export function inspectBrowzzerDiskUsage(opts: {
     // Ignore unreadable Partitions root
   }
 
-  // 3. Browzzer core JSON state, password vault, adblock engine, and root Chromium profile data
-  const appStateBytes = computePathSizeBytes(path.join(dataDir, "browzzer-app-state.json"));
-  const vaultBytes = computePathSizeBytes(path.join(dataDir, "browzzer-vault.json"));
+  // 3. Vizzard core JSON state, password vault, adblock engine, and root Chromium profile data
+  const appStateBytes = computePathSizeBytes(path.join(dataDir, "vizzard-app-state.json"));
+  const vaultBytes = computePathSizeBytes(path.join(dataDir, "vizzard-vault.json"));
   const totalDataDirBytes = computePathSizeBytes(dataDir);
   const otherDataDirBytes = Math.max(0, totalDataDirBytes - appStateBytes - vaultBytes);
 
@@ -161,7 +161,7 @@ export function inspectBrowzzerDiskUsage(opts: {
     id: "profile:state",
     label: "History, Bookmarks & Workspaces DB",
     category: "profile",
-    path: path.join(dataDir, "browzzer-app-state.json"),
+    path: path.join(dataDir, "vizzard-app-state.json"),
     bytes: appStateBytes,
     description: "Visited URLs, saved bookmarks, browse time, and settings",
   });
@@ -169,7 +169,7 @@ export function inspectBrowzzerDiskUsage(opts: {
     id: "profile:vault",
     label: "Encrypted Password & 2FA Vault",
     category: "profile",
-    path: path.join(dataDir, "browzzer-vault.json"),
+    path: path.join(dataDir, "vizzard-vault.json"),
     bytes: vaultBytes,
     description: "OS-keychain encrypted credentials & TOTP secrets",
   });
@@ -227,7 +227,7 @@ function emptyDirectoryContentsSafely(dirPath: string): void {
   }
 }
 
-export async function freeBrowzzerStorage(opts: {
+export async function freeVizzardStorage(opts: {
   userDataDir: string;
   dataDir: string;
   workspaces: Workspace[];
@@ -236,7 +236,7 @@ export async function freeBrowzzerStorage(opts: {
   workspaceIds?: string[];
   clearWorkspaceStorageFn?: (workspaceId: string) => Promise<void>;
 }): Promise<FreeDiskStorageResult> {
-  const before = inspectBrowzzerDiskUsage({
+  const before = inspectVizzardDiskUsage({
     userDataDir: opts.userDataDir,
     dataDir: opts.dataDir,
     workspaces: opts.workspaces,
@@ -267,7 +267,7 @@ export async function freeBrowzzerStorage(opts: {
     }
   }
 
-  const after = inspectBrowzzerDiskUsage({
+  const after = inspectVizzardDiskUsage({
     userDataDir: opts.userDataDir,
     dataDir: opts.dataDir,
     workspaces: opts.workspaces,

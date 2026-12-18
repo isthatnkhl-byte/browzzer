@@ -53,7 +53,7 @@ const SOFTWARE_GL_FRAME_MS = 28;
 const POINTER_ACTIVE_WINDOW_MS = 1200;
 
 /**
- * Shared WebGLRenderer Pool for Browzzer 3D companions:
+ * Shared WebGLRenderer Pool for Vizzard 3D companions:
  * - Single shared WebGL context & grow-only FBO (up to 360px) using scissor/viewport blits
  * - Zero getBoundingClientRect() calls inside RAF
  * - Pauses completely when document.hidden or no stage is intersecting

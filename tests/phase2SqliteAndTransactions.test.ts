@@ -2,10 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createBrowzzerApplication } from "../electron/main/composition";
+import { createVizzardApplication } from "../electron/main/composition";
 import { IpcGatekeeper } from "../electron/main/ipc/ipcGatekeeper";
 import { AppStore, type SafeStorageLike } from "../electron/main/storage/appStore";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import {
   buildFtsMatchQuery,
   getMessagesAround,
@@ -39,8 +39,8 @@ function createFakeSafeStorage(): SafeStorageLike {
 
 describe("Phase 2: Embedded SQLite WAL, FTS5 Triggers & Migrations", () => {
   it("opens WAL + FTS5 + FK database with all 22+ core tables and triggers", () => {
-    const dir = makeTempDir("browzzer-p2-schema-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p2-schema-");
+    const db = openVizzardDatabase({ dataDir: dir });
     try {
       const stats = db.stats();
       expect(stats.walMode).toBe(true);
@@ -126,7 +126,7 @@ describe("Phase 2: Embedded SQLite WAL, FTS5 Triggers & Migrations", () => {
   });
 
   it("keeps messages_fts and memory_fts synchronized across insert, update, and delete triggers", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       db.primary.run(
         "INSERT INTO threads(id, owner_id, observer_session_id) VALUES ('th-1', 'owner-1', 'obs-1')",
@@ -177,7 +177,7 @@ describe("Phase 2: Embedded SQLite WAL, FTS5 Triggers & Migrations", () => {
 
 describe("Phase 2: Concurrent Transactions, controlDb & Savepoint Hook Isolation", () => {
   it("never fires afterCommit on rollback and isolates rolled-back nested savepoints", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const events: string[] = [];
 
     try {
@@ -229,8 +229,8 @@ describe("Phase 2: Concurrent Transactions, controlDb & Savepoint Hook Isolation
   });
 
   it("executes concurrent primary writes + controlDb cancellationTransactions with zero SQLITE_BUSY failures and honors AbortSignal", async () => {
-    const dir = makeTempDir("browzzer-p2-conc-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p2-conc-");
+    const db = openVizzardDatabase({ dataDir: dir });
 
     try {
       db.primary.run(
@@ -300,11 +300,11 @@ describe("Phase 2: Concurrent Transactions, controlDb & Savepoint Hook Isolation
 });
 
 describe("Phase 2: Lossless AppStore Legacy JSON Migration & Composition Integration", () => {
-  it("atomically imports browzzer-store.json into SQLite, writes .migrated.bak, preserves secrets, and supports FTS5 history search", () => {
-    const dir = makeTempDir("browzzer-p2-migrate-");
+  it("atomically imports vizzard-store.json into SQLite, writes .migrated.bak, preserves secrets, and supports FTS5 history search", () => {
+    const dir = makeTempDir("vizzard-p2-migrate-");
     const safeStorage = createFakeSafeStorage();
-    const legacyPath = path.join(dir, "browzzer-store.json");
-    const backupPath = path.join(dir, "browzzer-store.json.migrated.bak");
+    const legacyPath = path.join(dir, "vizzard-store.json");
+    const backupPath = path.join(dir, "vizzard-store.json.migrated.bak");
 
     fs.writeFileSync(
       legacyPath,
@@ -359,7 +359,7 @@ describe("Phase 2: Lossless AppStore Legacy JSON Migration & Composition Integra
       store1.close();
 
       // Raw DB row encrypts AI API key again (never stored plaintext on disk)
-      const inspectDb = openBrowzzerDatabase({ dataDir: dir });
+      const inspectDb = openVizzardDatabase({ dataDir: dir });
       const rawSettingsRow = inspectDb.primary.get<{ payload_json: string }>(
         "SELECT payload_json FROM browser_store_domains WHERE domain_key = 'settings'",
       );
@@ -379,10 +379,10 @@ describe("Phase 2: Lossless AppStore Legacy JSON Migration & Composition Integra
     }
   });
 
-  it("wires BrowzzerDatabasePort into createBrowzzerApplication health diagnostics and shutdown", async () => {
-    const dir = makeTempDir("browzzer-p2-comp-");
+  it("wires VizzardDatabasePort into createVizzardApplication health diagnostics and shutdown", async () => {
+    const dir = makeTempDir("vizzard-p2-comp-");
     try {
-      const app = createBrowzzerApplication({ dataDir: dir });
+      const app = createVizzardApplication({ dataDir: dir });
       expect(app.database).toBeDefined();
       expect(app.store.isSqlBacked?.()).toBe(true);
 
@@ -406,8 +406,8 @@ describe("Phase 2: Lossless AppStore Legacy JSON Migration & Composition Integra
 
 describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption, IPC afterCommit, FTS5 Sanitizer, Vault Migration)", () => {
   it("configures literal PRAGMA busy_timeout=5000 on primary and control handles and preempts queued primary writers with controlDb", async () => {
-    const dir = makeTempDir("browzzer-p2-preempt-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p2-preempt-");
+    const db = openVizzardDatabase({ dataDir: dir });
     try {
       const pBusy = db.primary.get<{ timeout: number }>("PRAGMA busy_timeout");
       const cBusy = db.control.get<{ timeout: number }>("PRAGMA busy_timeout");
@@ -470,7 +470,7 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
   });
 
   it("defers IpcGatekeeper.publishState inside active transactions via afterCommit and drops on rollback", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const ipc = new IpcGatekeeper();
     const sent: Array<{ channel: string; payload: unknown }> = [];
     const mockShell = {
@@ -538,7 +538,7 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
   });
 
   it("sanitizes adversarial FTS5 queries, computes weighted BM25 hits, and runs v3 expression indexes & artifact TTL backfill", () => {
-    const db = openBrowzzerDatabase({ inMemory: true, autoMigrate: false });
+    const db = openVizzardDatabase({ inMemory: true, autoMigrate: false });
     try {
       expect(buildFtsMatchQuery('AND OR NOT "unclosed:colon -dash*', { operator: "OR" })).toBe(
         '"AND" OR "OR" OR "NOT" OR "unclosed" OR "colon" OR "dash"',
@@ -585,10 +585,10 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
     }
   });
 
-  it("atomically migrates legacy browzzer-vault.json passwords and TOTP secrets into SQLite vault_entries + .migrated.bak", () => {
-    const dir = makeTempDir("browzzer-p2-vault-mig-");
-    const legacyVaultPath = path.join(dir, "browzzer-vault.json");
-    const backupVaultPath = path.join(dir, "browzzer-vault.json.migrated.bak");
+  it("atomically migrates legacy vizzard-vault.json passwords and TOTP secrets into SQLite vault_entries + .migrated.bak", () => {
+    const dir = makeTempDir("vizzard-p2-vault-mig-");
+    const legacyVaultPath = path.join(dir, "vizzard-vault.json");
+    const backupVaultPath = path.join(dir, "vizzard-vault.json.migrated.bak");
 
     fs.writeFileSync(
       legacyVaultPath,
@@ -618,7 +618,7 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
       expect(vault1.getTotpCode("vault-legacy-1")?.code).toMatch(/^\d{6}$/);
 
       // Reopen from SQLite and verify row persists in vault_entries
-      const db = openBrowzzerDatabase({ dataDir: dir });
+      const db = openVizzardDatabase({ dataDir: dir });
       const row = db.primary.get<{ username_hint: string }>(
         "SELECT username_hint FROM vault_entries WHERE id = 'vault-legacy-1'",
       );
@@ -635,8 +635,8 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
   });
 
   it("fences leaked tx handles after commit/rollback, supports standalone savepoints, v4 tables, pagination & around-hit context", async () => {
-    const dir = makeTempDir("browzzer-p2-expanded-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p2-expanded-");
+    const db = openVizzardDatabase({ dataDir: dir });
     try {
       // 1. Verify v4 tables & statementCache telemetry
       const tables = db.listTables();
@@ -737,8 +737,8 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
   });
 
   it("Quantitative Benchmark: cached WAL bulk transactions, FTS5 BM25+snippet search, and concurrent controlDb preemption", async () => {
-    const dir = makeTempDir("browzzer-p2-bench-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-p2-bench-");
+    const db = openVizzardDatabase({ dataDir: dir });
 
     try {
       db.primary.run(
@@ -807,6 +807,47 @@ describe("Phase 2: SQLite WAL Hardening (busy_timeout=5000, controlDb Preemption
       expect(concMs).toBeLessThan(3000);
     } finally {
       db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Upgrades legacy v1 migration checksum and legacy v2 migration name cleanly without throwing", async () => {
+    const dir = makeTempDir("vizzard-p2-legacy-mig-");
+    const dbInitial = openVizzardDatabase({ dataDir: dir });
+    const dbPath = dbInitial.dbPath;
+    dbInitial.close();
+
+    const { DatabaseSync } = await import("node:sqlite");
+    const rawDb = new DatabaseSync(dbPath);
+    try {
+      rawDb
+        .prepare("UPDATE schema_migrations SET checksum = ? WHERE version = 1")
+        .run("0e6db2d7cc6d8da448e434466f7ebe992c7942053cb9983dbc6500e0f39258ad");
+      rawDb
+        .prepare("UPDATE schema_migrations SET name = ? WHERE version = 2")
+        .run("legacy_browser_store_and_history_fts5");
+      rawDb.exec("DROP INDEX IF EXISTS approvals_memory_save;");
+    } finally {
+      rawDb.close();
+    }
+
+    const dbReopened = openVizzardDatabase({ dataDir: dir });
+    try {
+      const migs = dbReopened.primary.all<{ version: number; name: string; checksum: string }>(
+        "SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC",
+      );
+      expect(migs.length).toBeGreaterThanOrEqual(2);
+      expect(migs[0].checksum).not.toBe(
+        "0e6db2d7cc6d8da448e434466f7ebe992c7942053cb9983dbc6500e0f39258ad",
+      );
+      expect(migs[1].name).toBe("vizzard_browser_store_and_history_fts5");
+      const idx = dbReopened.primary.get<{ name: string; sql: string }>(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'approvals_memory_save'",
+      );
+      expect(idx?.name).toBe("approvals_memory_save");
+      expect(idx?.sql).toContain("vizzard_memory_save");
+    } finally {
+      dbReopened.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

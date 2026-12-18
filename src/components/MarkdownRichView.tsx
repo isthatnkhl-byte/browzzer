@@ -126,7 +126,7 @@ function renderInlineRichMarkdown(text: string): React.ReactNode {
     const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
     if (linkMatch) {
       const href = (linkMatch[2] ?? "").trim();
-      const safeHref = /^(https?:|mailto:|browzzer:)/i.test(href) ? href : "#";
+      const safeHref = /^(https?:|mailto:|vizzard:)/i.test(href) ? href : "#";
       return (
         <a key={i} href={safeHref} target="_blank" rel="noreferrer" className="md-rich-link">
           {linkMatch[1]}
@@ -337,7 +337,11 @@ export const MarkdownRichView: React.FC<{
               return (
                 <li key={idx} className={`md-task-li ${checked ? "is-checked" : ""}`}>
                   <span className="md-task-box" aria-hidden="true">
-                    {checked ? "✓" : ""}
+                    {checked ? (
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
+                    ) : null}
                   </span>
                   <span>{renderInlineRichMarkdown(taskM[2]!)}</span>
                 </li>

@@ -111,7 +111,7 @@ export function classifyPageChallenge(input: PageChallengeSignals): ChallengeDet
   const url = (input.url || "").toLowerCase();
   if (
     !url ||
-    url.startsWith("browzzer://") ||
+    url.startsWith("vizzard://") ||
     url.startsWith("about:") ||
     url.startsWith("chrome-extension://")
   ) {
@@ -145,7 +145,7 @@ export function classifyPageChallenge(input: PageChallengeSignals): ChallengeDet
       blocking: true,
       confidence: "high",
       recommendedPurpose: "captcha",
-      reason: "Cloudflare human verification challenge detected. Solve it so Browzzer AI can continue.",
+      reason: "Cloudflare human verification challenge detected. Solve it so Vizzard AI can continue.",
       signals: turnstileSignals,
       httpStatus: status,
     });
@@ -165,7 +165,7 @@ export function classifyPageChallenge(input: PageChallengeSignals): ChallengeDet
       blocking: true,
       confidence: "high",
       recommendedPurpose: "captcha",
-      reason: "reCAPTCHA verification required. Complete the challenge and hand the tab back to Browzzer AI.",
+      reason: "reCAPTCHA verification required. Complete the challenge and hand the tab back to Vizzard AI.",
       signals: recaptchaSignals,
       httpStatus: status,
     });
@@ -340,7 +340,7 @@ export async function inspectTabForChallenge(
     return noneResult(opts.lastHttpStatus);
   }
   const currentUrl = typeof wc.getURL === "function" ? wc.getURL() : "";
-  if (!currentUrl || currentUrl.startsWith("browzzer://") || currentUrl.startsWith("about:")) {
+  if (!currentUrl || currentUrl.startsWith("vizzard://") || currentUrl.startsWith("about:")) {
     return noneResult(opts.lastHttpStatus);
   }
 

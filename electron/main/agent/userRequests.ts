@@ -94,7 +94,7 @@ interface HandoffViewStream {
 }
 
 /**
- * Browzzer `UserRequests`:
+ * Vizzard `UserRequests`:
  * Coordinates human takeovers (`handoff`), isolated private `sign-in` / `payment`
  * flows, CAPTCHA verification pauses, blocking question cards, frame-acked live
  * interactive canvas streaming, and ephemeral 10m RAM typed-login capture.
@@ -294,7 +294,7 @@ export class UserRequestsManager {
       pageId: opts.tab.id,
       origin,
       purpose: "captcha",
-      reason: opts.reason || "Solve the CAPTCHA so Browzzer AI can continue reading this page.",
+      reason: opts.reason || "Solve the CAPTCHA so Vizzard AI can continue reading this page.",
       stage: { kind: "user" },
       screenshotDataUrl: previewShot ? `data:image/jpeg;base64,${previewShot.base64}` : undefined,
       ...(opts.challenge ? { challenge: opts.challenge } : {}),

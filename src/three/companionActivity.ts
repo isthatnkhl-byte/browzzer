@@ -32,8 +32,8 @@ const READING_TOOLS = new Set([
   'browser_snapshot',
 ]);
 
-const COMPANION_STORAGE_KEY = 'browzzer:companionVariant';
-const COMPANION_CHANGE_EVENT = 'browzzer:companion-change';
+const COMPANION_STORAGE_KEY = 'vizzard:companionVariant';
+const COMPANION_CHANGE_EVENT = 'vizzard:companion-change';
 const VALID_VARIANTS = new Set<CompanionVariant>([
   'mira',
   'orin',
@@ -209,7 +209,7 @@ export function formatCompanionActivityLabel(activity: CompanionActivity): strin
 const syncedBakedVariants = new Set<CompanionVariant>();
 
 export function syncCompanionFramesToMain(variant: CompanionVariant): void {
-  if (typeof window === 'undefined' || !window.browzzerAPI) return;
+  if (typeof window === 'undefined' || !window.vizzardAPI) return;
   if (syncedBakedVariants.has(variant)) return;
   window.setTimeout(() => {
     try {
@@ -217,7 +217,7 @@ export function syncCompanionFramesToMain(variant: CompanionVariant): void {
       const frames = companionRendererPool.bakeVariantFrames(variant);
       if (Object.keys(frames).length > 0) {
         syncedBakedVariants.add(variant);
-        void window.browzzerAPI
+        void window.vizzardAPI
           ?.invoke('companion:set-frames', {
             variant,
             frames: frames as Record<string, string[]>,
@@ -237,7 +237,7 @@ export function getStoredCompanionVariant(): CompanionVariant {
   try {
     const raw = window.localStorage.getItem(COMPANION_STORAGE_KEY) as CompanionVariant | null;
     if (raw && VALID_VARIANTS.has(raw)) {
-      void window.browzzerAPI?.invoke('companion:set-active', { variant: raw }).catch(() => {});
+      void window.vizzardAPI?.invoke('companion:set-active', { variant: raw }).catch(() => {});
       syncCompanionFramesToMain(raw);
       return raw;
     }
@@ -255,7 +255,7 @@ export function setStoredCompanionVariant(variant: CompanionVariant): void {
   } catch {
     // Ignore storage errors
   }
-  void window.browzzerAPI?.invoke('companion:set-active', { variant }).catch(() => {});
+  void window.vizzardAPI?.invoke('companion:set-active', { variant }).catch(() => {});
   syncCompanionFramesToMain(variant);
   window.dispatchEvent(new CustomEvent(COMPANION_CHANGE_EVENT, { detail: variant }));
 }

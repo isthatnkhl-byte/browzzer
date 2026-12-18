@@ -3,9 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { safeStorage } from "electron";
 import type { VaultEntryView } from "../../../shared/types";
-import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { VizzardDatabasePort } from "../ports/storage";
 import type { StoredMcpConnection } from "../ports/vault";
-import { openBrowzzerDatabase } from "./database";
+import { openVizzardDatabase } from "./database";
 import {
   auditVaultPasswords,
   decryptVaultBackup,
@@ -46,7 +46,7 @@ export class VaultStore {
   private readonly dataDir: string;
   private readonly legacyJsonPath: string;
   private readonly legacyBackupPath: string;
-  private readonly injectedDatabase?: BrowzzerDatabasePort;
+  private readonly injectedDatabase?: VizzardDatabasePort;
   private readonly ownerId: string;
   private readonly cipher?: VaultCipherAdapter;
   private entries: StoredVaultEntry[] = [];
@@ -55,7 +55,7 @@ export class VaultStore {
   constructor(
     dataDir: string,
     opts?: {
-      database?: BrowzzerDatabasePort;
+      database?: VizzardDatabasePort;
       ownerId?: string;
       cipher?: VaultCipherAdapter;
     },
@@ -65,17 +65,17 @@ export class VaultStore {
     this.ownerId = opts?.ownerId ?? DEFAULT_OWNER_ID;
     this.cipher = opts?.cipher;
     fs.mkdirSync(dataDir, { recursive: true });
-    this.legacyJsonPath = path.join(dataDir, "browzzer-vault.json");
-    this.legacyBackupPath = path.join(dataDir, "browzzer-vault.json.migrated.bak");
+    this.legacyJsonPath = path.join(dataDir, "vizzard-vault.json");
+    this.legacyBackupPath = path.join(dataDir, "vizzard-vault.json.migrated.bak");
     this.loadOrMigrate();
     this.reencryptLegacyEntriesWhenAvailable();
   }
 
-  private withDatabase<T>(fn: (db: BrowzzerDatabasePort) => T): T {
+  private withDatabase<T>(fn: (db: VizzardDatabasePort) => T): T {
     if (this.injectedDatabase) {
       return fn(this.injectedDatabase);
     }
-    const db = openBrowzzerDatabase({ dataDir: this.dataDir });
+    const db = openVizzardDatabase({ dataDir: this.dataDir });
     try {
       return fn(db);
     } finally {
@@ -258,7 +258,7 @@ export class VaultStore {
 
   private encrypt(plain: string): string {
     if (!this.isEncryptionAvailable()) {
-      throw new Error("OS encryption is unavailable. Browzzer did not save the password or 2FA secret.");
+      throw new Error("OS encryption is unavailable. Vizzard did not save the password or 2FA secret.");
     }
     if (this.cipher) {
       return this.cipher.encrypt(plain);
@@ -350,7 +350,7 @@ export class VaultStore {
 
   saveMcpConnection(connection: StoredMcpConnection): void {
     if (!this.isEncryptionAvailable()) {
-      throw new Error("OS encryption is unavailable. Browzzer cannot store MCP credentials securely.");
+      throw new Error("OS encryption is unavailable. Vizzard cannot store MCP credentials securely.");
     }
     const timestamp = Date.now();
     const ciphertext = this.encrypt(JSON.stringify({

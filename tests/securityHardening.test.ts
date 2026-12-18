@@ -23,10 +23,10 @@ describe("Public distribution security hardening", () => {
   });
 
   it("enforces HTTPS and trusted GitHub CDN hostnames in AppUpdater", () => {
-    expect(assertTrustedUpdaterUrl("https://api.github.com/repos/isthatnkhl-byte/browzzer/releases/latest").hostname).toBe("api.github.com");
+    expect(assertTrustedUpdaterUrl("https://api.github.com/repos/isthatnkhl-byte/vizzard-browser/releases/latest").hostname).toBe("api.github.com");
     expect(assertTrustedUpdaterUrl("https://objects.githubusercontent.com/github-production-release-asset/123").hostname).toBe("objects.githubusercontent.com");
-    expect(() => assertTrustedUpdaterUrl("http://github.com/isthatnkhl-byte/browzzer/releases/latest")).toThrow(/insecure/i);
-    expect(() => assertTrustedUpdaterUrl("https://evil.example.com/BrowzzerSetup.exe")).toThrow(/untrusted/i);
+    expect(() => assertTrustedUpdaterUrl("http://github.com/isthatnkhl-byte/vizzard-browser/releases/latest")).toThrow(/insecure/i);
+    expect(() => assertTrustedUpdaterUrl("https://evil.example.com/VizzardSetup.exe")).toThrow(/untrusted/i);
   });
 
   it("rejects command metacharacters in Claude CLI executable path", async () => {
@@ -51,7 +51,7 @@ describe("Public distribution security hardening", () => {
     };
 
     const { AppStore } = await import("../electron/main/storage/appStore");
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-sec-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-sec-"));
     try {
       const store = new AppStore(tmpDir, { safeStorage: mockSafeStorage });
       store.updateSettings({
@@ -74,7 +74,7 @@ describe("Public distribution security hardening", () => {
       });
       store.flushSync();
 
-      const diskText = fs.readFileSync(path.join(tmpDir, "browzzer.db"), "utf8");
+      const diskText = fs.readFileSync(path.join(tmpDir, "vizzard.db"), "utf8");
       expect(diskText).toContain("enc:dpapi:");
       expect(diskText).not.toContain("sk-test-secret-key-12345");
       expect(diskText).not.toContain("sp-access-999");

@@ -4,7 +4,7 @@ export const INVALID_TOOL_CALL_RE =
   /^(?:Validation failed for tool |Invalid (?:arguments for tool |[\w ]+ (?:input[.:]|arguments(?: at|[.:])))|Tool \S+ not found|Unknown tool: )/;
 
 export const REPEATED_TOOL_FAILURE_RE =
-  /^(?:This source (?:failed during this check|check has reached its read limit)|Browzzer could not confirm it was still on the page and control it checked|(?:This connected|The selected) account changed\.|The trust check couldn|The action review model is unavailable|Browzzer could not write an accurate confirmation|The workspace command did not run)/;
+  /^(?:This source (?:failed during this check|check has reached its read limit)|Vizzard could not confirm it was still on the page and control it checked|(?:This connected|The selected) account changed\.|The trust check couldn|The action review model is unavailable|Vizzard could not write an accurate confirmation|The workspace command did not run)/;
 
 export interface ToolBatchOutcome {
   name: string;
@@ -126,7 +126,7 @@ export function withoutCard(
 ): Record<string, unknown> | undefined {
   if (
     error.path !== "/presentation" &&
-    error.kind !== "BrowzzerPresentation"
+    error.kind !== "VizzardPresentation"
   ) {
     return undefined;
   }

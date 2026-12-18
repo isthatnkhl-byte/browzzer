@@ -189,16 +189,16 @@ const AUTOFILL_HTML = `<!doctype html>
               otpPill.addEventListener("mousedown", function(ev) {
                 ev.preventDefault();
                 ev.stopPropagation();
-                if (window.__browzzerPopover) {
-                  window.__browzzerPopover.sendAction({ scope: "autofill", type: "fill-otp", entryId: item.id });
+                if (window.__vizzardPopover) {
+                  window.__vizzardPopover.sendAction({ scope: "autofill", type: "fill-otp", entryId: item.id });
                 }
               });
               btn.appendChild(otpPill);
             }
             btn.addEventListener("mousedown", function(e) {
               e.preventDefault();
-              if (window.__browzzerPopover) {
-                window.__browzzerPopover.sendAction({
+              if (window.__vizzardPopover) {
+                window.__vizzardPopover.sendAction({
                   scope: "autofill",
                   type: data.isOtpFocus && item.totpCode ? "fill-otp" : "fill",
                   entryId: item.id
@@ -241,8 +241,8 @@ const AUTOFILL_HTML = `<!doctype html>
         genBtn.appendChild(gTxt);
         genBtn.addEventListener("mousedown", function(e) {
           e.preventDefault();
-          if (window.__browzzerPopover) {
-            window.__browzzerPopover.sendAction({ scope: "autofill", type: "generate" });
+          if (window.__vizzardPopover) {
+            window.__vizzardPopover.sendAction({ scope: "autofill", type: "generate" });
           }
         });
         menu.appendChild(genBtn);

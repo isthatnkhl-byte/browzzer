@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { ModelTrace, ModelTracesPort } from "../ports/traces";
-import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { VizzardDatabasePort } from "../ports/storage";
 import { logFailure } from "../ports/failureLog";
 
 const DEFAULT_RETENTION_DAYS = 14;
@@ -21,7 +21,7 @@ export interface StoredTraceSummary {
  * respecting `threads_active_owner` (only one `archived_at IS NULL` row per `owner_id`).
  */
 export function ensureSqliteThread(
-  database: BrowzzerDatabasePort,
+  database: VizzardDatabasePort,
   ownerId: string,
   threadId: string,
   nowIso = new Date().toISOString(),
@@ -54,7 +54,7 @@ export function ensureSqliteThread(
  * and atomic FK parent reconciliation without ever throwing on live LLM turns.
  */
 export function createSqliteModelTraces(opts: {
-  database: BrowzzerDatabasePort;
+  database: VizzardDatabasePort;
   ownerId?: string;
   retentionDays?: number;
 }): ModelTracesPort & {

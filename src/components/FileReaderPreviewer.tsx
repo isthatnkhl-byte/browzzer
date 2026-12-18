@@ -63,7 +63,7 @@ export const FileReaderPreviewer: React.FC<{
   url: string;
   onNavigate: (targetUrl: string) => void;
 }> = ({ url, onNavigate }) => {
-  const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+  const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
   const sourceParam = useMemo(() => extractFileParam(url), [url]);
 
   const [doc, setDoc] = useState<ReaderDocumentPayload | null>(null);
@@ -205,7 +205,7 @@ export const FileReaderPreviewer: React.FC<{
       filePath?: string;
     };
     if (!res?.canceled && res?.filePath) {
-      onNavigate(`browzzer://reader?file=${encodeURIComponent(res.filePath)}`);
+      onNavigate(`vizzard://reader?file=${encodeURIComponent(res.filePath)}`);
     }
   };
 
@@ -405,9 +405,9 @@ export const FileReaderPreviewer: React.FC<{
     const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
     if (!file?.path) return;
     if (file.path.toLowerCase().endsWith(".pdf")) {
-      onNavigate(`browzzer://tools?file=${encodeURIComponent(file.path)}`);
+      onNavigate(`vizzard://tools?file=${encodeURIComponent(file.path)}`);
     } else {
-      onNavigate(`browzzer://reader?file=${encodeURIComponent(file.path)}`);
+      onNavigate(`vizzard://reader?file=${encodeURIComponent(file.path)}`);
     }
   };
 
@@ -442,7 +442,7 @@ export const FileReaderPreviewer: React.FC<{
             <button
               type="button"
               className="doc-studio-tool-btn"
-              onClick={() => onNavigate("browzzer://tools")}
+              onClick={() => onNavigate("vizzard://tools")}
             >
               PDF Studio
             </button>
@@ -564,7 +564,7 @@ export const FileReaderPreviewer: React.FC<{
                 title="Configure Google Drive OAuth Token for direct 1-click upload"
                 onClick={() => setDriveTokenModalOpen((v) => !v)}
               >
-                {driveConnected ? "Drive ✓" : "Drive OAuth"}
+                {driveConnected ? "Drive Connected" : "Drive OAuth"}
               </button>
             </div>
           )}
@@ -614,7 +614,7 @@ export const FileReaderPreviewer: React.FC<{
           onSubmit={(e) => void handleCreateFile(e)}
         >
           <div className="row-between">
-            <strong>Create File in Downloads/Browzzer</strong>
+            <strong>Create File in Downloads/Vizzard</strong>
             <div className="doc-studio-pill-track">
               {(
                 [
@@ -697,7 +697,7 @@ export const FileReaderPreviewer: React.FC<{
           {!loading && !errorMsg && !doc && (
             <div className="doc-studio-empty">
               <div>
-                <h2 style={{ marginBottom: 6 }}>Browzzer File &amp; Markdown Reader</h2>
+                <h2 style={{ marginBottom: 6 }}>Vizzard File &amp; Markdown Reader</h2>
                 <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
                   Clean previewers &amp; inline editors for <strong>.md</strong>, <strong>.docx</strong>, <strong>.pptx</strong>, and <strong>.xlsx / .csv</strong> Google Sheets workbooks — with live formula evaluation and 1-click Google Workspace Sync.
                 </div>
@@ -709,7 +709,7 @@ export const FileReaderPreviewer: React.FC<{
                 <button type="button" className="pill-btn" onClick={() => setCreateOpen(true)}>
                   + Create New Document
                 </button>
-                <button type="button" className="pill-btn" onClick={() => onNavigate("browzzer://tools")}>
+                <button type="button" className="pill-btn" onClick={() => onNavigate("vizzard://tools")}>
                   Switch to PDF Studio
                 </button>
               </div>
@@ -724,7 +724,7 @@ export const FileReaderPreviewer: React.FC<{
                         key={item.source}
                         type="button"
                         className="doc-studio-recent-card"
-                        onClick={() => onNavigate(`browzzer://reader?file=${encodeURIComponent(item.source)}`)}
+                        onClick={() => onNavigate(`vizzard://reader?file=${encodeURIComponent(item.source)}`)}
                       >
                         <strong style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {item.fileName}

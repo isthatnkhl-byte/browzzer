@@ -46,7 +46,7 @@ describe("Reader & Studio scrolling layout invariants", () => {
 });
 
 describe("Unified multi-tab preview & created file message merging", () => {
-  it("merges consecutive assistant messages preserving all tab previews, favicons, screenshots, and created files while skipping browzzer:// reader tabs", () => {
+  it("merges consecutive assistant messages preserving all tab previews, favicons, screenshots, and created files while skipping vizzard:// reader tabs", () => {
     const step1: ChatMessageView = {
       id: "m1",
       role: "assistant",
@@ -74,7 +74,7 @@ describe("Unified multi-tab preview & created file message merging", () => {
         {
           filePath: "C:/docs/report.md",
           fileName: "report.md",
-          previewUrl: "browzzer://reader?file=report.md",
+          previewUrl: "vizzard://reader?file=report.md",
           kind: "markdown",
           sizeBytes: 1200,
         },
@@ -97,7 +97,7 @@ describe("Unified multi-tab preview & created file message merging", () => {
         },
         {
           tabId: "t-internal",
-          url: "browzzer://reader?file=report.md",
+          url: "vizzard://reader?file=report.md",
           title: "Reader",
           updatedAt: 2006,
         },
@@ -114,14 +114,14 @@ describe("Unified multi-tab preview & created file message merging", () => {
         {
           filePath: "C:/docs/report.md",
           fileName: "report.md",
-          previewUrl: "browzzer://reader?file=report.md",
+          previewUrl: "vizzard://reader?file=report.md",
           kind: "markdown",
           sizeBytes: 1200,
         },
         {
           filePath: "C:/docs/deck.pptx",
           fileName: "deck.pptx",
-          previewUrl: "browzzer://reader?file=deck.pptx",
+          previewUrl: "vizzard://reader?file=deck.pptx",
           kind: "pptx",
           slideCount: 6,
           sizeBytes: 42000,
@@ -221,15 +221,15 @@ describe("Smooth AI cursor glide & animated companion state circle", () => {
       },
     });
 
-    expect(script).toContain("__bwz-avatar");
+    expect(script).toContain("__vz-avatar");
     expect(script).toContain("width:56px;height:56px");
-    expect(script).toContain("__bwz-3d-frame");
+    expect(script).toContain("__vz-3d-frame");
     expect(script).toContain("FAKE3DFRAME1");
     expect(script).toContain("FAKE3DFRAME2");
-    expect(script).toContain("__bwzCursorMotion");
+    expect(script).toContain("__vzCursorMotion");
     expect(script).toContain("requestAnimationFrame");
-    expect(script).not.toContain("__bwz-tag");
-    expect(script).not.toContain("__bwz-char-body");
+    expect(script).not.toContain("__vz-tag");
+    expect(script).not.toContain("__vz-char-body");
     expect(script).not.toContain("ai cursor");
   });
 
@@ -245,12 +245,12 @@ describe("Smooth AI cursor glide & animated companion state circle", () => {
       pos: { x: 180, y: 24 },
     });
 
-    expect(agentPopup).toContain("__bwz-control-popup-host");
+    expect(agentPopup).toContain("__vz-control-popup-host");
     expect(agentPopup).toContain("Controlled by Koda");
     expect(agentPopup).toContain("Searching web...");
     expect(agentPopup).toContain("status-beacon");
     expect(agentPopup).toContain("Take over");
-    expect(agentPopup).toContain("__bwzOverlayAction");
+    expect(agentPopup).toContain("__vzOverlayAction");
     expect(agentPopup).toContain("pointerdown");
     expect(agentPopup).not.toContain("avatar-img");
     expect(agentPopup).not.toContain("avatar-ring");
@@ -277,18 +277,18 @@ describe("Smooth AI cursor glide & animated companion state circle", () => {
       activity: "idle",
       statusText: "",
     });
-    expect(dismissPopup).toContain("__bwz-control-popup-host");
+    expect(dismissPopup).toContain("__vz-control-popup-host");
     expect(dismissPopup).toContain("host.remove()");
   });
 
-  it("pauses native WebContentsView overlap via browzzer:modal-overlay when CompanionProfileModal opens", () => {
+  it("pauses native WebContentsView overlap via vizzard:modal-overlay when CompanionProfileModal opens", () => {
     const modalTsx = fs.readFileSync(
       path.join(rootDir, "src/components/CompanionProfileModal.tsx"),
       "utf8",
     );
     const appTsx = fs.readFileSync(path.join(rootDir, "src/App.tsx"), "utf8");
-    expect(modalTsx).toContain("browzzer:modal-overlay");
-    expect(appTsx).toContain("browzzer:modal-overlay");
+    expect(modalTsx).toContain("vizzard:modal-overlay");
+    expect(appTsx).toContain("vizzard:modal-overlay");
     expect(appTsx).toContain("modalBackdropThumbs");
   });
 });

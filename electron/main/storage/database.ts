@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { logFailure } from "../ports/failureLog";
 import type {
-  BrowzzerDatabasePort,
+  VizzardDatabasePort,
   DatabaseClientPort,
   DatabaseStats,
   MigrationReport,
@@ -25,7 +25,7 @@ import {
   runWithBusyRetrySync,
 } from "./transaction";
 
-export interface BrowzzerDatabaseOptions {
+export interface VizzardDatabaseOptions {
   dataDir?: string;
   dbPath?: string;
   inMemory?: boolean;
@@ -119,7 +119,7 @@ function wrapSqliteConnection(db: DatabaseSync): {
   };
 }
 
-function resolveDatabasePath(options: BrowzzerDatabaseOptions): {
+function resolveDatabasePath(options: VizzardDatabaseOptions): {
   dbPath: string;
   inMemory: boolean;
 } {
@@ -128,7 +128,7 @@ function resolveDatabasePath(options: BrowzzerDatabaseOptions): {
   }
   const target = options.dbPath
     ? path.resolve(options.dbPath)
-    : path.join(path.resolve(options.dataDir || process.cwd()), "browzzer.db");
+    : path.join(path.resolve(options.dataDir || process.cwd()), "vizzard.db");
   fs.mkdirSync(path.dirname(target), { recursive: true });
   return { dbPath: target, inMemory: false };
 }
@@ -138,9 +138,9 @@ function resolveDatabasePath(options: BrowzzerDatabaseOptions): {
  * Adds LRU prepared-statement caching, non-blocking priority write coordination (`control` > `normal`),
  * WAL size telemetry, and structured failure-log error reporting over baseline connections.
  */
-export function openBrowzzerDatabase(
-  options: BrowzzerDatabaseOptions = {},
-): BrowzzerDatabasePort {
+export function openVizzardDatabase(
+  options: VizzardDatabaseOptions = {},
+): VizzardDatabasePort {
   const { dbPath, inMemory } = resolveDatabasePath(options);
   const busyTimeoutMs = Math.max(250, Math.floor(options.busyTimeoutMs ?? 5_000));
 

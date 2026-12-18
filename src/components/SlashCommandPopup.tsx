@@ -35,7 +35,7 @@ export function useAgentSkills(activeUrl?: string): {
   const [skills, setSkills] = useState<AgentSkillItem[]>(BUILTIN_AGENT_SKILLS);
 
   const refreshSkills = useCallback(async () => {
-    const api = typeof window !== "undefined" ? window.browzzerAPI : undefined;
+    const api = typeof window !== "undefined" ? window.vizzardAPI : undefined;
     if (!api) return;
     try {
       const list = (await api.invoke("skills:list", activeUrl ? { domain: activeUrl } : {})) as

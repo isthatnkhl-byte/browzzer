@@ -67,39 +67,39 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
   const activeFrames = resolveActivityFrames(opts.frames, activity);
 
   const cssRules = `
-    @keyframes __bwzRipple{0%{transform:translate(-50%,-50%) scale(0.32);opacity:0.9;}100%{transform:translate(-50%,-50%) scale(2.35);opacity:0;}}
-    @keyframes __bwzOrbitSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}
-    @keyframes __bwzClickBounce{0%{transform:scale(0.9);}55%{transform:scale(1.08);}100%{transform:scale(1);}}
-    @keyframes __bwzAvatarFloat{0%,100%{transform:translateY(0);}50%{transform:translateY(-1.5px);}}
-    #__bwz-ai-cursor-root{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform;}
-    #__bwz-ai-cursor-root .__bwz-ripple{position:absolute;left:2px;top:2px;width:28px;height:28px;border-radius:999px;opacity:0;pointer-events:none;}
-    #__bwz-ai-cursor-root .__bwz-pointer-svg{display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.48));}
-    #__bwz-ai-cursor-root .__bwz-avatar{position:absolute;left:16px;top:18px;width:56px;height:56px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 32% 24%,rgba(30,41,59,0.94),rgba(9,13,22,0.97));border:2.5px solid var(--bwz-c,#3b82f6);box-shadow:0 8px 22px rgba(0,0,0,0.48),0 0 16px color-mix(in srgb,var(--bwz-c,#3b82f6) 52%,transparent);overflow:hidden;transform-origin:center;animation:__bwzAvatarFloat 2.4s ease-in-out infinite;}
-    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="clicking"]{animation:__bwzClickBounce 0.34s cubic-bezier(0.22,1,0.36,1);}
-    #__bwz-ai-cursor-root .__bwz-orbit-ring{position:absolute;inset:2px;border-radius:999px;border:1.5px dashed transparent;pointer-events:none;opacity:0;}
-    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="thinking"] .__bwz-orbit-ring,
-    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="searching"] .__bwz-orbit-ring,
-    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="typing"] .__bwz-orbit-ring,
-    #__bwz-ai-cursor-root .__bwz-avatar[data-activity="reading"] .__bwz-orbit-ring{opacity:0.75;border-top-color:var(--bwz-c,#3b82f6);border-right-color:rgba(255,255,255,0.45);animation:__bwzOrbitSpin 1.8s linear infinite;}
-    #__bwz-ai-cursor-root .__bwz-3d-frame{width:100%;height:100%;object-fit:cover;object-position:center 38%;transform:scale(1.12);display:block;pointer-events:none;border-radius:999px;}
-    #__bwz-ai-cursor-root .__bwz-fallback-orb{font:700 19px/1 system-ui,-apple-system,sans-serif;color:#ffffff;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.5);}
+    @keyframes __vzRipple{0%{transform:translate(-50%,-50%) scale(0.32);opacity:0.9;}100%{transform:translate(-50%,-50%) scale(2.35);opacity:0;}}
+    @keyframes __vzOrbitSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}
+    @keyframes __vzClickBounce{0%{transform:scale(0.9);}55%{transform:scale(1.08);}100%{transform:scale(1);}}
+    @keyframes __vzAvatarFloat{0%,100%{transform:translateY(0);}50%{transform:translateY(-1.5px);}}
+    #__vz-ai-cursor-root{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform;}
+    #__vz-ai-cursor-root .__vz-ripple{position:absolute;left:2px;top:2px;width:28px;height:28px;border-radius:999px;opacity:0;pointer-events:none;}
+    #__vz-ai-cursor-root .__vz-pointer-svg{display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.48));}
+    #__vz-ai-cursor-root .__vz-avatar{position:absolute;left:16px;top:18px;width:56px;height:56px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 32% 24%,rgba(30,41,59,0.94),rgba(9,13,22,0.97));border:2.5px solid var(--vz-c,#3b82f6);box-shadow:0 8px 22px rgba(0,0,0,0.48),0 0 16px color-mix(in srgb,var(--vz-c,#3b82f6) 52%,transparent);overflow:hidden;transform-origin:center;animation:__vzAvatarFloat 2.4s ease-in-out infinite;}
+    #__vz-ai-cursor-root .__vz-avatar[data-activity="clicking"]{animation:__vzClickBounce 0.34s cubic-bezier(0.22,1,0.36,1);}
+    #__vz-ai-cursor-root .__vz-orbit-ring{position:absolute;inset:2px;border-radius:999px;border:1.5px dashed transparent;pointer-events:none;opacity:0;}
+    #__vz-ai-cursor-root .__vz-avatar[data-activity="thinking"] .__vz-orbit-ring,
+    #__vz-ai-cursor-root .__vz-avatar[data-activity="searching"] .__vz-orbit-ring,
+    #__vz-ai-cursor-root .__vz-avatar[data-activity="typing"] .__vz-orbit-ring,
+    #__vz-ai-cursor-root .__vz-avatar[data-activity="reading"] .__vz-orbit-ring{opacity:0.75;border-top-color:var(--vz-c,#3b82f6);border-right-color:rgba(255,255,255,0.45);animation:__vzOrbitSpin 1.8s linear infinite;}
+    #__vz-ai-cursor-root .__vz-3d-frame{width:100%;height:100%;object-fit:cover;object-position:center 38%;transform:scale(1.12);display:block;pointer-events:none;border-radius:999px;}
+    #__vz-ai-cursor-root .__vz-fallback-orb{font:700 19px/1 system-ui,-apple-system,sans-serif;color:#ffffff;letter-spacing:-0.02em;text-shadow:0 2px 8px rgba(0,0,0,0.5);}
   `.replace(/\s+/g, " ").trim();
 
   const innerHtml = `
-    <div class="__bwz-ripple"></div>
-    <svg class="__bwz-pointer-svg" width="24" height="24" viewBox="0 0 24 24">
-      <path class="__bwz-arrow" d="M4 3 L19 11.5 L11.8 13.6 L9 20.5 Z" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+    <div class="__vz-ripple"></div>
+    <svg class="__vz-pointer-svg" width="24" height="24" viewBox="0 0 24 24">
+      <path class="__vz-arrow" d="M4 3 L19 11.5 L11.8 13.6 L9 20.5 Z" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
     </svg>
-    <div class="__bwz-avatar" data-activity="${activity}">
-      <div class="__bwz-orbit-ring"></div>
-      <img class="__bwz-3d-frame" alt="" style="display:none"/>
-      <span class="__bwz-fallback-orb">${initialLetter}</span>
+    <div class="__vz-avatar" data-activity="${activity}">
+      <div class="__vz-orbit-ring"></div>
+      <img class="__vz-3d-frame" alt="" style="display:none"/>
+      <span class="__vz-fallback-orb">${initialLetter}</span>
     </div>
   `.replace(/\s+/g, " ").trim();
 
   return `(() => {
-    const ROOT_ID = '__bwz-ai-cursor-root';
-    const STYLE_ID = '__bwz-ai-cursor-style';
+    const ROOT_ID = '__vz-ai-cursor-root';
+    const STYLE_ID = '__vz-ai-cursor-style';
     const tx = ${x};
     const ty = ${y};
     const col = ${JSON.stringify(color)};
@@ -124,21 +124,21 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
       (document.body || document.documentElement).appendChild(root);
     }
 
-    root.style.setProperty('--bwz-c', col);
-    const arrow = root.querySelector('.__bwz-arrow');
+    root.style.setProperty('--vz-c', col);
+    const arrow = root.querySelector('.__vz-arrow');
     if (arrow) arrow.setAttribute('fill', col);
 
-    const avatar = root.querySelector('.__bwz-avatar');
+    const avatar = root.querySelector('.__vz-avatar');
     if (avatar) {
       avatar.style.borderColor = col;
       avatar.setAttribute('data-activity', act);
     }
 
     const w = window;
-    if (!w.__bwzCursorMotion) {
+    if (!w.__vzCursorMotion) {
       const initX = Math.max(14, tx - 68);
       const initY = Math.max(14, ty - 42);
-      w.__bwzCursorMotion = {
+      w.__vzCursorMotion = {
         curX: initX,
         curY: initY,
         startX: initX,
@@ -156,9 +156,9 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
       root.style.transform = 'translate3d(' + initX + 'px,' + initY + 'px,0)';
     }
 
-    const m = w.__bwzCursorMotion;
-    const imgEl = root.querySelector('.__bwz-3d-frame');
-    const orbEl = root.querySelector('.__bwz-fallback-orb');
+    const m = w.__vzCursorMotion;
+    const imgEl = root.querySelector('.__vz-3d-frame');
+    const orbEl = root.querySelector('.__vz-fallback-orb');
     const nextSig = Array.isArray(nextFrames) && nextFrames.length > 0 ? nextFrames[0].slice(0, 64) + ':' + nextFrames.length : '';
     if (nextFrames && nextFrames.length > 0 && imgEl) {
       if (m.frameSig !== nextSig) {
@@ -177,7 +177,7 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
             m.frameTimer = 0;
             return;
           }
-          const curImg = curRoot.querySelector('.__bwz-3d-frame');
+          const curImg = curRoot.querySelector('.__vz-3d-frame');
           if (!curImg || !m.frames || m.frames.length === 0) return;
           m.frameIdx = (m.frameIdx + 1) % m.frames.length;
           curImg.src = m.frames[m.frameIdx];
@@ -232,12 +232,12 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
       m.rafId = requestAnimationFrame(step);
     }
 
-    const ripple = root.querySelector('.__bwz-ripple');
+    const ripple = root.querySelector('.__vz-ripple');
     if (ripple && clicking) {
       ripple.style.border = '2px solid ' + col;
       ripple.style.animation = 'none';
       void ripple.offsetWidth;
-      ripple.style.animation = '__bwzRipple 420ms ease-out forwards';
+      ripple.style.animation = '__vzRipple 420ms ease-out forwards';
     }
   })()`;
 }
@@ -245,7 +245,7 @@ export function buildCursorOverlayScript(opts: CursorOverlayScriptOptions): stri
 export function buildControlPopupScript(opts: ControlPopupScriptOptions): string {
   if (!opts.visible || opts.mode === "human") {
     return `(() => {
-      const host = document.getElementById('__bwz-control-popup-host');
+      const host = document.getElementById('__vz-control-popup-host');
       if (host) host.remove();
     })()`;
   }
@@ -394,7 +394,7 @@ export function buildControlPopupScript(opts: ControlPopupScriptOptions): string
   `.replace(/\s+/g, " ").trim();
 
   return `(() => {
-    const HOST_ID = '__bwz-control-popup-host';
+    const HOST_ID = '__vz-control-popup-host';
     const col = ${JSON.stringify(color)};
     const isAgent = ${isAgent};
     const headerTitle = ${JSON.stringify(headerTitle)};
@@ -402,18 +402,18 @@ export function buildControlPopupScript(opts: ControlPopupScriptOptions): string
     const savedPos = ${posJson};
 
     const sendAction = (payload) => {
-      if (typeof globalThis.__bwzOverlayAction === 'function') {
-        try { globalThis.__bwzOverlayAction(JSON.stringify(payload)); } catch {}
+      if (typeof globalThis.__vzOverlayAction === 'function') {
+        try { globalThis.__vzOverlayAction(JSON.stringify(payload)); } catch {}
       }
     };
 
     let host = document.getElementById(HOST_ID);
-    let shadow = host ? host.__bwzShadow : null;
+    let shadow = host ? host.__vzShadow : null;
     if (!host) {
       host = document.createElement('div');
       host.id = HOST_ID;
       shadow = host.attachShadow({ mode: 'closed' });
-      host.__bwzShadow = shadow;
+      host.__vzShadow = shadow;
       shadow.innerHTML = ${JSON.stringify(innerMarkup)};
       (document.body || document.documentElement).appendChild(host);
 
@@ -452,14 +452,14 @@ export function buildControlPopupScript(opts: ControlPopupScriptOptions): string
           shell.style.left = nx + 'px';
           shell.style.top = ny + 'px';
           shell.style.transform = 'none';
-          host.__bwzDragged = { x: nx, y: ny };
+          host.__vzDragged = { x: nx, y: ny };
         };
         const onUp = () => {
           hdr.classList.remove('dragging');
           window.removeEventListener('pointermove', onMove, true);
           window.removeEventListener('pointerup', onUp, true);
-          if (dragState && host.__bwzDragged) {
-            sendAction({ type: 'drag', x: host.__bwzDragged.x, y: host.__bwzDragged.y });
+          if (dragState && host.__vzDragged) {
+            sendAction({ type: 'drag', x: host.__vzDragged.x, y: host.__vzDragged.y });
           }
           dragState = null;
         };
@@ -480,7 +480,7 @@ export function buildControlPopupScript(opts: ControlPopupScriptOptions): string
     primaryBtn.setAttribute('data-action', isAgent ? 'take-over' : 'hand-back');
     primaryBtn.className = 'btn btn-primary ' + (isAgent ? 'btn-takeover' : 'btn-handback');
 
-    if (!host.__bwzDragged) {
+    if (!host.__vzDragged) {
       if (savedPos && typeof savedPos.x === 'number' && typeof savedPos.y === 'number') {
         const maxX = Math.max(8, window.innerWidth - 340);
         const maxY = Math.max(8, window.innerHeight - 90);

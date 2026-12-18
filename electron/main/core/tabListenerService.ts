@@ -9,7 +9,7 @@ export interface TabListener {
 }
 
 /**
- * Browzzer `TabListenerService`:
+ * Vizzard `TabListenerService`:
  * Coordinates atomic listener swaps between "agent" mode (recording/interception)
  * and "takeover" / "human" mode (native autofill, passkey, human activity).
  */

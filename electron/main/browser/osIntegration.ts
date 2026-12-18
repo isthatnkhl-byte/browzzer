@@ -1,14 +1,15 @@
 import path from "node:path";
+import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { buildStudioUrl, isStudioSupportedDocument } from "./documentStudio";
 import { buildReaderUrl, isReaderSupportedDocument } from "../documents/filePreview";
 
-const SUPPORTED_LOCAL_EXTS = new Set([
+export const WINDOWS_BROWSER_ASSOC_EXTENSIONS = [
   ".html",
   ".htm",
   ".pdf",
   ".svg",
-  ".txt",
+  ".webp",
   ".md",
   ".markdown",
   ".mdx",
@@ -16,13 +17,89 @@ const SUPPORTED_LOCAL_EXTS = new Set([
   ".docx",
   ".xlsx",
   ".csv",
-  ".tsv",
+  ".txt",
   ".json",
   ".png",
   ".jpg",
   ".jpeg",
-  ".webp",
+] as const;
+
+const SUPPORTED_LOCAL_EXTS = new Set<string>([
+  ...WINDOWS_BROWSER_ASSOC_EXTENSIONS,
+  ".tsv",
 ]);
+
+/**
+ * Registers per-user HKCU Capabilities, ProgID, SupportedTypes, and OpenWithProgids
+ * on Windows so Vizzard appears in Windows Default Apps, link pickers (`https`/`http`),
+ * and Open With menus for `.pdf`, `.md`, `.html`, and office files.
+ */
+export async function registerWindowsBrowserCapabilities(exePath: string): Promise<boolean> {
+  if (process.platform !== "win32" || !exePath) return false;
+  const escapedExe = exePath.replace(/'/g, "''");
+  const extArrayLiteral = WINDOWS_BROWSER_ASSOC_EXTENSIONS.map((e) => `'${e}'`).join(",");
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+$exe = '${escapedExe}'
+$progId = 'VizzardHTML'
+$openCmd = '"' + $exe + '" "%1"'
+$iconVal = '"' + $exe + '",0'
+
+$progBase = 'HKCU:\\Software\\Classes\\' + $progId
+New-Item -Path ($progBase + '\\DefaultIcon') -Force | Out-Null
+New-Item -Path ($progBase + '\\shell\\open\\command') -Force | Out-Null
+New-Item -Path ($progBase + '\\Application') -Force | Out-Null
+Set-ItemProperty -Path $progBase -Name '(Default)' -Value 'Vizzard Document'
+Set-ItemProperty -Path ($progBase + '\\DefaultIcon') -Name '(Default)' -Value $iconVal
+Set-ItemProperty -Path ($progBase + '\\shell\\open\\command') -Name '(Default)' -Value $openCmd
+Set-ItemProperty -Path ($progBase + '\\Application') -Name 'ApplicationName' -Value 'Vizzard'
+Set-ItemProperty -Path ($progBase + '\\Application') -Name 'ApplicationIcon' -Value $iconVal
+Set-ItemProperty -Path ($progBase + '\\Application') -Name 'ApplicationDescription' -Value 'Fast workspace-isolated browser powered by Electron & WebContentsView.'
+
+$appExeBase = 'HKCU:\\Software\\Classes\\Applications\\Vizzard.exe'
+New-Item -Path ($appExeBase + '\\DefaultIcon') -Force | Out-Null
+New-Item -Path ($appExeBase + '\\shell\\open\\command') -Force | Out-Null
+New-Item -Path ($appExeBase + '\\SupportedTypes') -Force | Out-Null
+Set-ItemProperty -Path $appExeBase -Name 'FriendlyAppName' -Value 'Vizzard'
+Set-ItemProperty -Path ($appExeBase + '\\DefaultIcon') -Name '(Default)' -Value $iconVal
+Set-ItemProperty -Path ($appExeBase + '\\shell\\open\\command') -Name '(Default)' -Value $openCmd
+
+$capBase = 'HKCU:\\Software\\Clients\\StartMenuInternet\\Vizzard\\Capabilities'
+New-Item -Path ($capBase + '\\URLAssociations') -Force | Out-Null
+New-Item -Path ($capBase + '\\FileAssociations') -Force | Out-Null
+Set-ItemProperty -Path $capBase -Name 'ApplicationName' -Value 'Vizzard'
+Set-ItemProperty -Path $capBase -Name 'ApplicationDescription' -Value 'Fast workspace-isolated browser powered by Electron & WebContentsView.'
+Set-ItemProperty -Path $capBase -Name 'ApplicationIcon' -Value $iconVal
+Set-ItemProperty -Path ($capBase + '\\URLAssociations') -Name 'http' -Value $progId
+Set-ItemProperty -Path ($capBase + '\\URLAssociations') -Name 'https' -Value $progId
+
+$exts = @(${extArrayLiteral})
+foreach ($ext in $exts) {
+  Set-ItemProperty -Path ($capBase + '\\FileAssociations') -Name $ext -Value $progId
+  Set-ItemProperty -Path ($appExeBase + '\\SupportedTypes') -Name $ext -Value ''
+  $owp = 'HKCU:\\Software\\Classes\\' + $ext + '\\OpenWithProgids'
+  New-Item -Path $owp -Force | Out-Null
+  Set-ItemProperty -Path $owp -Name $progId -Value ''
+}
+
+foreach ($proto in @('http', 'https')) {
+  $pOwp = 'HKCU:\\Software\\Classes\\' + $proto + '\\OpenWithProgids'
+  New-Item -Path $pOwp -Force | Out-Null
+  Set-ItemProperty -Path $pOwp -Name $progId -Value ''
+}
+
+New-Item -Path 'HKCU:\\Software\\RegisteredApplications' -Force | Out-Null
+Set-ItemProperty -Path 'HKCU:\\Software\\RegisteredApplications' -Name 'Vizzard' -Value 'Software\\Clients\\StartMenuInternet\\Vizzard\\Capabilities'
+`;
+  return new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+      { timeout: 10_000, windowsHide: true },
+      (err) => resolve(!err),
+    );
+  });
+}
 
 /**
  * Extracts a launch URL or supported local file target from OS CLI arguments

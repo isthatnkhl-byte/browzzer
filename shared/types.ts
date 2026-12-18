@@ -1083,6 +1083,12 @@ export interface IPCStateSnapshotMap {
     apps: InstalledWebApp[];
   };
   "chat.state": ChatLoopState;
+  "chat.delta": {
+    sessionId: string;
+    messageId: string;
+    text: string;
+    thinkingText?: string;
+  };
   "chat.userRequests": { requests: UserRequestView[] };
   "handoff.frame": HandoffFramePacket;
   "adblock.state": AdblockStats;
@@ -1097,7 +1103,29 @@ export interface IPCStateSnapshotMap {
   "window.state": { isFullscreen: boolean; isHtmlFullscreen: boolean; isMaximized: boolean };
   "ui.command": {
     seq: number;
-    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout";
+    kind:
+      | "focus-omnibox"
+      | "open-find"
+      | "toggle-ai"
+      | "toggle-sidebar"
+      | "toggle-focus"
+      | "toggle-tab-layout"
+      | "open-drawer"
+      | "open-url"
+      | "toggle-reader"
+      | "toggle-bookmarks-bar"
+      | "sync-layout";
+    drawer?:
+      | "vpn"
+      | "downloads"
+      | "shield"
+      | "extensions"
+      | "reader"
+      | "vault"
+      | "sessions"
+      | "audio-mixer"
+      | null;
+    url?: string;
   };
   "ui.keysound": { seq: number; phase: "down" | "up"; key: string; code?: string };
   "update.state": UpdateState;
@@ -1471,6 +1499,21 @@ export interface DendriteInvokeMap {
     content?: string;
     sheets?: Array<{ name: string; rows: Array<Array<string | number | boolean>> }>;
   };
+  "notch:omnibox-show": {
+    anchorRect: LayoutViewportRect;
+    focus?: boolean;
+    selectAll?: boolean;
+  };
+  "notch:omnibox-hide": Record<string, never>;
+  "notch:omnibox-hover": { hovered: boolean };
+  "notch:tools-show": {
+    anchorRect: LayoutViewportRect;
+    pin?: boolean;
+    readerActive?: boolean;
+    focusMode?: boolean;
+  };
+  "notch:tools-hide": Record<string, never>;
+  "notch:tools-hover": { hovered: boolean };
 }
 
 export type DendriteInvokeChannel = keyof DendriteInvokeMap;

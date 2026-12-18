@@ -77,4 +77,4 @@ const api: PreloadBridgeAPI = {
   },
 };
 
-contextBridge.exposeInMainWorld("browzzerAPI", api);
+contextBridge.exposeInMainWorld("vizzardAPI", api);

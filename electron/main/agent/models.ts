@@ -7,7 +7,7 @@ import type {
 } from "../ports";
 import { applyStableRequestCache } from "./contextBudget";
 import { toModelRequestError } from "./failureTaxonomy";
-import { ClaudeAcpHost, formatBrowzzerCliToolsSection } from "./claudeAcpHost";
+import { ClaudeAcpHost, formatVizzardCliToolsSection } from "./claudeAcpHost";
 import type { CatalogModelSpec } from "./modelCatalog";
 
 export const localModelSilenceMs = 30 * 60_000;
@@ -1227,6 +1227,7 @@ export async function* streamGeminiTurn(opts: {
     const thinkingCfg = includeThinking
       ? buildGeminiThinkingConfig(opts.spec.id, opts.ai.effort)
       : undefined;
+    const maxOutputTokens = Math.max(8192, Math.min(65_536, opts.spec.maxTokens || 16_384));
     return {
       systemInstruction: { parts: [{ text: combinedSystem }] },
       contents,
@@ -1234,6 +1235,7 @@ export async function* streamGeminiTurn(opts: {
         ? {
             generationConfig: {
               thinkingConfig: thinkingCfg,
+              maxOutputTokens,
             },
           }
         : {}),
@@ -1734,19 +1736,19 @@ export async function* streamProviderTurn(opts: {
         parts.push(`${header}:`);
       }
       if (t.screenshotBase64) {
-        parts.push("[Screenshot image attached in Browzzer session]");
+        parts.push("[Screenshot image attached in Vizzard session]");
       }
       if (t.toolCalls?.length) {
         for (const tc of t.toolCalls) {
           parts.push(
-            `\`\`\`browzzer_tool_call\n${JSON.stringify({ id: tc.id, name: tc.name, input: tc.input })}\n\`\`\``,
+            `\`\`\`vizzard_tool_call\n${JSON.stringify({ id: tc.id, name: tc.name, input: tc.input })}\n\`\`\``,
           );
         }
       }
       if (t.toolResults?.length) {
         for (const tr of t.toolResults) {
           parts.push(
-            `<browzzer_tool_result tool_call_id="${tr.id}" name="${tr.name}" status="${tr.isError ? "error" : "ok"}">\n${tr.output}\n</browzzer_tool_result>`,
+            `<vizzard_tool_result tool_call_id="${tr.id}" name="${tr.name}" status="${tr.isError ? "error" : "ok"}">\n${tr.output}\n</vizzard_tool_result>`,
           );
         }
       }
@@ -1757,7 +1759,7 @@ export async function* streamProviderTurn(opts: {
       opts.systemText,
       opts.ownerContextText,
       opts.systemDynamicSuffix,
-      formatBrowzzerCliToolsSection(opts.tools),
+      formatVizzardCliToolsSection(opts.tools),
       ...serializedTurns,
       "ASSISTANT:",
     ]

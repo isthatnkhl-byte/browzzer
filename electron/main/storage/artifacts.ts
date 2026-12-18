@@ -8,7 +8,7 @@ import {
   type ArtifactStorePort,
   type StoredArtifact,
 } from "../ports/artifacts";
-import type { BrowzzerDatabasePort } from "../ports/storage";
+import type { VizzardDatabasePort } from "../ports/storage";
 
 export const DEFAULT_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_FILENAME_UTF8_BYTES = 218;
@@ -34,7 +34,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
 export interface ArtifactStoreOptions {
   dataDir: string;
-  database?: BrowzzerDatabasePort;
+  database?: VizzardDatabasePort;
   ownerId?: string;
   maxBytes?: number;
   allowedMimeTypes?: Set<string>;

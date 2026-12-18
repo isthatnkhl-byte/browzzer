@@ -72,7 +72,7 @@ import { AppStore } from "../electron/main/storage/appStore";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-ext-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-ext-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -248,15 +248,15 @@ describe("Feature A: Toolbar-Pinned Chrome Extensions & Native Popups", () => {
     expect(popupCtrl.activeExtensionId).toBeNull();
   });
 
-  it("maps chrome://extensions and other chrome:// routes to browzzer:// internal pages", () => {
-    expect(mapChromeInternalUrl("chrome://extensions")).toBe("browzzer://extensions");
-    expect(mapChromeInternalUrl("CHROME://Extensions/?id=abc")).toBe("browzzer://extensions");
-    expect(mapChromeInternalUrl("chrome://settings")).toBe("browzzer://settings");
-    expect(mapChromeInternalUrl("chrome://downloads")).toBe("browzzer://downloads");
+  it("maps chrome://extensions and other chrome:// routes to vizzard:// internal pages", () => {
+    expect(mapChromeInternalUrl("chrome://extensions")).toBe("vizzard://extensions");
+    expect(mapChromeInternalUrl("CHROME://Extensions/?id=abc")).toBe("vizzard://extensions");
+    expect(mapChromeInternalUrl("chrome://settings")).toBe("vizzard://settings");
+    expect(mapChromeInternalUrl("chrome://downloads")).toBe("vizzard://downloads");
     expect(mapChromeInternalUrl("chrome://unknown-page")).toBeNull();
 
     const normalizedExt = normalizeNavigationInput("chrome://extensions");
-    expect(normalizedExt).toBe("browzzer://extensions");
+    expect(normalizedExt).toBe("vizzard://extensions");
     expect(isDedicatedInternalRoute(normalizedExt)).toBe(true);
   });
 

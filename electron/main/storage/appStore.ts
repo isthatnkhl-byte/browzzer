@@ -21,8 +21,8 @@ import {
   type Workspace,
   type WorkspaceFavorite,
 } from "../../../shared/types";
-import type { BrowzzerDatabasePort, DatabaseClientPort } from "../ports/storage";
-import { openBrowzzerDatabase } from "./database";
+import type { VizzardDatabasePort, DatabaseClientPort } from "../ports/storage";
+import { openVizzardDatabase } from "./database";
 import { searchHistoryFts } from "./fts";
 
 export interface AgentVisitEntry {
@@ -78,7 +78,7 @@ const DEFAULT_SETTINGS: BrowserSettings = {
   theme: "dark",
   accentPreset: "violet",
   searchEngine: "google",
-  showBookmarksBar: false,
+  showBookmarksBar: true,
   adblockEnabled: true,
   adBlockExceptedSites: [],
   websiteZoom: {},
@@ -298,7 +298,7 @@ export class AppStore {
   private readonly secretStorage?: SafeStorageLike | null;
   private readonly ephemeral: boolean;
   private readonly initialSettings?: Partial<BrowserSettings>;
-  private readonly injectedDatabase?: BrowzzerDatabasePort;
+  private readonly injectedDatabase?: VizzardDatabasePort;
   private data: PersistedAppData;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private dirtyDomains = new Set<string>();
@@ -315,7 +315,7 @@ export class AppStore {
       safeStorage?: SafeStorageLike | null;
       ephemeral?: boolean;
       initialSettings?: Partial<BrowserSettings>;
-      database?: BrowzzerDatabasePort;
+      database?: VizzardDatabasePort;
     },
   ) {
     this.dataDir = dataDir;
@@ -323,8 +323,8 @@ export class AppStore {
     this.initialSettings = opts?.initialSettings;
     this.injectedDatabase = opts?.database;
     this.secretStorage = opts?.safeStorage;
-    this.legacyJsonPath = path.join(dataDir, "browzzer-store.json");
-    this.legacyBackupPath = path.join(dataDir, "browzzer-store.json.migrated.bak");
+    this.legacyJsonPath = path.join(dataDir, "vizzard-store.json");
+    this.legacyBackupPath = path.join(dataDir, "vizzard-store.json.migrated.bak");
 
     if (!this.ephemeral) {
       fs.mkdirSync(dataDir, { recursive: true });
@@ -517,11 +517,11 @@ export class AppStore {
     };
   }
 
-  private withDatabase<T>(fn: (db: BrowzzerDatabasePort) => T): T {
+  private withDatabase<T>(fn: (db: VizzardDatabasePort) => T): T {
     if (this.injectedDatabase) {
       return fn(this.injectedDatabase);
     }
-    const db = openBrowzzerDatabase({ dataDir: this.dataDir });
+    const db = openVizzardDatabase({ dataDir: this.dataDir });
     try {
       return fn(db);
     } finally {
@@ -737,7 +737,7 @@ export class AppStore {
     }
   }
 
-  private readDataFromDatabase(db: BrowzzerDatabasePort): PersistedAppData | null {
+  private readDataFromDatabase(db: VizzardDatabasePort): PersistedAppData | null {
     const rows = db.primary.all<{ domain_key: string; payload_json: string }>(
       "SELECT domain_key, payload_json FROM browser_store_domains",
     );
@@ -870,7 +870,7 @@ export class AppStore {
         return fromSql;
       }
 
-      // 2. Atomic one-time migration from legacy browzzer-store.json -> SQLite
+      // 2. Atomic one-time migration from legacy vizzard-store.json -> SQLite
       let migratedLegacy = false;
       let initialData: PersistedAppData | null = null;
       if (!migratedRow && fs.existsSync(this.legacyJsonPath)) {

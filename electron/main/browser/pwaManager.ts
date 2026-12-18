@@ -125,15 +125,15 @@ async function assertPublicManifestTarget(targetUrl: string): Promise<{ address:
     hostname === "localhost" || hostname.endsWith(".localhost") ||
     hostname.endsWith(".local") || hostname.endsWith(".internal") || hostname.endsWith(".onion")
   ) {
-    throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+    throw new Error("Private-network manifest targets are not fetched by Vizzard.");
   }
   if (isIP(hostname)) {
-    if (!isPublicAddress(hostname)) throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+    if (!isPublicAddress(hostname)) throw new Error("Private-network manifest targets are not fetched by Vizzard.");
     return { address: hostname, family: isIP(hostname) };
   }
   const addresses = await dns.lookup(hostname, { all: true, verbatim: true });
   if (addresses.length === 0 || addresses.some((item) => !isPublicAddress(item.address))) {
-    throw new Error("Private-network manifest targets are not fetched by Browzzer.");
+    throw new Error("Private-network manifest targets are not fetched by Vizzard.");
   }
   return { address: addresses[0].address, family: addresses[0].family };
 }
@@ -297,7 +297,7 @@ export class PwaWindowManager {
       minWidth: 480,
       minHeight: 400,
       autoHideMenuBar: true,
-      icon: path.join(__dirname, "../../../assets/browzzer.ico"),
+      icon: path.join(__dirname, "../../../assets/vizzard.ico"),
       title: appRecord.name,
       backgroundColor: appRecord.themeColor || "#101116",
       webPreferences: {
@@ -319,7 +319,7 @@ export class PwaWindowManager {
       cleanUa = wc
         .getUserAgent()
         .replace(/\s*Electron\/[\d.]+/, "")
-        .replace(/\s*Browzzer\/[\d.]+/, "")
+        .replace(/\s*Vizzard\/[\d.]+/, "")
         .replace(/\s{2,}/g, " ")
         .trim();
       wc.setUserAgent(cleanUa);

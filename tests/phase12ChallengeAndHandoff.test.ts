@@ -15,7 +15,7 @@ import {
 import { CdpSessionController, type CdpDebuggerLike } from "../electron/main/browser/cdpSession";
 import { TabOperationsGuard } from "../electron/main/core/tabOperations";
 import { validateIpcPayload } from "../electron/main/ipc/ipcGatekeeper";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { VaultStore } from "../electron/main/storage/vaultStore";
 import { SAVABLE_LOGIN_TTL_MS, type HandoffFramePacket } from "../shared/browserHandoff";
 import type { BrowserSettings } from "../shared/types";
@@ -404,8 +404,8 @@ describe("Phase 12: Automated Challenge Detection, Frame-Acked Handoff Canvas & 
   });
 
   it("12.3 tracks 5 recent accounts + progressive password prefix redaction, offers 10m RAM save-login, and saves to VaultStore", async () => {
-    const dir = makeTempDir("bwz-p12-login-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "browzzer.db") });
+    const dir = makeTempDir("vz-p12-login-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "vizzard.db") });
     try {
       const vault = new VaultStore(dir, {
         database: db,

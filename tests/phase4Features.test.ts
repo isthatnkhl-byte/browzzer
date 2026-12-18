@@ -82,7 +82,7 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
     expect(decryptVaultBackup(encrypted, "hunter-vault-pass")).toBe(JSON.stringify({ hello: "world" }));
     expect(() => decryptVaultBackup(encrypted, "wrong-pass")).toThrow();
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-v4-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-v4-"));
     try {
       const failClosedStore = new VaultStore(tmpDir);
       if (!failClosedStore.isEncryptionAvailable()) {
@@ -102,7 +102,7 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
 
       const backup = storeA.exportEncryptedBackup("top-secret-phrase", "ws-default");
 
-      const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-v4b-"));
+      const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-v4b-"));
       try {
         const storeB = new VaultStore(tmpDirB, { cipher });
         const restored = storeB.importEncryptedBackup(backup, "top-secret-phrase", "ws-default");
@@ -119,14 +119,14 @@ describe("Phase 4: 2FA TOTP, Vault Health, Encrypted Backup & OS Deep-Linking", 
   });
 
   it("extracts deep-link HTTP/HTTPS URLs and local .pdf / .html paths from argv & normalizes Never-Sleep hosts", () => {
-    expect(extractDeepLinkTargetFromArgv(["Browzzer.exe", "--flag", "https://discord.com/channels/@me"])).toBe(
+    expect(extractDeepLinkTargetFromArgv(["Vizzard.exe", "--flag", "https://discord.com/channels/@me"])).toBe(
       "https://discord.com/channels/@me",
     );
-    const localPdf = extractDeepLinkTargetFromArgv(["Browzzer.exe", "C:\\Docs\\manual.pdf"]);
-    expect(localPdf).toMatch(/^browzzer:\/\/tools\?file=.*manual\.pdf$/i);
-    const localHtml = extractDeepLinkTargetFromArgv(["Browzzer.exe", "C:\\Docs\\index.html"]);
+    const localPdf = extractDeepLinkTargetFromArgv(["Vizzard.exe", "C:\\Docs\\manual.pdf"]);
+    expect(localPdf).toMatch(/^vizzard:\/\/tools\?file=.*manual\.pdf$/i);
+    const localHtml = extractDeepLinkTargetFromArgv(["Vizzard.exe", "C:\\Docs\\index.html"]);
     expect(localHtml).toMatch(/^file:\/\/\/.*index\.html$/i);
-    expect(extractDeepLinkTargetFromArgv(["Browzzer.exe", "--allow-file-access-from-files"])).toBeNull();
+    expect(extractDeepLinkTargetFromArgv(["Vizzard.exe", "--allow-file-access-from-files"])).toBeNull();
 
     expect(normalizeNeverSleepHost("https://Discord.com/app")).toBe("discord.com");
     expect(normalizeNeverSleepHost("localhost:5173")).toBe("localhost");

@@ -24,7 +24,7 @@ import {
 import { formatAttachmentsForModel } from "./attachments";
 import type {
   AgentToolDefinition,
-  BrowzzerDatabasePort,
+  VizzardDatabasePort,
   McpIntegrationPort,
   MemoryBrief,
   ModelTracesPort,
@@ -302,15 +302,62 @@ export interface SendMessageRunOptions {
  * Agentic Cloud Loop + `ChatRequestBuilder` + Active-Tab Injector,
  * running locally against your chosen LLM provider (Anthropic, OpenAI, Gemini, Ollama, Claude ACP).
  */
+function formatUiSafeAiError(raw: string): string {
+  const cleaned = raw.trim();
+  const phaseMatch = /\s*\[request phase: [^\]]+\]/i.exec(cleaned);
+  const phaseSuffix = phaseMatch ? ` ${phaseMatch[0].trim()}` : "";
+  const withoutPhase = phaseMatch ? cleaned.replace(phaseMatch[0], "").trim() : cleaned;
+
+  const jsonStart = withoutPhase.indexOf("{");
+  if (jsonStart >= 0) {
+    const prefix = withoutPhase.slice(0, jsonStart).replace(/:\s*$/, "").trim();
+    const candidateJson = withoutPhase.slice(jsonStart);
+    try {
+      const parsed = JSON.parse(candidateJson) as {
+        error?: { code?: number; status?: string; message?: string } | string;
+        message?: string;
+      };
+      const errObj =
+        parsed.error && typeof parsed.error === "object"
+          ? parsed.error
+          : undefined;
+      const errMsg =
+        (errObj && typeof errObj.message === "string" && errObj.message) ||
+        (typeof parsed.error === "string" ? parsed.error : undefined) ||
+        (typeof parsed.message === "string" ? parsed.message : undefined);
+      if (errMsg) {
+        const singleLineMsg = errMsg.replace(/\s+/g, " ").trim();
+        const clippedMsg =
+          singleLineMsg.length > 260 ? `${singleLineMsg.slice(0, 257)}...` : singleLineMsg;
+        const statusTag = errObj?.status ? ` (${errObj.status})` : "";
+        const head = prefix ? `${prefix}: ` : "";
+        return `${head}${clippedMsg}${statusTag}${phaseSuffix}`;
+      }
+    } catch {
+      // Fall back to line-compacted clipping below
+    }
+  }
+
+  const normalized = withoutPhase.replace(/\s+/g, " ").trim();
+  const clipped = normalized.length > 320 ? `${normalized.slice(0, 317)}...` : normalized;
+  return `${clipped}${phaseSuffix}`;
+}
+
 export class AiAgentLoop {
   private readonly tabPool: TabPoolManager;
   private readonly toolExecutor: ToolExecutor;
   private readonly rateLimiter: AgentRateLimiter;
   private readonly getSettings: () => BrowserSettings;
   private readonly onStateChanged: (state: ChatLoopState) => void;
+  private readonly onStreamDelta?: (delta: {
+    sessionId: string;
+    messageId: string;
+    text: string;
+    thinkingText?: string;
+  }) => void;
   private readonly threadQueue?: ThreadQueue;
   private readonly traces?: ModelTracesPort;
-  private readonly database?: BrowzzerDatabasePort;
+  private readonly database?: VizzardDatabasePort;
   private readonly tasks?: TaskPort;
   private readonly integrations?: McpIntegrationPort;
   private readonly keepOutStore?: KeepOutStore;
@@ -368,12 +415,18 @@ export class AiAgentLoop {
     rateLimiter: AgentRateLimiter;
     getSettings: () => BrowserSettings;
     onStateChanged: (state: ChatLoopState) => void;
+    onStreamDelta?: (delta: {
+      sessionId: string;
+      messageId: string;
+      text: string;
+      thinkingText?: string;
+    }) => void;
     threadQueue?: ThreadQueue;
     traces?: ModelTracesPort;
     tasks?: TaskPort;
     integrations?: McpIntegrationPort;
     keepOutStore?: KeepOutStore;
-    database?: BrowzzerDatabasePort;
+    database?: VizzardDatabasePort;
     dataDir?: string;
     longTaskCheckInMs?: number;
     recallMemory?: (
@@ -387,6 +440,7 @@ export class AiAgentLoop {
     this.rateLimiter = opts.rateLimiter;
     this.getSettings = opts.getSettings;
     this.onStateChanged = opts.onStateChanged;
+    this.onStreamDelta = opts.onStreamDelta;
     this.threadQueue = opts.threadQueue;
     this.traces = opts.traces;
     this.database = opts.database;
@@ -397,7 +451,7 @@ export class AiAgentLoop {
       typeof opts.longTaskCheckInMs === "number" && opts.longTaskCheckInMs > 0
         ? opts.longTaskCheckInMs
         : LONG_TASK_CHECKIN_INTERVAL_MS;
-    const baseDataDir = opts.dataDir || join(os.tmpdir(), "browzzer-agent");
+    const baseDataDir = opts.dataDir || join(os.tmpdir(), "vizzard-agent");
     this.tasks =
       opts.tasks ??
       (opts.database
@@ -841,7 +895,7 @@ export class AiAgentLoop {
     const snap = tab?.getSnapshot();
     const rawUrl = snap?.url || opts?.url;
     const safeUrl = rawUrl ? redactSensitiveUrlParams(rawUrl) : undefined;
-    if (safeUrl && (safeUrl.startsWith("browzzer://") || this.keepOutStore?.isBlocked(safeUrl))) {
+    if (safeUrl && (safeUrl.startsWith("vizzard://") || this.keepOutStore?.isBlocked(safeUrl))) {
       return;
     }
     const resolvedTabId = tab?.id;
@@ -1319,7 +1373,7 @@ export class AiAgentLoop {
           id: crypto.randomUUID(),
           role: "assistant",
           text:
-            `No API key configured for provider "${settings.ai.provider}". Open Settings (browzzer://settings) or click the key icon in the AI sidebar to add your API key — or switch to Ollama for local zero-key inference.\n\n` +
+            `No API key configured for provider "${settings.ai.provider}". Open Settings (vizzard://settings) or click the key icon in the AI sidebar to add your API key — or switch to Ollama for local zero-key inference.\n\n` +
             `Tip: While configured without a key, you can still use all tabs, workspaces, adblocker, downloads, history, and Take Over / Hand Back controls.`,
           timestamp: Date.now(),
         });
@@ -1340,7 +1394,8 @@ export class AiAgentLoop {
           timestamp: Date.now(),
         });
       } else {
-        this.error = err instanceof Error ? err.message : String(err);
+        const rawErr = err instanceof Error ? err.message : String(err);
+        this.error = formatUiSafeAiError(rawErr);
         this.status = "error";
         this.messages.push({
           id: crypto.randomUUID(),
@@ -1600,6 +1655,36 @@ export class AiAgentLoop {
       this.tabPool.setCompanionActivity?.("thinking", focusTabId ?? undefined);
 
       let lastStreamPush = 0;
+      let trailingStreamTimer: ReturnType<typeof setTimeout> | null = null;
+      const emitLightweightStreamUpdate = (forceImmediate = false) => {
+        const flushNow = () => {
+          lastStreamPush = Date.now();
+          if (this.onStreamDelta) {
+            this.onStreamDelta({
+              sessionId: this.sessionId,
+              messageId: assistantMsg.id,
+              text: assistantMsg.text,
+              ...(assistantMsg.thinkingText ? { thinkingText: assistantMsg.thinkingText } : {}),
+            });
+          } else {
+            this.publish();
+          }
+        };
+        const now = Date.now();
+        if (forceImmediate || lastStreamPush === 0 || now - lastStreamPush >= 18) {
+          if (trailingStreamTimer) {
+            clearTimeout(trailingStreamTimer);
+            trailingStreamTimer = null;
+          }
+          flushNow();
+        } else if (!trailingStreamTimer) {
+          trailingStreamTimer = setTimeout(() => {
+            trailingStreamTimer = null;
+            flushNow();
+          }, 18);
+        }
+      };
+
       let modelReply: ModelTurnResponse;
       try {
         modelReply = await this.callProvider(
@@ -1615,23 +1700,19 @@ export class AiAgentLoop {
             moveOwnerFirst: ctx.moveOwnerFirst,
             onTextDelta: (accumulated) => {
               assistantMsg.text = accumulated;
-              const now = Date.now();
-              if (lastStreamPush === 0 || now - lastStreamPush >= 12) {
-                lastStreamPush = now;
-                this.publish();
-              }
+              emitLightweightStreamUpdate(false);
             },
             onThinkingDelta: (accumulatedThinking) => {
               assistantMsg.thinkingText = accumulatedThinking;
-              const now = Date.now();
-              if (lastStreamPush === 0 || now - lastStreamPush >= 24) {
-                lastStreamPush = now;
-                this.publish();
-              }
+              emitLightweightStreamUpdate(false);
             },
           },
         );
       } catch (err) {
+        if (trailingStreamTimer) {
+          clearTimeout(trailingStreamTimer);
+          trailingStreamTimer = null;
+        }
         const idx = this.messages.indexOf(assistantMsg);
         if (idx !== -1 && !assistantMsg.text && !assistantMsg.toolCalls?.length) {
           this.messages.splice(idx, 1);
@@ -1675,6 +1756,10 @@ export class AiAgentLoop {
         throw err;
       }
 
+      if (trailingStreamTimer) {
+        clearTimeout(trailingStreamTimer);
+        trailingStreamTimer = null;
+      }
       ctx.commitMemory?.();
       assistantMsg.streaming = false;
       assistantMsg.modelUsed = modelReply.model ?? ai.model;
@@ -2910,7 +2995,7 @@ export class AiAgentLoop {
         : allTools;
 
       const workerSystem = [
-        `You are an isolated Browzzer subagent assigned role "${task.role}" (worker session "${branch.id}").`,
+        `You are an isolated Vizzard subagent assigned role "${task.role}" (worker session "${branch.id}").`,
         `Work strictly on your own isolated tabs or MCP tools. Never modify, click, or close tabs labeled [sibling-isolated] or [parent] in tab_list.`,
         task.tabId
           ? `Assigned tabId: ${task.tabId}. Start by reading or snapshotting it.`

@@ -31,7 +31,7 @@ import {
   type QuickGoogleLoginPrompt,
   type SitePermissionKind,
 } from "../../shared/types";
-import { createBrowzzerApplication, createDesktopShellState, type DesktopShellState } from "./composition";
+import { createVizzardApplication, createDesktopShellState, type DesktopShellState } from "./composition";
 import { ingestAttachmentPaths } from "./agent/attachments";
 import { AdblockEngine, KNOWN_ADBLOCK_EXTENSIONS } from "./browser/adblockEngine";
 import { AppUpdater } from "./browser/appUpdater";
@@ -75,12 +75,20 @@ import {
   getWorkspaceSession,
 } from "./browser/sessionManager";
 import { SiteInfoPopoverController } from "./browser/siteInfoPopover";
+import {
+  OmniboxNotchController,
+  ToolsNotchController,
+  type OmniboxNotchState,
+  type ToolsNotchState,
+} from "./browser/topNotchOverlays";
+import { buildCombinedSuggestions } from "../../shared/searchSuggestions";
 import { TabPoolManager, resolveTabPreloadPath, type TabRuntime } from "./browser/tabManager";
 import { TabHoverPreviewController } from "./browser/tabHoverPreview";
 import {
   buildIncognitoSpawnSpec,
   extractDeepLinkTargetFromArgv,
   normalizeNeverSleepHost,
+  registerWindowsBrowserCapabilities,
 } from "./browser/osIntegration";
 import {
   buildStudioUrl,
@@ -112,14 +120,14 @@ import { IpcGatekeeper } from "./ipc/ipcGatekeeper";
 import { BrowserControlMcpServer } from "./mcp/browserControlServer";
 import { McpManager } from "./mcp/mcpManager";
 import { SmtcService } from "./smtc/smtcService";
-import { freeBrowzzerStorage, inspectBrowzzerDiskUsage } from "./storage/storageInspector";
+import { freeVizzardStorage, inspectVizzardDiskUsage } from "./storage/storageInspector";
 import { shouldUseStrictWebRtc } from "./network/leakGuard";
 import { VpnManager } from "./network/vpnManager";
 
 export function normalizeUserAgentHeader(raw: string): string {
   return raw
     .replace(/\s*Electron\/[\d.]+/gi, "")
-    .replace(/\s*Browzzer\/[\d.]+/gi, "")
+    .replace(/\s*Vizzard\/[\d.]+/gi, "")
     .replace(/\bElectron\b/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
@@ -157,6 +165,15 @@ const ACCENT_HEX_MAP: Record<string, string> = {
   rose: "#ec4899",
 };
 
+const ACCENT_SECONDARY_HEX_MAP: Record<string, string> = {
+  violet: "#c084fc",
+  cobalt: "#38bdf8",
+  emerald: "#00e5ff",
+  indigo: "#818cf8",
+  amber: "#fde047",
+  rose: "#fb7185",
+};
+
 function resolveRuntimeAppVersion(): string {
   try {
     const pkgPath = path.join(app.getAppPath(), "package.json");
@@ -173,12 +190,12 @@ function resolveRuntimeAppVersion(): string {
 }
 
 const IS_INCOGNITO_PROCESS = process.argv.includes("--incognito");
-const INCOGNITO_TMP_PREFIX = "browzzer-incog-proc-";
+const INCOGNITO_TMP_PREFIX = "vizzard-incog-proc-";
 
 function readIncognitoBaselineSettings(defaultUserDataDir: string): Partial<import("../../shared/types").BrowserSettings> | undefined {
   try {
-    const dataRoot = path.join(defaultUserDataDir, "browzzer-data");
-    const dbPath = path.join(dataRoot, "browzzer.db");
+    const dataRoot = path.join(defaultUserDataDir, "vizzard-data");
+    const dbPath = path.join(dataRoot, "vizzard.db");
     let rawSettings: Record<string, unknown> | undefined;
 
     if (fs.existsSync(dbPath)) {
@@ -203,8 +220,8 @@ function readIncognitoBaselineSettings(defaultUserDataDir: string): Partial<impo
     }
 
     if (!rawSettings) {
-      const storeFile = path.join(dataRoot, "browzzer-store.json");
-      const backupFile = path.join(dataRoot, "browzzer-store.json.migrated.bak");
+      const storeFile = path.join(dataRoot, "vizzard-store.json");
+      const backupFile = path.join(dataRoot, "vizzard-store.json.migrated.bak");
       const jsonPath = fs.existsSync(storeFile)
         ? storeFile
         : fs.existsSync(backupFile)
@@ -262,7 +279,7 @@ function cleanupStaleIncognitoTempDirs(): void {
   }
 }
 
-const PERSISTENT_TUNNELS_DIR = path.join(app.getPath("userData"), "browzzer-data", "tunnels");
+const PERSISTENT_TUNNELS_DIR = path.join(app.getPath("userData"), "vizzard-data", "tunnels");
 
 function launchDetachedIncognitoProcess(): void {
   const spec = buildIncognitoSpawnSpec({
@@ -284,7 +301,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   let uiView: WebContentsView | null = null;
   let ytMusicView: WebContentsView | null = null;
   let ytMusicOpen = false;
-  const dataDir = path.join(app.getPath("userData"), "browzzer-data");
+  const dataDir = path.join(app.getPath("userData"), "vizzard-data");
   const ipc = new IpcGatekeeper();
   ipc.registerHandlers();
   let runtimeVault: import("./ports/vault").VaultPort | null = null;
@@ -314,7 +331,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       height: 740,
       minWidth: 420,
       minHeight: 540,
-      title: `Sign in — ${parsed.hostname} — Browzzer`,
+      title: `Sign in — ${parsed.hostname} — Vizzard`,
       parent: mainWindow,
       autoHideMenuBar: true,
       backgroundColor: "#111216",
@@ -378,7 +395,7 @@ function createAppWindow(shellState: DesktopShellState): void {
             .catch(() => {});
         },
       });
-  const appRuntime = createBrowzzerApplication({
+  const appRuntime = createVizzardApplication({
     dataDir,
     ephemeral: IS_INCOGNITO_PROCESS,
     initialSettings: shellState.incognitoBaselineSettings,
@@ -407,13 +424,13 @@ function createAppWindow(shellState: DesktopShellState): void {
     minHeight: 680,
     show: false,
     frame: false,
-    icon: path.join(__dirname, "../../../assets/browzzer.ico"),
+    icon: path.join(__dirname, "../../../assets/vizzard.ico"),
     backgroundColor: IS_INCOGNITO_PROCESS
       ? "#13151a"
       : store.getSettings().theme === "dark"
         ? "#101116"
         : "#f4f3f6",
-    title: IS_INCOGNITO_PROCESS ? "Browzzer — Incognito" : "Browzzer",
+    title: IS_INCOGNITO_PROCESS ? "Vizzard — Incognito" : "Vizzard",
   });
   shellState.mainWindow = mainWindow;
 
@@ -476,6 +493,26 @@ function createAppWindow(shellState: DesktopShellState): void {
   const popoverPreloadPath = path.join(__dirname, "../preload/popoverPreload.js");
   const tabHoverPreview = new TabHoverPreviewController(mainWindow);
   const siteInfoPopover = new SiteInfoPopoverController(mainWindow, popoverPreloadPath);
+  const omniboxNotch = new OmniboxNotchController(mainWindow, popoverPreloadPath);
+  const toolsNotch = new ToolsNotchController(mainWindow, popoverPreloadPath);
+  const hideTopNotches = (immediate = false) => {
+    omniboxNotch.hide(immediate);
+    toolsNotch.hide(immediate);
+  };
+  let lastOmniboxAnchorRect: import("../../shared/types").LayoutViewportRect = {
+    x: 260,
+    y: 38,
+    width: 280,
+    height: 28,
+  };
+  let lastToolsAnchorRect: import("../../shared/types").LayoutViewportRect = {
+    x: 1120,
+    y: 38,
+    width: 52,
+    height: 28,
+  };
+  let omniboxSuggestSeq = 0;
+  const notchToolsUiFlags = { readerActive: false, focusMode: false };
   const autofillPopover = new AutofillPopoverController(mainWindow, popoverPreloadPath);
   const commandPalette = new CommandPaletteController(mainWindow, popoverPreloadPath);
   const extensionPopup = new ExtensionPopupController(mainWindow, (url) => {
@@ -491,13 +528,21 @@ function createAppWindow(shellState: DesktopShellState): void {
   let lastUiWidth = 0;
   let lastUiHeight = 0;
   const syncUiBounds = (force = false) => {
-    if (!mainWindow || mainWindow.isDestroyed() || !uiView) return;
+    if (!mainWindow || mainWindow.isDestroyed() || !uiView || mainWindow.isMinimized()) return;
     const { width, height } = mainWindow.getContentBounds();
-    if (width <= 0 || height <= 0) return;
+    if (width < 40 || height < 40) return;
     if (!force && width === lastUiWidth && height === lastUiHeight) return;
     lastUiWidth = width;
     lastUiHeight = height;
+    uiView.setVisible(true);
     uiView.setBounds({ x: 0, y: 0, width, height });
+    if (force) {
+      try {
+        uiView.webContents.invalidate();
+      } catch {
+        // Ignore invalidate errors
+      }
+    }
   };
   syncUiBounds(true);
   mainWindow.on("resize", () => syncUiBounds(false));
@@ -619,6 +664,11 @@ function createAppWindow(shellState: DesktopShellState): void {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let isHtmlFullscreen = false;
+  let deferredExitFullscreenOnRestore = false;
+  let wasFullscreenBeforeMinimize = false;
+  let preFullscreenMaximized = false;
+  let preFullscreenBounds: Electron.Rectangle | null = null;
+  let minimizeFromFullscreenTimer: ReturnType<typeof setTimeout> | null = null;
   let uiCommandSeq = 0;
   let uiKeysoundSeq = 0;
   const activeDownloads = new Map<string, DownloadItem>();
@@ -652,26 +702,65 @@ function createAppWindow(shellState: DesktopShellState): void {
     for (const t of transitionSettleTimers) clearTimeout(t);
     transitionSettleTimers = [];
 
-    const runSync = () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
+    const runSync = (forceRelayout = false) => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
       syncUiBounds(true);
-      tabPool?.relayout();
       publishWindowState();
+      tabPool?.relayout(forceRelayout);
     };
-    runSync();
+    runSync(true);
     // Windows frameless windows settle final workArea/DPI bounds asynchronously after leaving fullscreen/maximize
-    transitionSettleTimers.push(setTimeout(runSync, 60));
-    transitionSettleTimers.push(setTimeout(runSync, 180));
+    transitionSettleTimers.push(setTimeout(() => runSync(false), 60));
+    transitionSettleTimers.push(
+      setTimeout(() => {
+        runSync(true);
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+          publishUiCommand("sync-layout");
+        }
+      }, 190),
+    );
+    transitionSettleTimers.push(
+      setTimeout(() => {
+        runSync(true);
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+          publishUiCommand("sync-layout");
+        }
+      }, 380),
+    );
   };
 
   const publishUiCommand = (
-    kind: "focus-omnibox" | "open-find" | "toggle-ai" | "toggle-sidebar" | "toggle-focus" | "toggle-tab-layout",
+    kind:
+      | "focus-omnibox"
+      | "open-find"
+      | "toggle-ai"
+      | "toggle-sidebar"
+      | "toggle-focus"
+      | "toggle-tab-layout"
+      | "open-drawer"
+      | "open-url"
+      | "toggle-reader"
+      | "toggle-bookmarks-bar"
+      | "sync-layout",
+    extras?: {
+      drawer?:
+        | "vpn"
+        | "downloads"
+        | "shield"
+        | "extensions"
+        | "reader"
+        | "vault"
+        | "sessions"
+        | "audio-mixer"
+        | null;
+      url?: string;
+    },
   ) => {
-    if (uiView && !uiView.webContents.isDestroyed()) {
+    if (kind !== "open-url" && kind !== "sync-layout" && uiView && !uiView.webContents.isDestroyed()) {
       uiView.webContents.focus();
     }
     uiCommandSeq += 1;
-    ipc.publishState("ui.command", { seq: uiCommandSeq, kind });
+    ipc.publishState("ui.command", { seq: uiCommandSeq, kind, ...extras });
   };
 
   const appUpdater = new AppUpdater({
@@ -690,14 +779,84 @@ function createAppWindow(shellState: DesktopShellState): void {
   });
   ipc.publishState("update.state", appUpdater.getState());
 
-  mainWindow.on("enter-full-screen", () => syncWindowAfterTransition(false));
+  mainWindow.on("enter-full-screen", () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !preFullscreenBounds) {
+      preFullscreenMaximized = mainWindow.isMaximized();
+      try {
+        preFullscreenBounds = mainWindow.getNormalBounds();
+      } catch {
+        preFullscreenBounds = null;
+      }
+    }
+    syncWindowAfterTransition(false);
+  });
   mainWindow.on("leave-full-screen", () => {
+    lastUiWidth = 0;
+    lastUiHeight = 0;
     const active = tabPool?.getActiveTab();
     const wc = active?.view?.webContents;
     if (isHtmlFullscreen && wc && !wc.isDestroyed()) {
       void wc.executeJavaScript("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{})", true).catch(() => {});
     }
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+      try {
+        const cur = mainWindow.getContentBounds();
+        if ((cur.width < 320 || cur.height < 240) && preFullscreenBounds) {
+          mainWindow.setBounds(preFullscreenBounds);
+        }
+        if (preFullscreenMaximized && !mainWindow.isMaximized()) {
+          mainWindow.maximize();
+        }
+      } catch {
+        // Ignore bounds restore failure
+      }
+    }
+    preFullscreenMaximized = false;
+    preFullscreenBounds = null;
     syncWindowAfterTransition(true);
+  });
+  const handleWindowRestore = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+    lastUiWidth = 0;
+    lastUiHeight = 0;
+    const shouldExitFullscreen =
+      deferredExitFullscreenOnRestore || wasFullscreenBeforeMinimize;
+    deferredExitFullscreenOnRestore = false;
+    wasFullscreenBeforeMinimize = false;
+    if (shouldExitFullscreen) {
+      isHtmlFullscreen = false;
+      const active = tabPool?.getActiveTab();
+      const wc = active?.view?.webContents;
+      if (wc && !wc.isDestroyed()) {
+        void wc
+          .executeJavaScript("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{})", true)
+          .catch(() => {});
+      }
+      if (mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      }
+      try {
+        const cur = mainWindow.getContentBounds();
+        if ((cur.width < 320 || cur.height < 240) && preFullscreenBounds) {
+          mainWindow.setBounds(preFullscreenBounds);
+        }
+        if (preFullscreenMaximized && !mainWindow.isMaximized()) {
+          mainWindow.maximize();
+        }
+      } catch {
+        // Ignore bounds restore errors
+      }
+      syncWindowAfterTransition(true);
+    } else {
+      syncWindowAfterTransition(false);
+    }
+  };
+  mainWindow.on("restore", handleWindowRestore);
+  mainWindow.on("show", handleWindowRestore);
+  mainWindow.on("focus", () => {
+    if (wasFullscreenBeforeMinimize || deferredExitFullscreenOnRestore) {
+      handleWindowRestore();
+    }
   });
   mainWindow.on("maximize", () => syncWindowAfterTransition(false));
   mainWindow.on("unmaximize", () => syncWindowAfterTransition(false));
@@ -843,7 +1002,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   };
 
   const handleWillDownload = (_ev: any, item: DownloadItem, webContents?: electron.WebContents) => {
-    if ((item as unknown as { __bwzQuarantineClaimed?: boolean }).__bwzQuarantineClaimed) {
+    if ((item as unknown as { __vzQuarantineClaimed?: boolean }).__vzQuarantineClaimed) {
       return;
     }
     const id = crypto.randomUUID();
@@ -1245,6 +1404,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     if (!incognitoActive && !tabPool.hasTabsInWorkspace(INCOGNITO_WORKSPACE_ID)) return;
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     for (const d of incognitoDownloads) {
       const activeDl = activeDownloads.get(d.id);
@@ -1278,7 +1438,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       const returnWsId = store.getWorkspaces().activeWorkspaceId;
       const { hasTabs } = tabPool.switchWorkspace(returnWsId);
       if (!hasTabs) {
-        tabPool.createTab({ url: "browzzer://newtab", workspaceId: returnWsId, focus: true });
+        tabPool.createTab({ url: "vizzard://newtab", workspaceId: returnWsId, focus: true });
       }
     }
     ipc.publishState("downloads.state", { downloads: store.getDownloads() });
@@ -1376,7 +1536,22 @@ function createAppWindow(shellState: DesktopShellState): void {
     },
     onHtmlFullscreenChanged: (_tabId, entering) => {
       isHtmlFullscreen = entering;
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen() !== entering) {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (entering) {
+        preFullscreenMaximized = mainWindow.isMaximized();
+        try {
+          preFullscreenBounds = mainWindow.getNormalBounds();
+        } catch {
+          preFullscreenBounds = null;
+        }
+      }
+      if (mainWindow.isMinimized()) {
+        if (!entering) {
+          deferredExitFullscreenOnRestore = true;
+        }
+        return;
+      }
+      if (mainWindow.isFullScreen() !== entering) {
         mainWindow.setFullScreen(entering);
       }
       syncWindowAfterTransition(!entering);
@@ -1427,7 +1602,7 @@ function createAppWindow(shellState: DesktopShellState): void {
               const savedGoogleCreds = vault
                 .findForOrigin(tab.workspaceId, "https://accounts.google.com")
                 .find((entry) => entry.username.toLowerCase() === pendingContinue.email.toLowerCase());
-              wc.send("browzzer:trigger-google-continue", {
+              wc.send("vizzard:trigger-google-continue", {
                 email: pendingContinue.email,
                 password: savedGoogleCreds?.password,
               });
@@ -1601,6 +1776,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   const openCommandPalette = async () => {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     const workspaces = IS_INCOGNITO_PROCESS ? [] : store.getWorkspaces().workspaces;
     const activeWorkspaceId = getEffectiveWorkspaceId();
@@ -1694,17 +1870,17 @@ function createAppWindow(shellState: DesktopShellState): void {
       { id: "act:cleanup-ws", title: "Clean Up Workspace (Deduplicate & Group by Domain)", subtitle: "Organize open tabs automatically", keywords: "cleanup deduplicate duplicate organize group tabs", action: { kind: "cleanup-workspace", archiveStaleMinutes: 0 } },
       { id: "act:archive-stale", title: "Archive Idle Tabs to Saved Session", subtitle: "Deduplicate & archive background tabs > 30m", keywords: "archive stale idle cleanup session", action: { kind: "cleanup-workspace", archiveStaleMinutes: 30 } },
       { id: "act:save-session", title: "Save Current Workspace Tabs as Session", subtitle: "Snapshot tabs & groups", keywords: "save session collection", action: { kind: "save-session" } },
-      { id: "act:nav-settings", title: "Open Settings", subtitle: "browzzer://settings", keywords: "preferences import", action: { kind: "open-url", url: "browzzer://settings" } },
-      { id: "act:nav-bookmarks", title: "Open Bookmarks", subtitle: "browzzer://bookmarks", keywords: "favorites folders", action: { kind: "open-url", url: "browzzer://bookmarks" } },
-      { id: "act:nav-downloads", title: "Open Downloads", subtitle: "Ctrl+J", keywords: "files", action: { kind: "open-url", url: "browzzer://downloads" } },
-      { id: "act:nav-tools", title: "Open PDF Studio", subtitle: "browzzer://tools", keywords: "pdf annotate highlight summary studio tools", action: { kind: "open-url", url: "browzzer://tools" } },
-      { id: "act:nav-reader", title: "Open File & Markdown Reader", subtitle: "browzzer://reader", keywords: "md markdown docx pptx xlsx csv reader previewer", action: { kind: "open-url", url: "browzzer://reader" } },
-      { id: "act:nav-extensions", title: "Open Extensions & Web Store", subtitle: "browzzer://extensions", keywords: "extensions crx plugins", action: { kind: "open-url", url: "browzzer://extensions" } },
-      { id: "act:nav-apps", title: "Open Standalone Web Apps", subtitle: "browzzer://apps", keywords: "pwa standalone desktop app", action: { kind: "open-url", url: "browzzer://apps" } },
-      { id: "act:nav-external-apps", title: "Open External Apps & MCP Connectors", subtitle: "browzzer://external-apps", keywords: "external apps mcp oauth linear notion github gmail slack connectors", action: { kind: "open-url", url: "browzzer://external-apps" } },
-      { id: "act:nav-history", title: "Open History & Data Usage", subtitle: "Ctrl+H", keywords: "visited cache storage disk data", action: { kind: "open-url", url: "browzzer://history" } },
-      { id: "act:nav-passwords", title: "Open Password Vault", subtitle: "browzzer://passwords", keywords: "vault logins", action: { kind: "open-url", url: "browzzer://passwords" } },
-      { id: "act:nav-browsetime", title: "Open Browse Time & Stats", subtitle: "browzzer://browsetime", keywords: "analytics time", action: { kind: "open-url", url: "browzzer://browsetime" } },
+      { id: "act:nav-settings", title: "Open Settings", subtitle: "vizzard://settings", keywords: "preferences import", action: { kind: "open-url", url: "vizzard://settings" } },
+      { id: "act:nav-bookmarks", title: "Open Bookmarks", subtitle: "vizzard://bookmarks", keywords: "favorites folders", action: { kind: "open-url", url: "vizzard://bookmarks" } },
+      { id: "act:nav-downloads", title: "Open Downloads", subtitle: "Ctrl+J", keywords: "files", action: { kind: "open-url", url: "vizzard://downloads" } },
+      { id: "act:nav-tools", title: "Open PDF Studio", subtitle: "vizzard://tools", keywords: "pdf annotate highlight summary studio tools", action: { kind: "open-url", url: "vizzard://tools" } },
+      { id: "act:nav-reader", title: "Open File & Markdown Reader", subtitle: "vizzard://reader", keywords: "md markdown docx pptx xlsx csv reader previewer", action: { kind: "open-url", url: "vizzard://reader" } },
+      { id: "act:nav-extensions", title: "Open Extensions & Web Store", subtitle: "vizzard://extensions", keywords: "extensions crx plugins", action: { kind: "open-url", url: "vizzard://extensions" } },
+      { id: "act:nav-apps", title: "Open Standalone Web Apps", subtitle: "vizzard://apps", keywords: "pwa standalone desktop app", action: { kind: "open-url", url: "vizzard://apps" } },
+      { id: "act:nav-external-apps", title: "Open External Apps & MCP Connectors", subtitle: "vizzard://external-apps", keywords: "external apps mcp oauth linear notion github gmail slack connectors", action: { kind: "open-url", url: "vizzard://external-apps" } },
+      { id: "act:nav-history", title: "Open History & Data Usage", subtitle: "Ctrl+H", keywords: "visited cache storage disk data", action: { kind: "open-url", url: "vizzard://history" } },
+      { id: "act:nav-passwords", title: "Open Password Vault", subtitle: "vizzard://passwords", keywords: "vault logins", action: { kind: "open-url", url: "vizzard://passwords" } },
+      { id: "act:nav-browsetime", title: "Open Browse Time & Stats", subtitle: "vizzard://browsetime", keywords: "analytics time", action: { kind: "open-url", url: "vizzard://browsetime" } },
     ];
     for (const a of browserActions) {
       items.push({
@@ -1818,7 +1994,7 @@ function createAppWindow(shellState: DesktopShellState): void {
         }
       } else {
         tabPool.createTab({
-          url: "browzzer://newtab",
+          url: "vizzard://newtab",
           workspaceId: activeWsId,
           focus: true,
         });
@@ -1860,14 +2036,14 @@ function createAppWindow(shellState: DesktopShellState): void {
     }
 
     if (key === "h" && !input.shift) {
-      if (active) tabPool.navigateTab(active.id, "browzzer://history");
-      else tabPool.createTab({ url: "browzzer://history", focus: true });
+      if (active) tabPool.navigateTab(active.id, "vizzard://history");
+      else tabPool.createTab({ url: "vizzard://history", focus: true });
       return true;
     }
 
     if (key === "j" && !input.shift) {
-      if (active) tabPool.navigateTab(active.id, "browzzer://downloads");
-      else tabPool.createTab({ url: "browzzer://downloads", focus: true });
+      if (active) tabPool.navigateTab(active.id, "vizzard://downloads");
+      else tabPool.createTab({ url: "vizzard://downloads", focus: true });
       return true;
     }
 
@@ -1949,6 +2125,9 @@ function createAppWindow(shellState: DesktopShellState): void {
     onChatStateChanged: (chatState) => {
       appRuntime.keepAwake.set(chatState.status === "running");
       ipc.publishState("chat.state", chatState);
+    },
+    onStreamDelta: (delta) => {
+      ipc.publishState("chat.delta", delta);
     },
   });
   browserControlMcpServer = new BrowserControlMcpServer({
@@ -2123,6 +2302,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("tabs:close", async (p) => {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     if (pipWindow.currentTabId === p.tabId) {
       returnTabFromPip(p.tabId);
@@ -2156,6 +2336,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("tabs:focus", (p) => {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     return { focused: tabPool.focusTab(p.tabId) };
   });
@@ -2165,6 +2346,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   });
   ipc.handle("tabs:navigate", (p) => {
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     return { ok: tabPool.navigateTab(p.tabId, p.input) };
   });
@@ -2240,6 +2422,8 @@ function createAppWindow(shellState: DesktopShellState): void {
     return { ok: ok !== null };
   });
   ipc.handle("tabs:set-viewport", (p) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+    if (p.primary.width < 40 || p.primary.height < 40) return;
     tabPool.setViewportRects(p.primary, p.secondary, p.panes);
   });
   ipc.handle("tabs:group-add", (p) => {
@@ -2421,7 +2605,7 @@ function createAppWindow(shellState: DesktopShellState): void {
           }
         : {
             label: "Pin to Workspace Favorites",
-            enabled: !snap.url.startsWith("browzzer://"),
+            enabled: !snap.url.startsWith("vizzard://"),
             click: () => {
               store.addFavorite(wsId, {
                 url: snap.url,
@@ -2436,7 +2620,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       { label: snap.isAudioMuted ? "Unmute Tab" : "Mute Tab", click: () => { target.toggleMute(); } },
       {
         label: snap.isInPip ? "Return from Picture-in-Picture" : "Pop Out (Picture-in-Picture)",
-        enabled: !snap.url.startsWith("browzzer://"),
+        enabled: !snap.url.startsWith("vizzard://"),
         click: () => { toggleTabPip(target.id); },
       },
       {
@@ -2465,7 +2649,7 @@ function createAppWindow(shellState: DesktopShellState): void {
         ? { label: "Wake Tab (Reload)", click: () => { target.wake(); } }
         : {
             label: "Sleep Tab (Save RAM)",
-            enabled: !snap.isPinned && !snap.isAudible && !snap.url.startsWith("browzzer://"),
+            enabled: !snap.isPinned && !snap.isAudible && !snap.url.startsWith("vizzard://"),
             click: () => { target.hibernate(); },
           },
       ...(otherWorkspaces.length > 0
@@ -2706,7 +2890,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     const active = tabPool.getActiveTab();
     const wc = active?.view?.webContents;
     if (!creds || !wc || wc.isDestroyed()) return { ok: false };
-    wc.send("browzzer:vault-fill", {
+    wc.send("vizzard:vault-fill", {
       username: creds.username,
       password: creds.password,
     });
@@ -2744,8 +2928,8 @@ function createAppWindow(shellState: DesktopShellState): void {
     const wsId = store.getWorkspaces().activeWorkspaceId;
     const picked = await dialog.showSaveDialog(mainWindow, {
       title: "Export Encrypted Vault Backup",
-      defaultPath: `browzzer-vault-${new Date().toISOString().slice(0, 10)}.browzzer-vault`,
-      filters: [{ name: "Browzzer Vault Backup", extensions: ["browzzer-vault", "json"] }],
+      defaultPath: `vizzard-vault-${new Date().toISOString().slice(0, 10)}.vizzard-vault`,
+      filters: [{ name: "Vizzard Vault Backup", extensions: ["vizzard-vault", "json"] }],
     });
     if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
     try {
@@ -2761,7 +2945,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     const wsId = store.getWorkspaces().activeWorkspaceId;
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: "Restore Encrypted Vault Backup",
-      filters: [{ name: "Browzzer Vault Backup", extensions: ["browzzer-vault", "json"] }],
+      filters: [{ name: "Vizzard Vault Backup", extensions: ["vizzard-vault", "json"] }],
       properties: ["openFile"],
     });
     if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
@@ -2784,6 +2968,9 @@ function createAppWindow(shellState: DesktopShellState): void {
     let registeredHttp = false;
     let registeredHttps = false;
     try {
+      if (process.platform === "win32" && app.isPackaged) {
+        await registerWindowsBrowserCapabilities(process.execPath);
+      }
       if (process.defaultApp && process.argv.length >= 2) {
         const scriptArg = path.resolve(process.argv[1]);
         registeredHttp = app.setAsDefaultProtocolClient("http", process.execPath, [scriptArg]);
@@ -2817,7 +3004,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("os:open-local-file", async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, cancelled: true };
     const picked = await dialog.showOpenDialog(mainWindow, {
-      title: "Open Local File in Browzzer",
+      title: "Open Local File in Vizzard",
       filters: [{ name: "Web Documents & PDFs", extensions: ["pdf", "html", "htm", "svg", "txt", "md"] }],
       properties: ["openFile"],
     });
@@ -3013,7 +3200,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       if (action.type === "fill" && typeof action.entryId === "string") {
         const creds = vault.getCredentials(action.entryId);
         if (!creds) return;
-        wc.send("browzzer:vault-fill", {
+        wc.send("vizzard:vault-fill", {
           username: creds.username,
           password: creds.password,
         });
@@ -3021,11 +3208,337 @@ function createAppWindow(shellState: DesktopShellState): void {
         const totp = vault.getTotpCode(action.entryId);
         if (!totp) return;
         clipboard.writeText(totp.code);
-        wc.send("browzzer:otp-fill", { code: totp.code });
+        wc.send("vizzard:otp-fill", { code: totp.code });
       } else if (action.type === "generate") {
-        wc.send("browzzer:vault-fill-generated", {
+        wc.send("vizzard:vault-fill-generated", {
           password: generateStrongPassword(18),
         });
+      }
+      return;
+    }
+
+    if (senderId === omniboxNotch.webContentsId && action?.scope === "omnibox-notch") {
+      if (action.type === "hover") {
+        omniboxNotch.setTriggerHovered(Boolean(action.hovered));
+        return;
+      }
+      if (action.type === "editing") {
+        omniboxNotch.setEditing(Boolean(action.active));
+        return;
+      }
+      if (action.type === "close") {
+        omniboxNotch.hide();
+        tabPool.getActiveTab()?.view?.webContents.focus();
+        return;
+      }
+      if (action.type === "query") {
+        const query = typeof action.value === "string" ? action.value : "";
+        const seq = ++omniboxSuggestSeq;
+        if (!query.trim()) {
+          void omniboxNotch.setSuggestions([]);
+          return;
+        }
+        const wsId = getEffectiveWorkspaceId();
+        const wsSettings = store.getSettings(wsId);
+        const snap = tabPool.getStatePayload();
+        const localSuggestions = buildCombinedSuggestions({
+          query,
+          tabs: snap.tabs,
+          activeTabId: snap.activeTabId,
+          history: isIncognitoWorkspace(wsId) ? [] : store.getHistory(wsId),
+          bookmarks: store.getBookmarks(wsId),
+          remoteSuggestions: [],
+          limit: 6,
+        });
+        void omniboxNotch.setSuggestions(localSuggestions);
+        if (query.trim().length >= 2) {
+          void fetchSearchSuggestions(query, wsSettings.searchEngine)
+            .then((remote) => {
+              if (seq !== omniboxSuggestSeq || !omniboxNotch.isOpen()) return;
+              const curState = tabPool.getStatePayload();
+              const combined = buildCombinedSuggestions({
+                query,
+                tabs: curState.tabs,
+                activeTabId: curState.activeTabId,
+                history: isIncognitoWorkspace(wsId) ? [] : store.getHistory(wsId),
+                bookmarks: store.getBookmarks(wsId),
+                remoteSuggestions: remote,
+                limit: 6,
+              });
+              void omniboxNotch.setSuggestions(combined);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (action.type === "navigate" && typeof action.value === "string") {
+        const rawInput = action.value.trim();
+        omniboxNotch.hide();
+        if (!rawInput) return;
+        const active = tabPool.getActiveTab();
+        if (active) {
+          tabPool.navigateTab(active.id, rawInput);
+          active.view?.webContents.focus();
+        } else {
+          const created = tabPool.createTab({
+            url: rawInput,
+            workspaceId: getEffectiveWorkspaceId(),
+            focus: true,
+          });
+          created.view?.webContents.focus();
+        }
+        return;
+      }
+      if (action.type === "pick-suggestion" && action.item && typeof action.item === "object") {
+        const item = action.item as {
+          kind?: string;
+          targetUrl?: string;
+          queryText?: string;
+          tabId?: string;
+        };
+        omniboxNotch.hide();
+        if (item.kind === "tab" && typeof item.tabId === "string") {
+          tabPool.focusTab(item.tabId);
+          tabPool.getTab(item.tabId)?.view?.webContents.focus();
+        } else {
+          const target = (item.targetUrl || item.queryText || "").trim();
+          if (target) {
+            const active = tabPool.getActiveTab();
+            if (active) {
+              tabPool.navigateTab(active.id, target);
+              active.view?.webContents.focus();
+            } else {
+              tabPool.createTab({
+                url: target,
+                workspaceId: getEffectiveWorkspaceId(),
+                focus: true,
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (action.type === "toggle-bookmark") {
+        const active = tabPool.getActiveTab();
+        if (active && !active.isInternalPage()) {
+          const res = store.toggleBookmark(active.currentUrl, active.currentTitle);
+          ipc.publishState("bookmarks.state", { bookmarks: res.bookmarks });
+          void omniboxNotch.show(lastOmniboxAnchorRect, buildOmniboxNotchState(false));
+        }
+        return;
+      }
+      if (action.type === "open-siteinfo") {
+        omniboxNotch.hide();
+        const active = tabPool.getActiveTab();
+        const rawUrl = active?.currentUrl || "vizzard://newtab";
+        const wsId = active?.workspaceId || store.getWorkspaces().activeWorkspaceId;
+        const wsSettings = store.getSettings(wsId);
+        const theme = wsSettings.theme === "light" ? "light" : "dark";
+        const accentHex = ACCENT_HEX_MAP[wsSettings.accentPreset] || "#8b5cf6";
+        let origin = rawUrl;
+        let host = "Vizzard Page";
+        let protocol: "https" | "http" | "internal" = "internal";
+        try {
+          if (rawUrl.startsWith("https://")) {
+            const u = new URL(rawUrl);
+            origin = u.origin;
+            host = u.hostname;
+            protocol = "https";
+          } else if (rawUrl.startsWith("http://")) {
+            const u = new URL(rawUrl);
+            origin = u.origin;
+            host = u.hostname;
+            protocol = "http";
+          }
+        } catch {
+          // Keep internal fallback
+        }
+        const perms =
+          protocol === "internal"
+            ? {}
+            : (isIncognitoWorkspace(wsId)
+                ? incognitoSitePermissions[origin]
+                : store.getSitePermissions(wsId)[origin]) ?? {};
+        const neverSleep =
+          protocol !== "internal" &&
+          (wsSettings.neverSleepHosts ?? []).some((h) => h.toLowerCase() === host.toLowerCase());
+        void siteInfoPopover.toggle(lastOmniboxAnchorRect, {
+          origin,
+          host,
+          protocol,
+          permissions: perms,
+          neverSleep,
+          theme,
+          accentHex,
+        });
+        return;
+      }
+      if (action.type === "open-onion") {
+        omniboxNotch.hide();
+        const tab = tabPool.getActiveTab();
+        const onionUrl = tab?.getSnapshot()?.onionLocationUrl;
+        if (tab && onionUrl) {
+          const wsId = tab.workspaceId;
+          const st = vpnManager.getWorkspaceStatus(wsId);
+          void (async () => {
+            if (st.backend !== "tor" || st.phase !== "connected") {
+              await vpnManager.connectWorkspace(wsId, {
+                mode: "tor",
+                exitCountry: store.getSettings(wsId).networkConfig?.vpnExitCountry,
+                killSwitch: store.getSettings(wsId).networkConfig?.vpnKillSwitch ?? true,
+                webrtcStrict: store.getSettings(wsId).networkConfig?.vpnWebRtcStrict ?? true,
+                torBridgeMode: store.getSettings(wsId).networkConfig?.torBridgeMode ?? "none",
+              });
+            }
+            tabPool.navigateTab(tab.id, onionUrl);
+          })();
+        }
+        return;
+      }
+      if (action.type === "app-action") {
+        omniboxNotch.hide();
+        const active = tabPool.getActiveTab();
+        if (!active || active.isInternalPage()) return;
+        const snap = active.getSnapshot();
+        const apps = store.getInstalledApps();
+        const existing = apps.find((a) => snap.url.startsWith(a.scopeOrigin));
+        if (existing) {
+          pwaManager.launch(existing);
+        } else {
+          try {
+            const parsed = new URL(snap.url);
+            const appRec = store.installWebApp({
+              name: snap.pwaCandidate?.name || snap.title || parsed.hostname,
+              startUrl: snap.pwaCandidate?.startUrl || snap.url,
+              scopeOrigin: snap.pwaCandidate?.scopeOrigin || parsed.origin,
+              iconUrl: snap.pwaCandidate?.iconUrl || snap.faviconUrl,
+              themeColor: snap.pwaCandidate?.themeColor,
+              workspaceId: snap.workspaceId,
+            });
+            publishAppsState();
+            pwaManager.launch(appRec);
+          } catch {
+            // Ignore malformed URL
+          }
+        }
+        return;
+      }
+      return;
+    }
+
+    if (senderId === toolsNotch.webContentsId && action?.scope === "tools-notch") {
+      if (action.type === "hover") {
+        toolsNotch.setTriggerHovered(Boolean(action.hovered));
+        return;
+      }
+      if (action.type === "close") {
+        toolsNotch.hide();
+        return;
+      }
+      if (action.type === "zoom") {
+        const active = tabPool.getActiveTab();
+        const delta = Number(action.delta || 0);
+        const zoomKind = delta > 0 ? "in" : delta < 0 ? "out" : "reset";
+        active?.setZoomAction(zoomKind);
+        void toolsNotch.refreshState(buildToolsNotchState());
+        return;
+      }
+      toolsNotch.hide();
+      if (action.type === "open-drawer" && typeof action.drawer === "string") {
+        publishUiCommand("open-drawer", {
+          drawer: action.drawer as
+            | "vpn"
+            | "downloads"
+            | "shield"
+            | "extensions"
+            | "reader"
+            | "vault"
+            | "sessions"
+            | "audio-mixer",
+        });
+        return;
+      }
+      if (action.type === "toggle-reader") {
+        notchToolsUiFlags.readerActive = !notchToolsUiFlags.readerActive;
+        publishUiCommand("toggle-reader");
+        return;
+      }
+      if (action.type === "toggle-focus") {
+        notchToolsUiFlags.focusMode = !notchToolsUiFlags.focusMode;
+        publishUiCommand("toggle-focus");
+        return;
+      }
+      if (action.type === "open-url" && typeof action.url === "string") {
+        tabPool.createTab({
+          url: action.url,
+          workspaceId: getEffectiveWorkspaceId(),
+          focus: true,
+        });
+        return;
+      }
+      if (action.type === "open-apps") {
+        tabPool.createTab({
+          url: "vizzard://apps",
+          workspaceId: getEffectiveWorkspaceId(),
+          focus: true,
+        });
+        return;
+      }
+      if (action.type === "install-active-app") {
+        const active = tabPool.getActiveTab();
+        if (active && !active.isInternalPage()) {
+          const snap = active.getSnapshot();
+          try {
+            const parsed = new URL(snap.url);
+            const appRec = store.installWebApp({
+              name: snap.pwaCandidate?.name || snap.title || parsed.hostname,
+              startUrl: snap.pwaCandidate?.startUrl || snap.url,
+              scopeOrigin: snap.pwaCandidate?.scopeOrigin || parsed.origin,
+              iconUrl: snap.pwaCandidate?.iconUrl || snap.faviconUrl,
+              themeColor: snap.pwaCandidate?.themeColor,
+              workspaceId: snap.workspaceId,
+            });
+            publishAppsState();
+            pwaManager.launch(appRec);
+          } catch {
+            // Ignore malformed URL
+          }
+        }
+        return;
+      }
+      if (action.type === "open-extension" && typeof action.extensionId === "string") {
+        const all = getSessionExtensions(ses);
+        const ext = all.find((e) => e.id === action.extensionId);
+        const meta = ext ? readExtensionManifestMetadata(ext.path) : null;
+        if (ext && meta?.popupPath) {
+          const activeWsId = getEffectiveWorkspaceId();
+          const targetSes = resolveSession(activeWsId);
+          void ensureExtensionOnSession(targetSes, ext.path)
+            .then(() =>
+              extensionPopup.toggle(ext.id, meta.popupPath!, targetSes, {
+                x: Math.max(12, lastToolsAnchorRect.x - 280),
+                y: lastToolsAnchorRect.y + 30,
+                width: 32,
+                height: 24,
+              }),
+            )
+            .catch(() => {});
+        } else {
+          publishUiCommand("open-drawer", { drawer: "extensions" });
+        }
+        return;
+      }
+      if (action.type === "devtools") {
+        const wc = tabPool.getActiveTab()?.view?.webContents;
+        if (wc && !wc.isDestroyed()) {
+          if (wc.isDevToolsOpened()) wc.closeDevTools();
+          else wc.openDevTools({ mode: "right" });
+        }
+        return;
+      }
+      if (action.type === "new-incognito") {
+        openIncognitoSession({ createNewTab: true });
+        return;
       }
       return;
     }
@@ -3082,7 +3595,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       } else if (kind === "open-url" && typeof act.url === "string") {
         tabPool.createTab({ url: act.url, workspaceId: getEffectiveWorkspaceId(), focus: true });
       } else if (kind === "new-tab") {
-        tabPool.createTab({ url: "browzzer://newtab", workspaceId: getEffectiveWorkspaceId(), focus: true });
+        tabPool.createTab({ url: "vizzard://newtab", workspaceId: getEffectiveWorkspaceId(), focus: true });
       } else if (kind === "toggle-split") {
         tabPool.toggleSplit();
       } else if (kind === "toggle-pip" && typeof act.tabId === "string") {
@@ -3118,7 +3631,7 @@ function createAppWindow(shellState: DesktopShellState): void {
         const activeId = tabPool.getActiveTabId();
         for (const t of tabPool.listTabs()) {
           const s = t.getSnapshot();
-          if (t.id !== activeId && !s.isPinned && !s.isAudible && !s.isInPip && !s.url.startsWith("browzzer://")) {
+          if (t.id !== activeId && !s.isPinned && !s.isAudible && !s.isInPip && !s.url.startsWith("vizzard://")) {
             t.hibernate();
           }
         }
@@ -3215,7 +3728,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       const topUrl = event.sender?.getURL?.() || "";
       const frameUrl = event.senderFrame?.url || topUrl;
       event.returnValue =
-        topUrl.startsWith("browzzer://") || frameUrl.startsWith("browzzer://")
+        topUrl.startsWith("vizzard://") || frameUrl.startsWith("vizzard://")
           ? ""
           : WEBMCP_PAGE_BRIDGE_SCRIPT;
     } catch {
@@ -3223,29 +3736,38 @@ function createAppWindow(shellState: DesktopShellState): void {
     }
   };
 
-  ipcMain.on("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
-  ipcMain.on("browzzer:get-webmcp-script", onGetWebMcpScriptFromTab);
-  ipcMain.on("browzzer:peek-open", onPeekOpenFromTab);
-  ipcMain.on("browzzer:username-observed", onUsernameObservedFromTab);
-  ipcMain.on("browzzer:vault-capture", onVaultCaptureFromTab);
-  ipcMain.on("browzzer:autofill-focus", onAutofillFocusFromTab);
-  ipcMain.on("browzzer:autofill-blur", onAutofillBlurFromTab);
-  ipcMain.on("browzzer:form-dirty", onFormDirtyFromTab);
-  ipcMain.on("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
-  ipcMain.on("browzzer:popover-action", onPopoverAction);
-  ipcMain.on("browzzer:login-detected", onLoginDetectedFromTab);
+  const onTabPointerDown = (event: Electron.IpcMainEvent) => {
+    if (!tabPool?.findTabByWebContents(event.sender)) return;
+    hideTopNotches(false);
+    siteInfoPopover.hide();
+    autofillPopover.hide();
+  };
+
+  ipcMain.on("vizzard:get-fingerprint-script", onGetFingerprintScriptFromTab);
+  ipcMain.on("vizzard:get-webmcp-script", onGetWebMcpScriptFromTab);
+  ipcMain.on("vizzard:peek-open", onPeekOpenFromTab);
+  ipcMain.on("vizzard:username-observed", onUsernameObservedFromTab);
+  ipcMain.on("vizzard:vault-capture", onVaultCaptureFromTab);
+  ipcMain.on("vizzard:autofill-focus", onAutofillFocusFromTab);
+  ipcMain.on("vizzard:autofill-blur", onAutofillBlurFromTab);
+  ipcMain.on("vizzard:form-dirty", onFormDirtyFromTab);
+  ipcMain.on("vizzard:keystroke-sound", onKeystrokeSoundFromTab);
+  ipcMain.on("vizzard:popover-action", onPopoverAction);
+  ipcMain.on("vizzard:login-detected", onLoginDetectedFromTab);
+  ipcMain.on("vizzard:tab-pointerdown", onTabPointerDown);
   mainWindow.once("closed", () => {
-    ipcMain.removeListener("browzzer:get-fingerprint-script", onGetFingerprintScriptFromTab);
-    ipcMain.removeListener("browzzer:get-webmcp-script", onGetWebMcpScriptFromTab);
-    ipcMain.removeListener("browzzer:peek-open", onPeekOpenFromTab);
-    ipcMain.removeListener("browzzer:username-observed", onUsernameObservedFromTab);
-    ipcMain.removeListener("browzzer:vault-capture", onVaultCaptureFromTab);
-    ipcMain.removeListener("browzzer:autofill-focus", onAutofillFocusFromTab);
-    ipcMain.removeListener("browzzer:autofill-blur", onAutofillBlurFromTab);
-    ipcMain.removeListener("browzzer:form-dirty", onFormDirtyFromTab);
-    ipcMain.removeListener("browzzer:keystroke-sound", onKeystrokeSoundFromTab);
-    ipcMain.removeListener("browzzer:popover-action", onPopoverAction);
-    ipcMain.removeListener("browzzer:login-detected", onLoginDetectedFromTab);
+    ipcMain.removeListener("vizzard:get-fingerprint-script", onGetFingerprintScriptFromTab);
+    ipcMain.removeListener("vizzard:get-webmcp-script", onGetWebMcpScriptFromTab);
+    ipcMain.removeListener("vizzard:peek-open", onPeekOpenFromTab);
+    ipcMain.removeListener("vizzard:username-observed", onUsernameObservedFromTab);
+    ipcMain.removeListener("vizzard:vault-capture", onVaultCaptureFromTab);
+    ipcMain.removeListener("vizzard:autofill-focus", onAutofillFocusFromTab);
+    ipcMain.removeListener("vizzard:autofill-blur", onAutofillBlurFromTab);
+    ipcMain.removeListener("vizzard:form-dirty", onFormDirtyFromTab);
+    ipcMain.removeListener("vizzard:keystroke-sound", onKeystrokeSoundFromTab);
+    ipcMain.removeListener("vizzard:popover-action", onPopoverAction);
+    ipcMain.removeListener("vizzard:login-detected", onLoginDetectedFromTab);
+    ipcMain.removeListener("vizzard:tab-pointerdown", onTabPointerDown);
   });
 
   ipc.handle("profile:add-google", (p) => {
@@ -3317,7 +3839,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       .findForOrigin(targetTab.workspaceId, "https://accounts.google.com")
       .find((entry) => entry.username.toLowerCase() === chosen.email.toLowerCase());
     if (targetTab.view && !targetTab.view.webContents.isDestroyed()) {
-      targetTab.view.webContents.send("browzzer:trigger-google-continue", {
+      targetTab.view.webContents.send("vizzard:trigger-google-continue", {
         email: chosen.email,
         password: googleCred?.password,
       });
@@ -3354,6 +3876,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("workspaces:select", (p) => {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches();
     autofillPopover.hide();
     if (isIncognitoWorkspace(p.workspaceId)) {
       openIncognitoSession();
@@ -3371,7 +3894,7 @@ function createAppWindow(shellState: DesktopShellState): void {
         pendingWorkspaceSetup = { workspaceId: p.workspaceId, previousWorkspaceId };
       } else {
         pendingWorkspaceSetup = null;
-        tabPool.createTab({ url: "browzzer://newtab", workspaceId: p.workspaceId, focus: true });
+        tabPool.createTab({ url: "vizzard://newtab", workspaceId: p.workspaceId, focus: true });
       }
     } else {
       pendingWorkspaceSetup = null;
@@ -3398,7 +3921,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     }
     pendingWorkspaceSetup = null;
     if (tabPool.getWorkspaceTabCount(workspaceId) === 0) {
-      tabPool.createTab({ url: "browzzer://newtab", workspaceId, focus: true });
+      tabPool.createTab({ url: "vizzard://newtab", workspaceId, focus: true });
     }
     store.flushSync();
     publishActiveWorkspaceData();
@@ -3413,7 +3936,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       store.selectWorkspace(fallbackId);
       const { hasTabs } = tabPool.switchWorkspace(fallbackId);
       if (!hasTabs) {
-        tabPool.createTab({ url: "browzzer://newtab", workspaceId: fallbackId, focus: true });
+        tabPool.createTab({ url: "vizzard://newtab", workspaceId: fallbackId, focus: true });
       }
     }
     publishActiveWorkspaceData();
@@ -3440,7 +3963,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     if (newActiveId) {
       const { hasTabs } = tabPool.switchWorkspace(newActiveId);
       if (!hasTabs) {
-        tabPool.createTab({ url: "browzzer://newtab", workspaceId: newActiveId, focus: true });
+        tabPool.createTab({ url: "vizzard://newtab", workspaceId: newActiveId, focus: true });
       }
     }
     publishActiveWorkspaceData();
@@ -3597,16 +4120,17 @@ function createAppWindow(shellState: DesktopShellState): void {
   });
   ipc.handle("siteinfo:open", async (p) => {
     tabHoverPreview.hide();
+    hideTopNotches();
     autofillPopover.hide();
     const active = tabPool.getActiveTab();
-    const rawUrl = active?.currentUrl || "browzzer://newtab";
+    const rawUrl = active?.currentUrl || "vizzard://newtab";
     const wsId = active?.workspaceId || store.getWorkspaces().activeWorkspaceId;
     const wsSettings = store.getSettings(wsId);
     const theme = wsSettings.theme === "light" ? "light" : "dark";
     const accentHex = ACCENT_HEX_MAP[wsSettings.accentPreset] || "#8b5cf6";
 
     let origin = rawUrl;
-    let host = "Browzzer Page";
+    let host = "Vizzard Page";
     let protocol: "https" | "http" | "internal" = "internal";
     try {
       if (rawUrl.startsWith("https://")) {
@@ -3648,13 +4172,180 @@ function createAppWindow(shellState: DesktopShellState): void {
     siteInfoPopover.hide();
     return { ok: true };
   });
+
+  const buildOmniboxNotchState = (focusInput = false, selectAll = true): OmniboxNotchState => {
+    const active = tabPool.getActiveTab();
+    const snap = active?.getSnapshot();
+    const wsId = snap?.workspaceId || getEffectiveWorkspaceId();
+    const wsSettings = store.getSettings(wsId);
+    const theme = wsSettings.theme === "light" ? "light" : "dark";
+    const accentHex = ACCENT_HEX_MAP[wsSettings.accentPreset] || "#8b5cf6";
+    const accentSecondaryHex = ACCENT_SECONDARY_HEX_MAP[wsSettings.accentPreset] || "#c084fc";
+    const url = snap?.url || "vizzard://newtab";
+    const isInternal = active ? active.isInternalPage() : true;
+    const isSecure = url.startsWith("https://");
+    const isHttpWarning = Boolean(
+      snap?.errorInfo?.errorCode === "HTTPS_ONLY_UPGRADE_FAILED" ||
+        (url.startsWith("http://") && !isInternal),
+    );
+    const displayUrl = isInternal ? "" : url;
+    const bookmarks = store.getBookmarks(wsId);
+    const starred = !isInternal && bookmarks.some((b) => b.url === url);
+    const apps = store.getInstalledApps();
+    const installedApp = !isInternal ? apps.find((a) => url.startsWith(a.scopeOrigin)) ?? null : null;
+    const canInstallApp = Boolean(!isInternal && !installedApp && (url.startsWith("https://") || url.startsWith("http://")));
+    return {
+      tabId: snap?.id || "",
+      url,
+      displayUrl,
+      title: snap?.title || "New Tab",
+      isInternal,
+      isSecure,
+      isHttpWarning,
+      isLoading: Boolean(snap?.isLoading),
+      starred,
+      onionAvailable: Boolean(snap?.onionLocationUrl),
+      canInstallApp,
+      installedAppId: installedApp?.id || null,
+      searchEngine: wsSettings.searchEngine,
+      theme,
+      accentHex,
+      accentSecondaryHex,
+      focusInput,
+      selectAll,
+    };
+  };
+
+  const buildToolsNotchState = (flags?: {
+    readerActive?: boolean;
+    focusMode?: boolean;
+  }): ToolsNotchState => {
+    if (typeof flags?.readerActive === "boolean") {
+      notchToolsUiFlags.readerActive = flags.readerActive;
+    }
+    if (typeof flags?.focusMode === "boolean") {
+      notchToolsUiFlags.focusMode = flags.focusMode;
+    }
+    const active = tabPool.getActiveTab();
+    const snap = active?.getSnapshot();
+    const wsId = snap?.workspaceId || getEffectiveWorkspaceId();
+    const wsSettings = store.getSettings(wsId);
+    const theme = wsSettings.theme === "light" ? "light" : "dark";
+    const accentHex = ACCENT_HEX_MAP[wsSettings.accentPreset] || "#8b5cf6";
+    const vpnWs = vpnManager.getWorkspaceStatus(wsId);
+    const vpnUiStatus: ToolsNotchState["vpnStatus"] =
+      vpnWs.phase === "connected"
+        ? "connected"
+        : vpnWs.phase === "error" || vpnWs.phase === "kill-switch-blocked"
+          ? "error"
+          : vpnWs.phase === "bootstrapping" ||
+              vpnWs.phase === "downloading-engine" ||
+              vpnWs.phase === "reconnecting"
+            ? "connecting"
+            : "disconnected";
+    const activeWc = active?.view?.webContents;
+    const abStats = adblock.getStats(
+      activeWc && !activeWc.isDestroyed() ? activeWc.id : null,
+      snap?.url ?? "",
+    );
+    const allDownloads = isIncognitoWorkspace(wsId) ? incognitoDownloads : store.getDownloads();
+    const activeDownloads = allDownloads.filter((d) => d.state === "progressing").length;
+    const pinnedIds = new Set(store.getPinnedExtensionIds());
+    const loadedExts = getSessionExtensions(ses).map((ext) => {
+      const meta = readExtensionManifestMetadata(ext.path);
+      return {
+        id: ext.id,
+        name: ext.name,
+        pinned: pinnedIds.has(ext.id),
+        iconDataUrl: meta.iconDataUrl,
+        popupPath: meta.popupPath,
+      };
+    });
+    const apps = store.getInstalledApps();
+    const url = snap?.url || "vizzard://newtab";
+    const isInternal = active ? active.isInternalPage() : true;
+    const installedMatch = !isInternal && apps.some((a) => url.startsWith(a.scopeOrigin));
+    return {
+      tabId: snap?.id || "",
+      tabUrl: url,
+      isInternal,
+      isIncognito: isIncognitoWorkspace(wsId) || IS_INCOGNITO_PROCESS,
+      theme,
+      accentHex,
+      vpnStatus: vpnUiStatus,
+      vpnExitCountry: vpnWs.exitCountry,
+      vpnMode: vpnWs.backend,
+      adblockEnabled: Boolean(abStats.enabled),
+      adblockBlockedCount: abStats.blockedOnActiveTab ?? 0,
+      downloadsActive: activeDownloads,
+      downloadsTotal: allDownloads.length,
+      zoomPercent: Math.round((snap?.zoomFactor ?? 1) * 100),
+      readerActive: notchToolsUiFlags.readerActive,
+      focusMode: notchToolsUiFlags.focusMode,
+      extensions: loadedExts.slice(0, 6),
+      installedApps: apps.slice(0, 6).map((a) => ({
+        id: a.id,
+        name: a.name,
+        scopeOrigin: a.scopeOrigin,
+        iconUrl: a.iconUrl,
+      })),
+      canInstallActiveApp: Boolean(!isInternal && !installedMatch && url.startsWith("http")),
+    };
+  };
+
+  ipc.handle("notch:omnibox-show", async (p) => {
+    lastOmniboxAnchorRect = p.anchorRect;
+    omniboxSuggestSeq += 1;
+    toolsNotch.hide();
+    tabHoverPreview.hide();
+    siteInfoPopover.hide();
+    autofillPopover.hide();
+    commandPalette.hide();
+    extensionPopup.hide();
+    const state = buildOmniboxNotchState(Boolean(p.focus), p.selectAll !== false);
+    await omniboxNotch.show(p.anchorRect, state);
+    void omniboxNotch.setSuggestions([]);
+    return { open: true };
+  });
+  ipc.handle("notch:omnibox-hide", () => {
+    omniboxNotch.hide();
+    return { open: false };
+  });
+  ipc.handle("notch:omnibox-hover", (p) => {
+    omniboxNotch.setTriggerHovered(Boolean(p.hovered));
+    return { ok: true };
+  });
+
+  ipc.handle("notch:tools-show", async (p) => {
+    lastToolsAnchorRect = p.anchorRect;
+    omniboxNotch.hide();
+    tabHoverPreview.hide();
+    siteInfoPopover.hide();
+    autofillPopover.hide();
+    commandPalette.hide();
+    extensionPopup.hide();
+    const state = buildToolsNotchState({
+      readerActive: p.readerActive,
+      focusMode: p.focusMode,
+    });
+    await toolsNotch.show(p.anchorRect, state, Boolean(p.pin));
+    return { open: true };
+  });
+  ipc.handle("notch:tools-hide", () => {
+    toolsNotch.hide();
+    return { open: false };
+  });
+  ipc.handle("notch:tools-hover", (p) => {
+    toolsNotch.setTriggerHovered(Boolean(p.hovered));
+    return { ok: true };
+  });
   ipc.handle("history:clear", (p) => {
     const history = store.clearHistory(undefined, p);
     ipc.publishState("history.state", { history });
     return { history };
   });
   ipc.handle("storage:inspect", () => {
-    return inspectBrowzzerDiskUsage({
+    return inspectVizzardDiskUsage({
       userDataDir: app.getPath("userData"),
       dataDir,
       workspaces: store.getWorkspaces().workspaces,
@@ -3674,7 +4365,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       store.flushSync();
       ipc.publishState("history.state", { history: store.getHistory() });
     }
-    return freeBrowzzerStorage({
+    return freeVizzardStorage({
       userDataDir: app.getPath("userData"),
       dataDir,
       workspaces,
@@ -3773,7 +4464,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   ipc.handle("doc-studio:pick-file", async () => {
     if (!mainWindow) return { canceled: true };
     const picked = await dialog.showOpenDialog(mainWindow, {
-      title: "Open PDF in Browzzer PDF Studio",
+      title: "Open PDF in Vizzard PDF Studio",
       properties: ["openFile"],
       filters: [
         { name: "PDF Documents", extensions: ["pdf"] },
@@ -3957,7 +4648,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     const saved = vault.findForOrigin(wsId, "https://www.googleapis.com");
     const oauthToken = (p.oauthToken || runtimeGoogleDriveToken || saved[0]?.password || "").trim();
     const baseName = path.basename(
-      p.fileName || p.filePath || "Browzzer Export",
+      p.fileName || p.filePath || "Vizzard Export",
       path.extname(p.fileName || p.filePath || ""),
     );
 
@@ -4064,7 +4755,7 @@ function createAppWindow(shellState: DesktopShellState): void {
         slides: [
           {
             title,
-            subtitle: "Created in Browzzer",
+            subtitle: "Created in Vizzard",
             bullets: lines.length > 0 ? lines : ["Key point 1", "Key point 2", "Next steps"],
             notes: "Opening summary slide.",
           },
@@ -4091,7 +4782,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       const text = rawBody.trim() || "Item,Category,Value,Notes\nSample Row,General,100,Ready\n";
       fs.writeFileSync(targetPath, text, "utf8");
     } else {
-      const text = rawBody.trim() || `# ${title}\n\nCreated in Browzzer Reader.\n\n| Column | Value |\n| --- | --- |\n| Status | Ready |\n`;
+      const text = rawBody.trim() || `# ${title}\n\nCreated in Vizzard Reader.\n\n| Column | Value |\n| --- | --- |\n| Status | Ready |\n`;
       fs.writeFileSync(targetPath, text, "utf8");
     }
 
@@ -4494,12 +5185,12 @@ function createAppWindow(shellState: DesktopShellState): void {
         .listTabs()
         .find((t) => {
           const snap = t.getSnapshot();
-          return snap.workspaceId === wsId && snap.url.startsWith("browzzer://chat");
+          return snap.workspaceId === wsId && snap.url.startsWith("vizzard://chat");
         });
       if (existingChat) {
         tabPool.focusTab(existingChat.id);
       } else {
-        tabPool.createTab({ url: "browzzer://chat", workspaceId: wsId, focus: true });
+        tabPool.createTab({ url: "vizzard://chat", workspaceId: wsId, focus: true });
       }
     }
     return { sessionId: state.sessionId };
@@ -4512,12 +5203,12 @@ function createAppWindow(shellState: DesktopShellState): void {
         .listTabs()
         .find((t) => {
           const snap = t.getSnapshot();
-          return snap.workspaceId === wsId && snap.url.startsWith("browzzer://chat");
+          return snap.workspaceId === wsId && snap.url.startsWith("vizzard://chat");
         });
       if (existingChat) {
         tabPool.focusTab(existingChat.id);
       } else {
-        tabPool.createTab({ url: "browzzer://chat", workspaceId: wsId, focus: true });
+        tabPool.createTab({ url: "vizzard://chat", workspaceId: wsId, focus: true });
       }
     }
     return { ok };
@@ -4604,7 +5295,34 @@ function createAppWindow(shellState: DesktopShellState): void {
     return { ok: true };
   });
 
-  ipc.handle("window:minimize", () => mainWindow?.minimize());
+  ipc.handle("window:minimize", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (minimizeFromFullscreenTimer) {
+      clearTimeout(minimizeFromFullscreenTimer);
+      minimizeFromFullscreenTimer = null;
+    }
+    if (mainWindow.isFullScreen() || isHtmlFullscreen) {
+      wasFullscreenBeforeMinimize = true;
+      isHtmlFullscreen = false;
+      const wc = tabPool?.getActiveTab()?.view?.webContents;
+      if (wc && !wc.isDestroyed()) {
+        void wc
+          .executeJavaScript("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{})", true)
+          .catch(() => {});
+      }
+      if (mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      }
+      minimizeFromFullscreenTimer = setTimeout(() => {
+        minimizeFromFullscreenTimer = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.minimize();
+        }
+      }, 65);
+      return;
+    }
+    mainWindow.minimize();
+  });
   ipc.handle("window:maximize-toggle", () => {
     if (!mainWindow) return;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
@@ -4781,7 +5499,7 @@ function createAppWindow(shellState: DesktopShellState): void {
       })
       .catch(() => {});
   } else if (!IS_INCOGNITO_PROCESS) {
-    // Reset stale persisted tunnel states from prior sessions so Browzzer never boots onto a dead port
+    // Reset stale persisted tunnel states from prior sessions so Vizzard never boots onto a dead port
     for (const ws of store.getWorkspaces().workspaces) {
       const nc = store.getSettings(ws.id).networkConfig;
       if (nc?.vpnMode && nc.vpnMode !== "off") {
@@ -4790,7 +5508,7 @@ function createAppWindow(shellState: DesktopShellState): void {
     }
   }
   if (tabPool.getWorkspaceTabCount(activeWsAtBoot) === 0) {
-    tabPool.createTab({ url: "browzzer://newtab", workspaceId: activeWsAtBoot, focus: true });
+    tabPool.createTab({ url: "vizzard://newtab", workspaceId: activeWsAtBoot, focus: true });
   }
   tabsRestored = !IS_INCOGNITO_PROCESS;
   shellState.openDeepLinkTarget = (targetUrl: string) => {
@@ -4825,13 +5543,18 @@ function createAppWindow(shellState: DesktopShellState): void {
 
   mainWindow.on("blur", () => {
     tabHoverPreview.hide();
+    hideTopNotches(false);
     autofillPopover.hide();
     commandPalette.hide();
     extensionPopup.hide();
   });
   mainWindow.on("minimize", () => {
+    if (isHtmlFullscreen || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen())) {
+      wasFullscreenBeforeMinimize = true;
+    }
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches(true);
     autofillPopover.hide();
     commandPalette.hide();
     extensionPopup.hide();
@@ -4839,6 +5562,7 @@ function createAppWindow(shellState: DesktopShellState): void {
   mainWindow.on("resize", () => {
     tabHoverPreview.hide();
     siteInfoPopover.hide();
+    hideTopNotches(true);
     autofillPopover.hide();
     commandPalette.hide();
     extensionPopup.hide();
@@ -4853,10 +5577,15 @@ function createAppWindow(shellState: DesktopShellState): void {
     setTimeout(() => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       tabHoverPreview.warmUp();
+      omniboxNotch.warmUp();
+      toolsNotch.warmUp();
       void adblock.hydrateAsync().then(() => publishTabsAndAdblock());
       publishExtensions();
       if (!IS_INCOGNITO_PROCESS) {
         appUpdater.startAutoChecks();
+        if (process.platform === "win32" && app.isPackaged) {
+          void registerWindowsBrowserCapabilities(process.execPath);
+        }
       }
     }, 120);
   };
@@ -4872,6 +5601,7 @@ function createAppWindow(shellState: DesktopShellState): void {
 
   mainWindow.on("close", () => {
     tabHoverPreview.hide();
+    hideTopNotches(true);
     commandPalette.hide();
     if (pipWindow.currentTabId) {
       returnTabFromPip(pipWindow.currentTabId);
@@ -4911,6 +5641,8 @@ function createAppWindow(shellState: DesktopShellState): void {
     extensionPopup.destroy();
     tabHoverPreview.destroy();
     siteInfoPopover.destroy();
+    omniboxNotch.destroy();
+    toolsNotch.destroy();
     autofillPopover.destroy();
     tabPool.stopHibernationSweep();
     appUpdater.stopAutoChecks();
@@ -5003,15 +5735,18 @@ function runMainProcess(): void {
       }
       return;
     }
-    if (shellState.mainWindow) {
+    if (shellState.mainWindow && !shellState.mainWindow.isDestroyed()) {
       if (shellState.mainWindow.isMinimized()) shellState.mainWindow.restore();
+      if (!shellState.mainWindow.isVisible()) shellState.mainWindow.show();
       shellState.mainWindow.focus();
+    } else if (app.isReady()) {
+      createAppWindow(shellState);
     }
   });
 
   app.on("open-file", (event, filePath) => {
     event.preventDefault();
-    const target = extractDeepLinkTargetFromArgv(["browzzer", filePath]);
+    const target = extractDeepLinkTargetFromArgv(["vizzard", filePath]);
     if (!target) return;
     if (shellState.openDeepLinkTarget) {
       shellState.openDeepLinkTarget(target);
@@ -5040,7 +5775,7 @@ function runMainProcess(): void {
 
   void app.whenReady().then(async () => {
     try {
-      app.setAppUserModelId("com.browzzer.browser");
+      app.setAppUserModelId("com.vizzard.browser");
     } catch {
       // Optional on non-Windows platforms
     }
@@ -5049,7 +5784,7 @@ function runMainProcess(): void {
         .components;
       if (wvc && typeof wvc.whenReady === "function") {
         await wvc.whenReady().catch((err) => {
-          console.warn("[Browzzer] Widevine CDM initialization warning:", err);
+          console.warn("[Vizzard] Widevine CDM initialization warning:", err);
         });
       }
     } catch {
@@ -5062,6 +5797,15 @@ function runMainProcess(): void {
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createAppWindow(shellState);
     });
+  }).catch((err) => {
+    const msg = err instanceof Error ? err.stack || err.message : String(err);
+    console.error("[Vizzard] Fatal startup error:", msg);
+    try {
+      electron.dialog?.showErrorBox?.("Vizzard Startup Error", msg);
+    } catch {
+      // Headless / test environment
+    }
+    app.exit(1);
   });
 
   let quitFlushDone = false;

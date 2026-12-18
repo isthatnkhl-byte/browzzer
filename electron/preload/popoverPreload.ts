@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-contextBridge.exposeInMainWorld("__browzzerPopover", {
+contextBridge.exposeInMainWorld("__vizzardPopover", {
   sendAction(action: Record<string, unknown>) {
-    ipcRenderer.send("browzzer:popover-action", action);
+    ipcRenderer.send("vizzard:popover-action", action);
   },
 });

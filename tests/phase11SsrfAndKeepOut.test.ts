@@ -29,7 +29,7 @@ import {
   WITHOUT_PASSKEYS_SCRIPT,
 } from "../electron/main/network/ssrfGuard";
 import { KeepOutBlockedError, KeepOutStore, MAX_KEEP_OUT_RULES } from "../electron/main/security/keepOutStore";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { LATEST_SCHEMA_VERSION } from "../electron/main/storage/migrations";
 import type { BrowserSettings } from "../shared/types";
 
@@ -45,7 +45,7 @@ function makeTempDir(prefix: string): string {
 function makeTestSettings(): BrowserSettings {
   return {
     searchEngine: "google",
-    homeUrl: "browzzer://home",
+    homeUrl: "vizzard://home",
     theme: "dark",
     adblockEnabled: true,
     httpsOnlyMode: false,
@@ -211,8 +211,8 @@ describe("Phase 11: DNS-Rebinding SSRF Guard, Public Web Fetch & Domain Keep-Out
   });
 
   it("11.2 runs cookie-free fetch_content and web_search blocking SSRF, redirects to private IPs, and Keep-Out domains", async () => {
-    const dir = makeTempDir("bwz-p11-web-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "keepout.db") });
+    const dir = makeTempDir("vz-p11-web-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "keepout.db") });
     try {
       const keepOut = new KeepOutStore({ database: db });
       keepOut.addRule("secret-bank.com", "Banking");
@@ -326,9 +326,9 @@ describe("Phase 11: DNS-Rebinding SSRF Guard, Public Web Fetch & Domain Keep-Out
 
   it("11.3 persists Keep-Out rules in SQLite v6, enforces 100-rule limit, strips passkeys, and blocks agent tabs/tools/UI/MCP", async () => {
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(6);
-    const dir = makeTempDir("bwz-p11-store-");
-    const dbPath = path.join(dir, "browzzer.db");
-    const db = openBrowzzerDatabase({ dbPath });
+    const dir = makeTempDir("vz-p11-store-");
+    const dbPath = path.join(dir, "vizzard.db");
+    const db = openVizzardDatabase({ dbPath });
     try {
       const store1 = new KeepOutStore({ database: db });
     store1.addRule("bank.com", "Banking");
@@ -542,8 +542,8 @@ describe("Phase 11: DNS-Rebinding SSRF Guard, Public Web Fetch & Domain Keep-Out
 
   it("11.4 leads parity with async onBeforeRequest DNS guard, strict opt-in manual blocking, scope hints, #hash public fetch, and CDP document-start passkey suppression", async () => {
     expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(7);
-    const dir = makeTempDir("bwz-p11-lead-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "browzzer.db") });
+    const dir = makeTempDir("vz-p11-lead-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "vizzard.db") });
     try {
       const store = new KeepOutStore({ database: db });
       store.addRule("agent-only.example.com", "Agent boundary");

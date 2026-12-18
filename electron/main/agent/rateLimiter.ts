@@ -190,7 +190,7 @@ interface DomainBucket {
 }
 
 /**
- * Browzzer `AgentRateLimiter`:
+ * Vizzard `AgentRateLimiter`:
  * - Per-domain priority/FIFO semaphore with anti-starvation aging enforcing `maxConcurrentPages`
  * - Pacing queues (`steady` vs `adaptive` heat decay) & HTTP 429 exponential backoff
  * - Immediate wake-on-abort canceling head-of-line timer stalls
@@ -743,7 +743,7 @@ export class AgentRateLimiter {
 
     const policy = this.resolvePolicy(domain);
     if (recentDay + 1 >= policy.maxPerDay) {
-      const msg = `Browzzer recorded ${recentDay + 1} agent navigations on ${domain} in 24h (guideline ${policy.maxPerDay}). Reuse collected data when possible.`;
+      const msg = `Vizzard recorded ${recentDay + 1} agent navigations on ${domain} in 24h (guideline ${policy.maxPerDay}). Reuse collected data when possible.`;
       this.store.pushRateAlert(msg);
       return msg;
     }

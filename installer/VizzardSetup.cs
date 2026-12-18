@@ -14,11 +14,11 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Browzzer Setup & Uninstaller")]
-[assembly: AssemblyProduct("Browzzer")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyTitle("Vizzard Setup & Uninstaller")]
+[assembly: AssemblyProduct("Vizzard")]
+[assembly: AssemblyVersion("1.5.2.0")]
 
-namespace BrowzzerInstaller
+namespace VizzardInstaller
 {
     internal static class BrandChrome
     {
@@ -60,11 +60,11 @@ namespace BrowzzerInstaller
             }
         }
 
-        public static string FindBrowzzerRoot(string extractDir)
+        public static string FindVizzardRoot(string extractDir)
         {
-            string direct = Path.Combine(extractDir, "Browzzer.exe");
+            string direct = Path.Combine(extractDir, "Vizzard.exe");
             if (File.Exists(direct)) return extractDir;
-            var nested = Directory.GetFiles(extractDir, "Browzzer.exe", SearchOption.AllDirectories);
+            var nested = Directory.GetFiles(extractDir, "Vizzard.exe", SearchOption.AllDirectories);
             if (nested.Length > 0) return Path.GetDirectoryName(nested[0]) ?? extractDir;
             return extractDir;
         }
@@ -107,15 +107,15 @@ namespace BrowzzerInstaller
                 }
 
                 string[] glyph = {
-                    "######.......",
                     "##...##......",
                     "##...##......",
                     "##...##......",
-                    "######..#####",
-                    "##...##...##.",
-                    "##...##..##..",
-                    "##...##.##...",
-                    "######..#####"
+                    ".##.##.......",
+                    ".##.##..#####",
+                    ".##.##....##.",
+                    "..###....##..",
+                    "..###...##...",
+                    "...#....#####"
                 };
                 using (var blk = new SolidBrush(Ink))
                 {
@@ -163,9 +163,9 @@ namespace BrowzzerInstaller
     public sealed class SetupForm : Form
     {
         private const string DefaultDownloadUrl =
-            "https://github.com/isthatnkhl-byte/browzzer/releases/latest/download/Browzzer-win32-x64.zip";
-        private const string AppDisplayName = "Browzzer";
-        private const string AppVersion = "1.4.0";
+            "https://github.com/isthatnkhl-byte/vizzard-browser/releases/latest/download/Vizzard-win32-x64.zip";
+        private const string AppDisplayName = "Vizzard";
+        private const string AppVersion = "1.5.2";
 
         private Panel headerPanel;
         private Panel optionsPanel;
@@ -193,7 +193,7 @@ namespace BrowzzerInstaller
 
         public SetupForm()
         {
-            Text = "Browzzer Setup";
+            Text = "Vizzard Setup";
             ClientSize = new Size(620, 480);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -203,8 +203,8 @@ namespace BrowzzerInstaller
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             headerPanel = BrandChrome.CreateHeaderPanel(
-                "Install Browzzer",
-                "Downloads & installs Browzzer cleanly with workspace isolation, shortcuts, and link permissions.");
+                "Install Vizzard",
+                "Downloads & installs Vizzard cleanly with workspace isolation, shortcuts, and link permissions.");
             Controls.Add(headerPanel);
             BuildOptionsPanel();
             BuildProgressPanel();
@@ -222,7 +222,7 @@ namespace BrowzzerInstaller
 
             var locLabel = new Label
             {
-                Text = "Choose where to install Browzzer:",
+                Text = "Choose where to install Vizzard:",
                 Location = new Point(24, 20),
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
@@ -232,7 +232,7 @@ namespace BrowzzerInstaller
             var defaultInstallDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
-                "Browzzer");
+                "Vizzard");
 
             pathBox = new TextBox
             {
@@ -254,14 +254,14 @@ namespace BrowzzerInstaller
             {
                 using (var dlg = new FolderBrowserDialog())
                 {
-                    dlg.Description = "Select folder where Browzzer should be installed";
+                    dlg.Description = "Select folder where Vizzard should be installed";
                     dlg.SelectedPath = pathBox.Text;
                     if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
                     {
                         var chosen = dlg.SelectedPath.Trim();
-                        if (!chosen.EndsWith("Browzzer", StringComparison.OrdinalIgnoreCase))
+                        if (!chosen.EndsWith("Vizzard", StringComparison.OrdinalIgnoreCase))
                         {
-                            chosen = Path.Combine(chosen, "Browzzer");
+                            chosen = Path.Combine(chosen, "Vizzard");
                         }
                         pathBox.Text = chosen;
                     }
@@ -279,7 +279,7 @@ namespace BrowzzerInstaller
 
             desktopChk = new CheckBox
             {
-                Text = "Create a Desktop shortcut icon for Browzzer",
+                Text = "Create a Desktop shortcut icon for Vizzard",
                 Location = new Point(26, 120),
                 Size = new Size(560, 24),
                 Checked = true,
@@ -303,7 +303,7 @@ namespace BrowzzerInstaller
 
             autoLaunchChk = new CheckBox
             {
-                Text = "Start Browzzer automatically when installation finishes",
+                Text = "Start Vizzard automatically when installation finishes",
                 Location = new Point(26, 204),
                 Size = new Size(560, 24),
                 Checked = true,
@@ -311,7 +311,7 @@ namespace BrowzzerInstaller
 
             sourceHintLbl = new Label
             {
-                Text = "Installer will download the latest Browzzer package automatically (~140 MB).",
+                Text = "Installer will download the latest Vizzard package automatically (~140 MB).",
                 Location = new Point(24, 248),
                 Size = new Size(572, 22),
                 Font = new Font("Segoe UI", 8.8f),
@@ -330,7 +330,7 @@ namespace BrowzzerInstaller
 
             installBtn = new Button
             {
-                Text = "Install Browzzer",
+                Text = "Install Vizzard",
                 Location = new Point(436, 334),
                 Size = new Size(160, 38),
                 BackColor = BrandChrome.Ink,
@@ -372,7 +372,7 @@ namespace BrowzzerInstaller
 
             statusSubLbl = new Label
             {
-                Text = "Please keep this window open while Browzzer and its dependencies install.",
+                Text = "Please keep this window open while Vizzard and its dependencies install.",
                 Location = new Point(24, 48),
                 Size = new Size(572, 20),
                 Font = new Font("Segoe UI", 9f),
@@ -403,7 +403,7 @@ namespace BrowzzerInstaller
 
             actionDoneBtn = new Button
             {
-                Text = "Launch Browzzer",
+                Text = "Launch Vizzard",
                 Location = new Point(342, 336),
                 Size = new Size(146, 36),
                 BackColor = BrandChrome.Ink,
@@ -444,11 +444,11 @@ namespace BrowzzerInstaller
             try
             {
                 var exeDir = Path.GetDirectoryName(Application.ExecutablePath) ?? "";
-                var sibling = Path.Combine(exeDir, "Browzzer-win32-x64.zip");
+                var sibling = Path.Combine(exeDir, "Vizzard-win32-x64.zip");
                 if (File.Exists(sibling))
                 {
                     customZipPath = sibling;
-                    sourceHintLbl.Text = "Offline package detected next to installer: Browzzer-win32-x64.zip";
+                    sourceHintLbl.Text = "Offline package detected next to installer: Vizzard-win32-x64.zip";
                 }
             }
             catch { }
@@ -458,8 +458,8 @@ namespace BrowzzerInstaller
         {
             using (var ofd = new OpenFileDialog())
             {
-                ofd.Title = "Choose Browzzer Release ZIP Archive";
-                ofd.Filter = "Browzzer ZIP Archive (*.zip)|*.zip|All files (*.*)|*.*";
+                ofd.Title = "Choose Vizzard Release ZIP Archive";
+                ofd.Filter = "Vizzard ZIP Archive (*.zip)|*.zip|All files (*.*)|*.*";
                 if (ofd.ShowDialog(this) == DialogResult.OK && File.Exists(ofd.FileName))
                 {
                     customZipPath = ofd.FileName;
@@ -496,7 +496,7 @@ namespace BrowzzerInstaller
             string targetDir = (pathBox.Text ?? "").Trim();
             if (string.IsNullOrWhiteSpace(targetDir))
             {
-                MessageBox.Show(this, "Please select a valid installation folder.", "Browzzer Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Please select a valid installation folder.", "Vizzard Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -507,8 +507,8 @@ namespace BrowzzerInstaller
             actionDoneBtn.Visible = false;
             logBox.Clear();
 
-            string tempZip = Path.Combine(Path.GetTempPath(), "browzzer-setup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
-            string extractTemp = Path.Combine(Path.GetTempPath(), "browzzer-extract-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string tempZip = Path.Combine(Path.GetTempPath(), "vizzard-setup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+            string extractTemp = Path.Combine(Path.GetTempPath(), "vizzard-extract-" + Guid.NewGuid().ToString("N").Substring(0, 8));
 
             try
             {
@@ -516,7 +516,7 @@ namespace BrowzzerInstaller
                 LogLine("Install destination: " + targetDir);
                 Directory.CreateDirectory(targetDir);
 
-                foreach (var proc in Process.GetProcessesByName("Browzzer"))
+                foreach (var proc in Process.GetProcessesByName("Vizzard"))
                 {
                     try { proc.Kill(); proc.WaitForExit(3000); } catch { }
                 }
@@ -524,14 +524,14 @@ namespace BrowzzerInstaller
                 string zipToExtract = customZipPath;
                 if (string.IsNullOrEmpty(zipToExtract) || !File.Exists(zipToExtract))
                 {
-                    SetProgress(8, "Downloading Browzzer package...", DefaultDownloadUrl);
+                    SetProgress(8, "Downloading Vizzard package...", DefaultDownloadUrl);
                     LogLine("Connecting to release server: " + DefaultDownloadUrl);
                     await DownloadPackageAsync(DefaultDownloadUrl, tempZip);
                     zipToExtract = tempZip;
                 }
                 else
                 {
-                    SetProgress(45, "Using local Browzzer package...", Path.GetFileName(zipToExtract));
+                    SetProgress(45, "Using local Vizzard package...", Path.GetFileName(zipToExtract));
                     LogLine("Using local archive: " + zipToExtract);
                 }
 
@@ -541,17 +541,17 @@ namespace BrowzzerInstaller
                 {
                     if (Directory.Exists(extractTemp)) Directory.Delete(extractTemp, true);
                     ZipFile.ExtractToDirectory(zipToExtract, extractTemp);
-                    string sourceRoot = BrandChrome.FindBrowzzerRoot(extractTemp);
-                    if (!File.Exists(Path.Combine(sourceRoot, "Browzzer.exe")))
+                    string sourceRoot = BrandChrome.FindVizzardRoot(extractTemp);
+                    if (!File.Exists(Path.Combine(sourceRoot, "Vizzard.exe")))
                     {
-                        throw new InvalidOperationException("Archive does not contain Browzzer.exe.");
+                        throw new InvalidOperationException("Archive does not contain Vizzard.exe.");
                     }
                     BrandChrome.CopyDirectoryOverwrite(sourceRoot, targetDir);
                 });
-                LogLine("Extracted Browzzer binaries and dependencies cleanly.");
+                LogLine("Extracted Vizzard binaries and dependencies cleanly.");
 
-                installedExePath = Path.Combine(targetDir, "Browzzer.exe");
-                string icoPath = Path.Combine(targetDir, "resources", "app.asar.unpacked", "assets", "browzzer.ico");
+                installedExePath = Path.Combine(targetDir, "Vizzard.exe");
+                string icoPath = Path.Combine(targetDir, "resources", "app.asar.unpacked", "assets", "vizzard.ico");
                 if (!File.Exists(icoPath))
                 {
                     icoPath = installedExePath;
@@ -560,7 +560,7 @@ namespace BrowzzerInstaller
                 SetProgress(84, "Creating shortcuts & uninstaller...", "");
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    "Browzzer.lnk");
+                    "Vizzard.lnk");
                 if (desktopChk.Checked)
                 {
                     CreateShortcut(desktopLnk, installedExePath, targetDir, icoPath);
@@ -569,7 +569,7 @@ namespace BrowzzerInstaller
 
                 string startMenuLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                    "Browzzer.lnk");
+                    "Vizzard.lnk");
                 if (startMenuChk.Checked)
                 {
                     CreateShortcut(startMenuLnk, installedExePath, targetDir, icoPath);
@@ -582,7 +582,7 @@ namespace BrowzzerInstaller
                     icoPath,
                     desktopChk.Checked ? desktopLnk : "",
                     startMenuChk.Checked ? startMenuLnk : "");
-                LogLine("Installed GUI Uninstaller (BrowzzerUninstall.exe) and Windows Installed Apps entry.");
+                LogLine("Installed GUI Uninstaller (VizzardUninstall.exe) and Windows Installed Apps entry.");
 
                 if (defaultPermsChk.Checked)
                 {
@@ -592,7 +592,7 @@ namespace BrowzzerInstaller
                 }
 
                 try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
-                SetProgress(100, "Browzzer is installed and ready!", "Installation completed cleanly.");
+                SetProgress(100, "Vizzard is installed and ready!", "Installation completed cleanly.");
                 LogLine("Setup finished successfully.");
 
                 isInstalling = false;
@@ -616,8 +616,8 @@ namespace BrowzzerInstaller
 
                 var res = MessageBox.Show(
                     this,
-                    "Setup could not download or extract the package:\n" + ex.Message + "\n\nWould you like to select a local Browzzer-win32-x64.zip file manually?",
-                    "Browzzer Setup",
+                    "Setup could not download or extract the package:\n" + ex.Message + "\n\nWould you like to select a local Vizzard-win32-x64.zip file manually?",
+                    "Vizzard Setup",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Error);
                 if (res == DialogResult.Yes)
@@ -647,7 +647,7 @@ namespace BrowzzerInstaller
             var tcs = new TaskCompletionSource<bool>();
             using (var wc = new WebClient())
             {
-                wc.Headers.Add("User-Agent", "BrowzzerSetup/" + AppVersion);
+                wc.Headers.Add("User-Agent", "VizzardSetup/" + AppVersion);
                 int lastLogged = -10;
                 wc.DownloadProgressChanged += (s, ev) =>
                 {
@@ -657,7 +657,7 @@ namespace BrowzzerInstaller
                     string sub = mbTotal > 0
                         ? string.Format("Downloaded {0:F1} MB of {1:F1} MB ({2}%)", mbDone, mbTotal, ev.ProgressPercentage)
                         : string.Format("Downloaded {0:F1} MB...", mbDone);
-                    SetProgress(barPct, "Downloading Browzzer package...", sub);
+                    SetProgress(barPct, "Downloading Vizzard package...", sub);
                     if (ev.ProgressPercentage >= lastLogged + 20)
                     {
                         lastLogged = ev.ProgressPercentage;
@@ -703,24 +703,52 @@ namespace BrowzzerInstaller
             scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { targetExe });
             scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
             scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { iconPath + ",0" });
-            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "Browzzer Desktop Browser" });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "Vizzard Desktop Browser" });
             scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
         }
 
         private static void RegisterDefaultCapabilities(string exePath)
         {
-            string progId = "BrowzzerHTML";
+            string progId = "VizzardHTML";
+            string openCmd = "\"" + exePath + "\" \"%1\"";
+            string iconVal = "\"" + exePath + "\",0";
+            string[] supportedExts = new[] {
+                ".html", ".htm", ".pdf", ".svg", ".webp",
+                ".md", ".markdown", ".mdx",
+                ".pptx", ".docx", ".xlsx", ".csv",
+                ".txt", ".json", ".png", ".jpg", ".jpeg"
+            };
+
             using (var progKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId))
             {
-                progKey.SetValue("", "Browzzer Document");
-                progKey.CreateSubKey("DefaultIcon").SetValue("", "\"" + exePath + "\",0");
-                progKey.CreateSubKey(@"shell\open\command").SetValue("", "\"" + exePath + "\" \"%1\"");
+                progKey.SetValue("", "Vizzard Document");
+                progKey.CreateSubKey("DefaultIcon").SetValue("", iconVal);
+                progKey.CreateSubKey(@"shell\open\command").SetValue("", openCmd);
+                using (var appSub = progKey.CreateSubKey("Application"))
+                {
+                    appSub.SetValue("ApplicationName", AppDisplayName);
+                    appSub.SetValue("ApplicationIcon", iconVal);
+                    appSub.SetValue("ApplicationDescription", "Fast workspace-isolated browser powered by Electron & WebContentsView.");
+                }
             }
-            using (var capKey = Registry.CurrentUser.CreateSubKey(@"Software\Clients\StartMenuInternet\Browzzer\Capabilities"))
+            using (var exeApp = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\Vizzard.exe"))
+            {
+                exeApp.SetValue("FriendlyAppName", AppDisplayName);
+                exeApp.CreateSubKey("DefaultIcon").SetValue("", iconVal);
+                exeApp.CreateSubKey(@"shell\open\command").SetValue("", openCmd);
+                using (var supported = exeApp.CreateSubKey("SupportedTypes"))
+                {
+                    foreach (var ext in supportedExts)
+                    {
+                        supported.SetValue(ext, "");
+                    }
+                }
+            }
+            using (var capKey = Registry.CurrentUser.CreateSubKey(@"Software\Clients\StartMenuInternet\Vizzard\Capabilities"))
             {
                 capKey.SetValue("ApplicationName", AppDisplayName);
                 capKey.SetValue("ApplicationDescription", "Fast workspace-isolated browser powered by Electron & WebContentsView.");
-                capKey.SetValue("ApplicationIcon", "\"" + exePath + "\",0");
+                capKey.SetValue("ApplicationIcon", iconVal);
                 using (var urls = capKey.CreateSubKey("URLAssociations"))
                 {
                     urls.SetValue("http", progId);
@@ -728,17 +756,35 @@ namespace BrowzzerInstaller
                 }
                 using (var files = capKey.CreateSubKey("FileAssociations"))
                 {
-                    files.SetValue(".html", progId);
-                    files.SetValue(".htm", progId);
-                    files.SetValue(".pdf", progId);
-                    files.SetValue(".svg", progId);
-                    files.SetValue(".webp", progId);
+                    foreach (var ext in supportedExts)
+                    {
+                        files.SetValue(ext, progId);
+                    }
+                }
+            }
+            foreach (var ext in supportedExts)
+            {
+                using (var owp = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids"))
+                {
+                    owp.SetValue(progId, "");
+                }
+            }
+            foreach (var proto in new[] { "http", "https" })
+            {
+                using (var owp = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + proto + @"\OpenWithProgids"))
+                {
+                    owp.SetValue(progId, "");
                 }
             }
             using (var regApps = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
             {
-                regApps.SetValue("Browzzer", @"Software\Clients\StartMenuInternet\Browzzer\Capabilities");
+                regApps.SetValue("Vizzard", @"Software\Clients\StartMenuInternet\Vizzard\Capabilities");
             }
+            try
+            {
+                BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
         }
 
         private static void WriteUninstallerAndRegistry(
@@ -748,7 +794,7 @@ namespace BrowzzerInstaller
             string desktopLnk,
             string startMenuLnk)
         {
-            string uninstallExe = Path.Combine(installDir, "BrowzzerUninstall.exe");
+            string uninstallExe = Path.Combine(installDir, "VizzardUninstall.exe");
             try
             {
                 File.Copy(Application.ExecutablePath, uninstallExe, true);
@@ -760,7 +806,7 @@ namespace BrowzzerInstaller
                 : "\"" + Application.ExecutablePath + "\" --uninstall --install-dir=\"" + installDir + "\"";
             string actualVersion = BrandChrome.ReadExeProductVersion(exePath, AppVersion);
 
-            using (var uKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
+            using (var uKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vizzard"))
             {
                 uKey.SetValue("DisplayName", AppDisplayName);
                 uKey.SetValue("DisplayVersion", actualVersion);
@@ -804,11 +850,11 @@ namespace BrowzzerInstaller
             targetPid = pid;
             zipPath = zip;
             installDir = string.IsNullOrWhiteSpace(dir) ? (Path.GetDirectoryName(exe) ?? "") : dir;
-            exePath = string.IsNullOrWhiteSpace(exe) ? Path.Combine(installDir, "Browzzer.exe") : exe;
+            exePath = string.IsNullOrWhiteSpace(exe) ? Path.Combine(installDir, "Vizzard.exe") : exe;
             nextVersion = ver;
             logFilePath = logPath;
 
-            Text = "Updating Browzzer";
+            Text = "Updating Vizzard";
             ClientSize = new Size(460, 178);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             ControlBox = false;
@@ -819,12 +865,12 @@ namespace BrowzzerInstaller
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             Controls.Add(BrandChrome.CreateHeaderPanel(
-                string.IsNullOrEmpty(nextVersion) ? "Updating Browzzer" : "Updating Browzzer to v" + nextVersion,
+                string.IsNullOrEmpty(nextVersion) ? "Updating Vizzard" : "Updating Vizzard to v" + nextVersion,
                 "Applying update cleanly while keeping all tabs, workspaces & saved data."));
 
             statusLbl = new Label
             {
-                Text = "Waiting for Browzzer to close...",
+                Text = "Waiting for Vizzard to close...",
                 Location = new Point(22, 100),
                 Size = new Size(416, 22),
                 Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold),
@@ -876,31 +922,31 @@ namespace BrowzzerInstaller
 
         private async Task ApplyAsync()
         {
-            string extractTemp = Path.Combine(Path.GetTempPath(), "browzzer-apply-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string extractTemp = Path.Combine(Path.GetTempPath(), "vizzard-apply-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
             {
                 AppendLog("Updater binary started. targetPid=" + targetPid + " installDir=" + installDir + " zip=" + zipPath);
-                SetUi(12, "Closing Browzzer processes...", null);
-                await Task.Run(() => WaitAndCloseBrowzzer());
+                SetUi(12, "Closing Vizzard processes...", null);
+                await Task.Run(() => WaitAndCloseVizzard());
 
                 SetUi(35, "Extracting update package...", Path.GetFileName(zipPath));
                 string sourceRoot = await Task.Run(() =>
                 {
                     if (Directory.Exists(extractTemp)) Directory.Delete(extractTemp, true);
                     ZipFile.ExtractToDirectory(zipPath, extractTemp);
-                    return BrandChrome.FindBrowzzerRoot(extractTemp);
+                    return BrandChrome.FindVizzardRoot(extractTemp);
                 });
 
-                if (!File.Exists(Path.Combine(sourceRoot, "Browzzer.exe")))
+                if (!File.Exists(Path.Combine(sourceRoot, "Vizzard.exe")))
                 {
-                    throw new InvalidOperationException("Extracted package did not contain Browzzer.exe.");
+                    throw new InvalidOperationException("Extracted package did not contain Vizzard.exe.");
                 }
 
-                SetUi(68, "Replacing Browzzer application files...", installDir);
+                SetUi(68, "Replacing Vizzard application files...", installDir);
                 await Task.Run(() =>
                 {
                     BrandChrome.CopyDirectoryOverwrite(sourceRoot, installDir);
-                    string uninstallDest = Path.Combine(installDir, "BrowzzerUninstall.exe");
+                    string uninstallDest = Path.Combine(installDir, "VizzardUninstall.exe");
                     if (!string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(uninstallDest), StringComparison.OrdinalIgnoreCase))
                     {
                         try { File.Copy(Application.ExecutablePath, uninstallDest, true); } catch { }
@@ -910,7 +956,7 @@ namespace BrowzzerInstaller
                     {
                         try
                         {
-                            using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer", true))
+                            using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vizzard", true))
                             {
                                 if (uKey != null) uKey.SetValue("DisplayVersion", actualVer);
                             }
@@ -920,7 +966,7 @@ namespace BrowzzerInstaller
                     AppendLog("Files replaced successfully. ProductVersion now " + actualVer);
                 });
 
-                SetUi(95, "Relaunching Browzzer...", null);
+                SetUi(95, "Relaunching Vizzard...", null);
                 try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
 
                 if (File.Exists(exePath))
@@ -939,7 +985,7 @@ namespace BrowzzerInstaller
                 MessageBox.Show(
                     this,
                     "Could not finish applying the update:\n" + ex.Message,
-                    "Browzzer Updater",
+                    "Vizzard Updater",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
@@ -951,7 +997,7 @@ namespace BrowzzerInstaller
             }
         }
 
-        private void WaitAndCloseBrowzzer()
+        private void WaitAndCloseVizzard()
         {
             if (targetPid > 0)
             {
@@ -966,7 +1012,7 @@ namespace BrowzzerInstaller
             string normalizedExe = Path.GetFullPath(exePath);
             for (int round = 0; round < 3; round++)
             {
-                foreach (var proc in Process.GetProcessesByName("Browzzer"))
+                foreach (var proc in Process.GetProcessesByName("Vizzard"))
                 {
                     try
                     {
@@ -1057,7 +1103,7 @@ namespace BrowzzerInstaller
         public UninstallForm(string targetInstallDir)
         {
             installDir = ResolveInstallDir(targetInstallDir);
-            Text = "Uninstall Browzzer";
+            Text = "Uninstall Vizzard";
             ClientSize = new Size(620, 500);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -1067,7 +1113,7 @@ namespace BrowzzerInstaller
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             headerPanel = BrandChrome.CreateHeaderPanel(
-                "Uninstall Browzzer",
+                "Uninstall Vizzard",
                 "Choose whether to keep or remove your history, bookmarks, cache, and saved browser data.");
             Controls.Add(headerPanel);
             BuildOptionsPanel();
@@ -1082,7 +1128,7 @@ namespace BrowzzerInstaller
             }
             try
             {
-                using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
+                using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vizzard"))
                 {
                     var fromReg = uKey != null ? uKey.GetValue("InstallLocation") as string : null;
                     if (!string.IsNullOrWhiteSpace(fromReg) && Directory.Exists(fromReg))
@@ -1094,14 +1140,14 @@ namespace BrowzzerInstaller
             catch { }
 
             string exeDir = Path.GetDirectoryName(Application.ExecutablePath) ?? "";
-            if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "Browzzer.exe")))
+            if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "Vizzard.exe")))
             {
                 return exeDir;
             }
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
-                "Browzzer");
+                "Vizzard");
         }
 
         private void BuildOptionsPanel()
@@ -1174,7 +1220,7 @@ namespace BrowzzerInstaller
 
             chkAllProfileData = new CheckBox
             {
-                Text = "Delete all remaining settings, extensions & entire Browzzer AppData profile",
+                Text = "Delete all remaining settings, extensions & entire Vizzard AppData profile",
                 Location = new Point(26, 228),
                 Size = new Size(566, 24),
                 Checked = false,
@@ -1235,7 +1281,7 @@ namespace BrowzzerInstaller
 
             uninstallBtn = new Button
             {
-                Text = "Uninstall Browzzer",
+                Text = "Uninstall Vizzard",
                 Location = new Point(324, 354),
                 Size = new Size(164, 38),
                 BackColor = BrandChrome.DangerBg,
@@ -1278,7 +1324,7 @@ namespace BrowzzerInstaller
 
             statusTitleLbl = new Label
             {
-                Text = "Uninstalling Browzzer...",
+                Text = "Uninstalling Vizzard...",
                 Location = new Point(24, 20),
                 Size = new Size(572, 26),
                 Font = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold),
@@ -1377,11 +1423,11 @@ namespace BrowzzerInstaller
 
             try
             {
-                SetProgress(12, "Closing running Browzzer processes...", "");
-                LogLine("Closing active Browzzer windows...");
+                SetProgress(12, "Closing running Vizzard processes...", "");
+                LogLine("Closing active Vizzard windows...");
                 await Task.Run(() =>
                 {
-                    foreach (var proc in Process.GetProcessesByName("Browzzer"))
+                    foreach (var proc in Process.GetProcessesByName("Vizzard"))
                     {
                         try { proc.Kill(); proc.WaitForExit(4000); } catch { }
                     }
@@ -1394,7 +1440,7 @@ namespace BrowzzerInstaller
                     string regStartMenu = "";
                     try
                     {
-                        using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer"))
+                        using (var uKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vizzard"))
                         {
                             if (uKey != null)
                             {
@@ -1409,8 +1455,8 @@ namespace BrowzzerInstaller
                     {
                         regDesktop,
                         regStartMenu,
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Browzzer.lnk"),
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Browzzer.lnk"),
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Vizzard.lnk"),
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Vizzard.lnk"),
                     };
                     foreach (var lnk in shortcuts)
                     {
@@ -1425,14 +1471,14 @@ namespace BrowzzerInstaller
                         }
                     }
 
-                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Browzzer");
-                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Clients\StartMenuInternet\Browzzer");
-                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Classes\BrowzzerHTML");
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vizzard");
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Clients\StartMenuInternet\Vizzard");
+                    DeleteSubKeySafe(Registry.CurrentUser, @"Software\Classes\VizzardHTML");
                     try
                     {
                         using (var regApps = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true))
                         {
-                            if (regApps != null) regApps.DeleteValue("Browzzer", false);
+                            if (regApps != null) regApps.DeleteValue("Vizzard", false);
                         }
                     }
                     catch { }
@@ -1442,11 +1488,11 @@ namespace BrowzzerInstaller
                 SetProgress(55, "Cleaning selected user data & caches...", "");
                 await Task.Run(() => CleanUserData(rmCache, rmHistory, rmBookmarks, rmPasswords, rmAllProfile));
 
-                SetProgress(82, "Removing installed Browzzer application files...", installDir);
+                SetProgress(82, "Removing installed Vizzard application files...", installDir);
                 await Task.Run(() => CleanApplicationDirectory());
 
                 try { BrandChrome.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
-                SetProgress(100, "Browzzer has been uninstalled.", "You can close this window now.");
+                SetProgress(100, "Vizzard has been uninstalled.", "You can close this window now.");
                 LogLine("Uninstall completed.");
                 finishedCleanly = true;
             }
@@ -1473,8 +1519,7 @@ namespace BrowzzerInstaller
             string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var userDataCandidates = new[]
             {
-                Path.Combine(roaming, "browzzer-v2"),
-                Path.Combine(roaming, "Browzzer"),
+                Path.Combine(roaming, "Vizzard"),
             };
 
             foreach (var profileDir in userDataCandidates)
@@ -1486,7 +1531,7 @@ namespace BrowzzerInstaller
                     try
                     {
                         Directory.Delete(profileDir, true);
-                        LogLine("Deleted entire Browzzer profile directory: " + profileDir);
+                        LogLine("Deleted entire Vizzard profile directory: " + profileDir);
                     }
                     catch (Exception ex)
                     {
@@ -1510,10 +1555,10 @@ namespace BrowzzerInstaller
                     LogLine("Cleared caches, cookies & workspace storage in " + profileDir);
                 }
 
-                string dataDir = Path.Combine(profileDir, "browzzer-data");
+                string dataDir = Path.Combine(profileDir, "vizzard-data");
                 if (rmPasswords)
                 {
-                    string vaultPath = Path.Combine(dataDir, "browzzer-vault.json");
+                    string vaultPath = Path.Combine(dataDir, "vizzard-vault.json");
                     if (File.Exists(vaultPath))
                     {
                         try
@@ -1525,7 +1570,7 @@ namespace BrowzzerInstaller
                     }
                 }
 
-                string storePath = Path.Combine(dataDir, "browzzer-store.json");
+                string storePath = Path.Combine(dataDir, "vizzard-store.json");
                 if ((rmHistory || rmBookmarks || rmCache) && File.Exists(storePath))
                 {
                     PruneStoreJson(storePath, rmHistory, rmBookmarks, rmCache);
@@ -1595,7 +1640,7 @@ namespace BrowzzerInstaller
             {
                 try { Directory.Delete(dir, true); } catch { }
             }
-            LogLine("Removed Browzzer application files in " + installDir);
+            LogLine("Removed Vizzard application files in " + installDir);
         }
 
         private static void DeleteSubKeySafe(RegistryKey root, string subKeyPath)

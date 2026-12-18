@@ -10,7 +10,7 @@ import {
   IconSkipForward,
 } from "./Icons";
 
-const api = window.browzzerAPI;
+const api = window.vizzardAPI;
 
 interface SmtcControllerProps {
   smtcState: SmtcState;

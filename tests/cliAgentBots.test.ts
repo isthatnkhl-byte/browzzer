@@ -6,7 +6,7 @@ import {
   ClaudeAcpHost,
   CLI_AGENT_PRESETS,
   extractCliStreamEvent,
-  formatBrowzzerCliToolsSection,
+  formatVizzardCliToolsSection,
   isCliAgentProvider,
   parseCliToolCallsFromText,
 } from "../electron/main/agent/claudeAcpHost";
@@ -187,7 +187,7 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
   });
 
   it("spawns CLI subprocess over stdin, streams JSONL deltas, redacts secrets on error, and integrates with streamProviderTurn", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-cli-bot-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-cli-bot-"));
     const scriptPath = path.join(tmpDir, "mock-agy.js");
     const wrapperPath =
       process.platform === "win32"
@@ -293,8 +293,8 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
     }
   });
 
-  it("advertises Browzzer browser tools to CLI bots, extracts browzzer_tool_call blocks into toolCalls, and passes toolResults back across turns", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-cli-tools-"));
+  it("advertises Vizzard browser tools to CLI bots, extracts vizzard_tool_call blocks into toolCalls, and passes toolResults back across turns", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-cli-tools-"));
     const scriptPath = path.join(tmpDir, "mock-agy-tools.js");
     const wrapperPath =
       process.platform === "win32"
@@ -309,10 +309,10 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
         "process.stdin.on('end', () => {",
         "  let promptText = buf.trim();",
         "  try { const parsed = JSON.parse(promptText); if (parsed?.message?.content) promptText = parsed.message.content; } catch {}",
-        "  const hasToolResult = promptText.includes('<browzzer_tool_result tool_call_id=');",
+        "  const hasToolResult = promptText.includes('<vizzard_tool_result tool_call_id=');",
         "  const delta = hasToolResult",
         "    ? 'Opened Maps and found 4.6 rated dining spots.'",
-        "    : 'Opening Google Maps...\\n```browzzer_tool_call\\n{\"name\":\"tab_open\",\"input\":{\"url\":\"https://maps.google.com\"}}\\n```';",
+        "    : 'Opening Google Maps...\\n```vizzard_tool_call\\n{\"name\":\"tab_open\",\"input\":{\"url\":\"https://maps.google.com\"}}\\n```';",
         "  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: delta } }) + '\\n');",
         "  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: delta } }) + '\\n');",
         "});",
@@ -349,10 +349,10 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
           parameters: { type: "object" as const, properties: {} },
         },
       ];
-      expect(formatBrowzzerCliToolsSection(sampleTools)).toContain("tab_open");
+      expect(formatVizzardCliToolsSection(sampleTools)).toContain("tab_open");
 
       const parsedInline = parseCliToolCallsFromText(
-        'Checking tab...\n```browzzer_tool_call\n{"name":"tab_read","input":{}}\n```',
+        'Checking tab...\n```vizzard_tool_call\n{"name":"tab_read","input":{}}\n```',
         new Set(["tab_open", "tab_read"]),
       );
       expect(parsedInline.cleanText).toBe("Checking tab...");
@@ -384,7 +384,7 @@ describe("CLI Agent Bot Options (Antigravity, Claude, Codex, Gemini, OpenCode, C
       expect(turn1.toolCalls).toHaveLength(1);
       expect(turn1.toolCalls[0].name).toBe("tab_open");
       expect(turn1.toolCalls[0].input).toEqual({ url: "https://maps.google.com" });
-      expect(streamedDeltas.join("")).not.toContain("browzzer_tool_call");
+      expect(streamedDeltas.join("")).not.toContain("vizzard_tool_call");
 
       const turn2 = await collectStreamedTurn(
         streamProviderTurn({

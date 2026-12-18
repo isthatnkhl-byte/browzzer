@@ -56,7 +56,7 @@ export interface DatabaseStats extends DatabaseHealthSummary {
   rolledBackTransactions: number;
 }
 
-export interface BrowzzerDatabasePort {
+export interface VizzardDatabasePort {
   readonly dbPath: string;
   readonly primary: DatabaseClientPort;
   readonly control: DatabaseClientPort;

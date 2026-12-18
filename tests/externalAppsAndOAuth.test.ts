@@ -103,17 +103,17 @@ describe("External Apps Catalog & Streamlined OAuth MCP Workflow", () => {
   });
 
   it("persists Settings Hub section per tab across tab switches instead of resetting to Google Profile", () => {
-    expect(resolveHubSectionForTab("browzzer://profile", "tab-hub-1")).toBe("profile");
+    expect(resolveHubSectionForTab("vizzard://profile", "tab-hub-1")).toBe("profile");
 
     // User switches section inside Settings Hub to AI Engine
-    saveHubSectionForTab("tab-hub-1", "browzzer://profile", "ai");
+    saveHubSectionForTab("tab-hub-1", "vizzard://profile", "ai");
     // Switching to another tab and coming back to tab-hub-1 retains 'ai'
-    expect(resolveHubSectionForTab("browzzer://profile", "tab-hub-1")).toBe("ai");
+    expect(resolveHubSectionForTab("vizzard://profile", "tab-hub-1")).toBe("ai");
 
     // Explicit URL section navigation overrides when URL changes
-    expect(resolveHubSectionForTab("browzzer://settings?section=passwords", "tab-hub-1")).toBe("passwords");
-    saveHubSectionForTab("tab-hub-1", "browzzer://settings?section=passwords", "external-apps");
-    expect(resolveHubSectionForTab("browzzer://settings?section=passwords", "tab-hub-1")).toBe("external-apps");
+    expect(resolveHubSectionForTab("vizzard://settings?section=passwords", "tab-hub-1")).toBe("passwords");
+    saveHubSectionForTab("tab-hub-1", "vizzard://settings?section=passwords", "external-apps");
+    expect(resolveHubSectionForTab("vizzard://settings?section=passwords", "tab-hub-1")).toBe("external-apps");
   });
 
   it("completes 1-click OAuth PKCE + DCR end-to-end including safe redirect & resource checks", async () => {

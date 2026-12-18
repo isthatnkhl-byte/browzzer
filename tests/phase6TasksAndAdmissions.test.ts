@@ -29,10 +29,10 @@ import {
   withoutCard,
 } from "../electron/main/agent/toolProgress";
 import type { TabPoolManager } from "../electron/main/browser/tabManager";
-import { createBrowzzerApplication } from "../electron/main/composition";
+import { createVizzardApplication } from "../electron/main/composition";
 import { createWorkAdmission } from "../electron/main/core/workAdmission";
 import { InvalidToolCallsError, ToolFailureError } from "../electron/main/ports";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { getTransactionDepth } from "../electron/main/storage/transaction";
 
 let server: http.Server;
@@ -218,7 +218,7 @@ afterAll(async () => {
 
 describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Admissions", () => {
   it("supports unified task lifecycle (start, update, list, stop), bounded steps, proactive key dedup, and quiet-hours deferral", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const coordinator = new TaskCoordinator({ database: db });
 
     try {
@@ -271,7 +271,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
         action: "start",
         title: "Watch Repo Release",
         doneWhen: "New release tag found",
-        key: "repo:browzzer:v2",
+        key: "repo:vizzard:v2",
         proactive: true,
         threadId: "thread-main",
       });
@@ -279,7 +279,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
         action: "start",
         title: "Watch Repo Release Duplicate",
         doneWhen: "New release tag found",
-        key: "repo:browzzer:v2",
+        key: "repo:vizzard:v2",
         proactive: true,
         threadId: "thread-main",
       });
@@ -325,7 +325,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
   });
 
   it("enforces revision locks: expires approvals/cards, cancels waiting turns, blocks premature finish, and auto-settles final text", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const doneSpy = vi.fn();
     const coordinator = new TaskCoordinator({ database: db, onTaskDone: doneSpy });
 
@@ -420,7 +420,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
   });
 
   it("evaluates wake_check outside transactions: stays asleep when unchanged, escalates on 3 consecutive errors, and wakes on change", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     let evalMode: "unchanged" | "error" | "changed" = "unchanged";
     const sawOutsideTx: number[] = [];
 
@@ -589,8 +589,8 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
     expect(abortedSignals).toEqual([true]);
 
     // 2) Live AiAgentLoop parallel pause check via ToolExecutor + ask_user + tab_navigate
-    const db = openBrowzzerDatabase({ inMemory: true });
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p6-adm-"));
+    const db = openVizzardDatabase({ inMemory: true });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p6-adm-"));
     const navCalled = vi.fn();
 
     const mockExecutor = {
@@ -696,7 +696,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
       expect(invProgress.failure()).toBeInstanceOf(InvalidToolCallsError);
 
       const flattened = withoutCard(
-        { path: "/presentation", kind: "BrowzzerPresentation" },
+        { path: "/presentation", kind: "VizzardPresentation" },
         {
           text: "Flight options below:",
           presentation: {
@@ -720,8 +720,8 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
   });
 
   it("enforces live send_message withoutCard retry fallback, task auto-settle, retry resume, duplicate-ack reuse, and handoff suppression", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p6-live-"));
+    const db = openVizzardDatabase({ inMemory: true });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p6-live-"));
     const clearedSessions: string[] = [];
     const coordinator = new TaskCoordinator({
       database: db,
@@ -859,7 +859,7 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
   });
 
   it("drains queued background task turns via fenced worker, respects start_after deferral, logs timeline events, reconciles crashes, and caps StepAdmissions read concurrency", async () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     const workAdmission = createWorkAdmission();
     const coordinator = new TaskCoordinator({ database: db, workAdmission });
 
@@ -961,9 +961,9 @@ describe("Phase 6: Background Task Coordinator, Revision Locks, wake_check & Adm
   });
 
   it("wires TaskCoordinator in composition root and meets Phase 6 throughput benchmarks", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p6-comp-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p6-comp-"));
     try {
-      const app = createBrowzzerApplication({ dataDir: tmpDir, ephemeral: true });
+      const app = createVizzardApplication({ dataDir: tmpDir, ephemeral: true });
       expect(app.tasks).toBeDefined();
 
       const coordinator = app.tasks as TaskCoordinator;

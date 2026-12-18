@@ -31,7 +31,7 @@ import type { TabPoolManager, TabRuntime } from "../electron/main/browser/tabMan
 import { requeueReadOnlyTurnFenced } from "../electron/main/core/locks";
 import { TabOperationsGuard } from "../electron/main/core/tabOperations";
 import type { MemoryBrief } from "../electron/main/ports";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { searchMessagesFts, searchMessagesFtsPaginated } from "../electron/main/storage/fts";
 
 interface CapturedHttpRequest {
@@ -189,8 +189,8 @@ afterAll(async () => {
 
 describe("Phase 1-10 Lead Upgrades Verification", () => {
   it("Track 1: wires preparePromptMemory, requestParts (taskLedger + scheduled), applyStableRequestCache moveOwnerFirst, and read-only retry/requeue in aiLoop", async () => {
-    const dir = makeTempDir("browzzer-t1-");
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const dir = makeTempDir("vizzard-t1-");
+    const db = openVizzardDatabase({ dataDir: dir });
     try {
       const settings: BrowserSettings = {
         theme: "dark",
@@ -331,8 +331,8 @@ describe("Phase 1-10 Lead Upgrades Verification", () => {
       expect(sentMsgs[1].content[0].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
 
       // Also verify ThreadQueue claim + requeueReadOnlyTurnFenced DB lease state transition
-      const qDir = makeTempDir("browzzer-t1-q-");
-      const qDb = openBrowzzerDatabase({ dataDir: qDir });
+      const qDir = makeTempDir("vizzard-t1-q-");
+      const qDb = openVizzardDatabase({ dataDir: qDir });
       try {
         const queue = new ThreadQueue({ database: qDb, burstCoalesceMs: 5000 });
         const submitted = await queue.submitInput({
@@ -434,7 +434,7 @@ describe("Phase 1-10 Lead Upgrades Verification", () => {
   });
 
   it("Track 3 & 4: executes tab_download (quarantine + MotW), tab_upload, selector-scoped snapshot, form submits inspection & HMAC expectTarget anti-TOCTOU", async () => {
-    const dir = makeTempDir("browzzer-t34-");
+    const dir = makeTempDir("vizzard-t34-");
     const uploadSource = path.join(dir, "report.txt");
     fs.writeFileSync(uploadSource, "Quarterly summary payload", "utf8");
 
@@ -652,7 +652,7 @@ describe("Phase 1-10 Lead Upgrades Verification", () => {
   });
 
   it("Track 5: enforces selective requireOwnerWords withdraw and corpus-IDF + neighbor expansion in fts.ts", () => {
-    const db = openBrowzzerDatabase({ inMemory: true });
+    const db = openVizzardDatabase({ inMemory: true });
     try {
       db.primary.run(
         "INSERT INTO threads(id, owner_id, observer_session_id) VALUES ('th-1', 'owner-1', 'obs-1')",

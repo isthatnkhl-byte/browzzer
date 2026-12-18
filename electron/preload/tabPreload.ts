@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webFrame } from "electron";
 
 // 0. Per-session Anti-Fingerprinting Shield & W3C WebMCP bridge injected synchronously into Main World before page scripts parse.
 try {
-  const fpScript = ipcRenderer.sendSync("browzzer:get-fingerprint-script") as string;
+  const fpScript = ipcRenderer.sendSync("vizzard:get-fingerprint-script") as string;
   if (typeof fpScript === "string" && fpScript.length > 0) {
     void webFrame.executeJavaScript(fpScript, false).catch(() => {});
   }
@@ -11,7 +11,7 @@ try {
 }
 
 try {
-  const webMcpScript = ipcRenderer.sendSync("browzzer:get-webmcp-script") as string;
+  const webMcpScript = ipcRenderer.sendSync("vizzard:get-webmcp-script") as string;
   if (typeof webMcpScript === "string" && webMcpScript.length > 0) {
     void webFrame.executeJavaScript(webMcpScript, false).catch(() => {});
   }
@@ -20,9 +20,23 @@ try {
 }
 
 // Web-tab preload: intentionally exposes zero main-process privileges or raw IPC.
-contextBridge.exposeInMainWorld("__browzzerWebTab", {
+contextBridge.exposeInMainWorld("__vizzardWebTab", {
   isManagedWebTab: true,
 });
+
+// Notify main process when user clicks/taps inside any frame of a managed web tab
+// so floating chrome popovers/notches collapse cleanly without needing blur transitions.
+window.addEventListener(
+  "pointerdown",
+  () => {
+    try {
+      ipcRenderer.send("vizzard:tab-pointerdown");
+    } catch {
+      // Ignore if channel is torn down
+    }
+  },
+  true,
+);
 
 // Top-frame-only vault / peek / autofill hooks below (subframes only receive fingerprint + WebMCP bridge above)
 const isTopFrame = (() => {
@@ -47,7 +61,7 @@ window.addEventListener(
     if (!href || (!href.startsWith("http://") && !href.startsWith("https://"))) return;
     e.preventDefault();
     e.stopPropagation();
-    ipcRenderer.send("browzzer:peek-open", { url: href });
+    ipcRenderer.send("vizzard:peek-open", { url: href });
   },
   true,
 );
@@ -130,7 +144,7 @@ function emitCaptureFromScope(scope: ParentNode): void {
   if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
   const { userInput, passInput } = findLoginInputs(scope);
   if (userInput && userInput.value.trim()) {
-    ipcRenderer.send("browzzer:username-observed", {
+    ipcRenderer.send("vizzard:username-observed", {
       origin,
       username: userInput.value.trim(),
     });
@@ -140,7 +154,7 @@ function emitCaptureFromScope(scope: ParentNode): void {
   const sig = `${origin}|${uname}|${passInput.value}`;
   if (sig === lastCapturedSignature) return;
   lastCapturedSignature = sig;
-  ipcRenderer.send("browzzer:vault-capture", {
+  ipcRenderer.send("vizzard:vault-capture", {
     origin,
     username: uname,
     password: passInput.value,
@@ -159,7 +173,7 @@ window.addEventListener(
     if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
     lastFocusedInput = input;
     const r = input.getBoundingClientRect();
-    ipcRenderer.send("browzzer:autofill-focus", {
+    ipcRenderer.send("vizzard:autofill-focus", {
       origin,
       inputKind: kind,
       rect: {
@@ -182,13 +196,13 @@ window.addEventListener(
     if (isUsernameCandidate(input) && input.value.trim()) {
       const origin = window.location.origin;
       if (origin.startsWith("http://") || origin.startsWith("https://")) {
-        ipcRenderer.send("browzzer:username-observed", {
+        ipcRenderer.send("vizzard:username-observed", {
           origin,
           username: input.value.trim(),
         });
       }
     }
-    ipcRenderer.send("browzzer:autofill-blur", {});
+    ipcRenderer.send("vizzard:autofill-blur", {});
   },
   true,
 );
@@ -228,7 +242,7 @@ window.addEventListener(
   true,
 );
 
-ipcRenderer.on("browzzer:vault-fill", (_event, payload: { username: string; password: string }) => {
+ipcRenderer.on("vizzard:vault-fill", (_event, payload: { username: string; password: string }) => {
   const scope = lastFocusedInput?.form ?? document;
   const { userInput, passInput } = findLoginInputs(scope);
   if (userInput && payload.username) {
@@ -239,7 +253,7 @@ ipcRenderer.on("browzzer:vault-fill", (_event, payload: { username: string; pass
   }
 });
 
-ipcRenderer.on("browzzer:otp-fill", (_event, payload: { code: string }) => {
+ipcRenderer.on("vizzard:otp-fill", (_event, payload: { code: string }) => {
   if (!payload?.code) return;
   const target =
     lastFocusedInput && document.contains(lastFocusedInput)
@@ -261,7 +275,7 @@ window.addEventListener(
     const val = ((el as HTMLInputElement | HTMLTextAreaElement).value || "").trim();
     if (val.length > 0 && !formDirtySent) {
       formDirtySent = true;
-      ipcRenderer.send("browzzer:form-dirty", { dirty: true });
+      ipcRenderer.send("vizzard:form-dirty", { dirty: true });
     }
   },
   true,
@@ -272,7 +286,7 @@ window.addEventListener(
   () => {
     if (formDirtySent) {
       formDirtySent = false;
-      ipcRenderer.send("browzzer:form-dirty", { dirty: false });
+      ipcRenderer.send("vizzard:form-dirty", { dirty: false });
     }
   },
   true,
@@ -329,7 +343,7 @@ window.addEventListener(
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
     if (/^F\d{1,2}$/.test(e.key)) return;
     if (!isEditableForKeySound(e)) return;
-    ipcRenderer.send("browzzer:keystroke-sound", { phase: "down", key: e.key, code: e.code });
+    ipcRenderer.send("vizzard:keystroke-sound", { phase: "down", key: e.key, code: e.code });
   },
   true,
 );
@@ -339,12 +353,12 @@ window.addEventListener(
     if (e.ctrlKey || e.metaKey || e.altKey || IGNORED_SOUND_KEYS.has(e.key)) return;
     if (/^F\d{1,2}$/.test(e.key)) return;
     if (!isEditableForKeySound(e)) return;
-    ipcRenderer.send("browzzer:keystroke-sound", { phase: "up", key: e.key, code: e.code });
+    ipcRenderer.send("vizzard:keystroke-sound", { phase: "up", key: e.key, code: e.code });
   },
   true,
 );
 
-ipcRenderer.on("browzzer:vault-fill-generated", (_event, payload: { password: string }) => {
+ipcRenderer.on("vizzard:vault-fill-generated", (_event, payload: { password: string }) => {
   if (!payload?.password) return;
   const scope = lastFocusedInput?.form ?? document;
   const passInputs = Array.from(
@@ -395,7 +409,7 @@ window.addEventListener(
   true,
 );
 
-ipcRenderer.on("browzzer:set-volume", (_event, payload: { volume: number }) => {
+ipcRenderer.on("vizzard:set-volume", (_event, payload: { volume: number }) => {
   const next = Math.max(0, Math.min(1, Number(payload?.volume ?? 1)));
   tabVolume = next;
   applyVolumeToMediaElements();
@@ -474,7 +488,7 @@ function emitLoginDetection(): void {
     const sig = `${origin}|${hasGoogleSso}|${hasLoginForm}`;
     if (sig === lastLoginSignalSig) return;
     lastLoginSignalSig = sig;
-    ipcRenderer.send("browzzer:login-detected", {
+    ipcRenderer.send("vizzard:login-detected", {
       origin,
       title: document.title || origin,
       hasGoogleSso,
@@ -517,7 +531,7 @@ try {
 }
 
 ipcRenderer.on(
-  "browzzer:trigger-google-continue",
+  "vizzard:trigger-google-continue",
   (_event, payload: { email: string; password?: string }) => {
     const email = (payload?.email || "").trim();
     if (!email) return;

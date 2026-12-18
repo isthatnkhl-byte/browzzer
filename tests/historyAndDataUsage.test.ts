@@ -5,13 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 import { AppStore } from "../electron/main/storage/appStore";
 import {
   computePathSizeBytes,
-  freeBrowzzerStorage,
-  inspectBrowzzerDiskUsage,
+  freeVizzardStorage,
+  inspectVizzardDiskUsage,
 } from "../electron/main/storage/storageInspector";
 
 describe("History & Data Usage: Selective Clearing and Disk Storage Controls", () => {
   it("clears history selectively by beforeTimestamp, sinceTimestamp, and specific grouped site", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-hist-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-hist-"));
     try {
       const store = new AppStore(tmpDir);
       const t1 = 1_700_000_000_000;
@@ -51,8 +51,8 @@ describe("History & Data Usage: Selective Clearing and Disk Storage Controls", (
   });
 
   it("inspects on-disk personal caches, workspace partitions & profile data and frees cache space cleanly", async () => {
-    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-disk-"));
-    const dataDir = path.join(userDataDir, "browzzer-data");
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-disk-"));
+    const dataDir = path.join(userDataDir, "vizzard-data");
     try {
       fs.mkdirSync(path.join(userDataDir, "Cache"), { recursive: true });
       fs.mkdirSync(path.join(userDataDir, "GPUCache"), { recursive: true });
@@ -70,9 +70,9 @@ describe("History & Data Usage: Selective Clearing and Disk Storage Controls", (
         path.join(userDataDir, "Partitions", "ws-default", "IndexedDB", "idb.dat"),
         Buffer.alloc(3072, 4),
       );
-      fs.writeFileSync(path.join(dataDir, "browzzer-app-state.json"), Buffer.alloc(512, 5));
+      fs.writeFileSync(path.join(dataDir, "vizzard-app-state.json"), Buffer.alloc(512, 5));
 
-      const report = inspectBrowzzerDiskUsage({
+      const report = inspectVizzardDiskUsage({
         userDataDir,
         dataDir,
         workspaces: [{ id: "default", name: "Personal", accentHex: "#10b981" }],
@@ -84,7 +84,7 @@ describe("History & Data Usage: Selective Clearing and Disk Storage Controls", (
       expect(report.totalBytes).toBeGreaterThanOrEqual(10752);
 
       const mockClearCache = vi.fn(async () => {});
-      const freed = await freeBrowzzerStorage({
+      const freed = await freeVizzardStorage({
         userDataDir,
         dataDir,
         workspaces: [{ id: "default", name: "Personal", accentHex: "#10b981" }],
@@ -97,7 +97,7 @@ describe("History & Data Usage: Selective Clearing and Disk Storage Controls", (
       expect(freed.report.cacheBytes).toBe(0);
       // Personal workspace IndexedDB and state JSON remain untouched
       expect(computePathSizeBytes(path.join(userDataDir, "Partitions", "ws-default", "IndexedDB"))).toBe(3072);
-      expect(fs.existsSync(path.join(dataDir, "browzzer-app-state.json"))).toBe(true);
+      expect(fs.existsSync(path.join(dataDir, "vizzard-app-state.json"))).toBe(true);
     } finally {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     }

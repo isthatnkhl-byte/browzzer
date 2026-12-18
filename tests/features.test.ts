@@ -161,14 +161,14 @@ vi.mock("electron", () => {
 });
 
 import { AppStore } from "../electron/main/storage/appStore";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { VaultStore } from "../electron/main/storage/vaultStore";
 import { TabPoolManager } from "../electron/main/browser/tabManager";
 import type { AdblockEngine } from "../electron/main/browser/adblockEngine";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-feat-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-feat-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -191,7 +191,7 @@ describe("Workspace Persistence, Un-deletable General & Favorites", () => {
 
     // Simulate persisted DB state where ws-general was removed
     store1.flushSync();
-    const db = openBrowzzerDatabase({ dataDir: dir });
+    const db = openVizzardDatabase({ dataDir: dir });
     const row = db.primary.get<{ payload_json: string }>(
       "SELECT payload_json FROM browser_store_domains WHERE domain_key = 'workspaces'",
     );
@@ -260,7 +260,7 @@ describe("VaultStore (Local Encrypted Password Vault)", () => {
     vault.upsertEntry("ws-work", "https://github.com", "alice-work", "work-pass-99");
 
     // Verify raw file on disk does NOT contain plaintext password
-    const diskText = fs.readFileSync(path.join(dir, "browzzer.db"), "utf8");
+    const diskText = fs.readFileSync(path.join(dir, "vizzard.db"), "utf8");
     expect(diskText).not.toContain("s3cr3t-pass!");
     expect(diskText).not.toContain("work-pass-99");
 
@@ -355,7 +355,7 @@ describe("TabPoolManager — Per-Tab Volume Mixer & Link Peek Modal", () => {
     expect(tab.getSnapshot().volume).toBeCloseTo(0.45);
     expect(tab.getSnapshot().isAudioMuted).toBe(false);
     expect(mockViews[0].sentMessages.at(-1)).toEqual({
-      channel: "browzzer:set-volume",
+      channel: "vizzard:set-volume",
       payload: { volume: 0.45 },
     });
 

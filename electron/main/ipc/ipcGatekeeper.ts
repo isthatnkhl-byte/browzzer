@@ -93,8 +93,8 @@ export function resolveDefaultDevShellOrigin(
 }
 
 /**
- * Verifies that an IPC sender frame URL belongs strictly to Browzzer's
- * production index.html, configured Vite dev origin, or canonical browzzer shell URL.
+ * Verifies that an IPC sender frame URL belongs strictly to Vizzard's
+ * production index.html, configured Vite dev origin, or canonical vizzard shell URL.
  * Blocks remote file:// UNC shares (`file://host/share/...`) and directory escapes.
  */
 export function isTrustedShellOrigin(
@@ -112,7 +112,7 @@ export function isTrustedShellOrigin(
     return false;
   }
 
-  if (parsed.protocol === "browzzer:") {
+  if (parsed.protocol === "vizzard:") {
     return (
       parsed.hostname === "shell" &&
       parsed.pathname === "/index.html" &&
@@ -796,6 +796,13 @@ export function validateIpcPayload(
       assertPlainRecord(payload, "settings:update");
       return;
     }
+    case "notch:omnibox-show":
+    case "notch:omnibox-hover":
+    case "notch:tools-show":
+    case "notch:tools-hover": {
+      assertPlainRecord(payload, channel);
+      return;
+    }
     default:
       return;
   }
@@ -889,7 +896,7 @@ export interface DispatchInvokeEventLike {
 }
 
 /**
- * Browzzer zero-trust `dendrite-invoke` & `ipc:state` broker.
+ * Vizzard zero-trust `dendrite-invoke` & `ipc:state` broker.
  * Authorizes only the attached shell WebContents from trusted chrome origins,
  * enforces global control-byte & schema validation across all IPC channels,
  * and applies sliding rate limits (`120/min`) on prompts, audio, and artifacts.

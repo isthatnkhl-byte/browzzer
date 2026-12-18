@@ -34,7 +34,7 @@ import {
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-studio-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-studio-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -89,8 +89,8 @@ afterEach(() => {
   }
 });
 
-describe("Browzzer PDF Studio (browzzer://tools) & Dedicated File Reader (browzzer://reader)", () => {
-  it("routes PDFs strictly to PDF Studio and Markdown/Office/Sheet files to browzzer://reader", async () => {
+describe("Vizzard PDF Studio (vizzard://tools) & Dedicated File Reader (vizzard://reader)", () => {
+  it("routes PDFs strictly to PDF Studio and Markdown/Office/Sheet files to vizzard://reader", async () => {
     expect(isStudioSupportedDocument("C:\\Docs\\Quarter-Report.PDF")).toBe(true);
     expect(isStudioSupportedDocument("file:///C:/notes/Architecture.md")).toBe(false);
     expect(isStudioSupportedDocument("https://example.com/slides/Deck.pptx", { remoteOnlyRich: true })).toBe(false);
@@ -103,8 +103,8 @@ describe("Browzzer PDF Studio (browzzer://tools) & Dedicated File Reader (browzz
     expect(normalizeNavigationInput("C:\\Users\\Demo\\Spec.pdf")).toBe(buildStudioUrl("C:\\Users\\Demo\\Spec.pdf"));
     expect(normalizeNavigationInput("C:\\Users\\Demo\\Slides.pptx")).toBe(buildReaderUrl("C:\\Users\\Demo\\Slides.pptx"));
     expect(extractStudioFileFromUrl(buildStudioUrl("abc.pdf"))).toBe("abc.pdf");
-    expect(isDedicatedInternalRoute("browzzer://tools?file=abc.pdf")).toBe(true);
-    expect(isDedicatedInternalRoute("browzzer://reader?file=notes.md")).toBe(true);
+    expect(isDedicatedInternalRoute("vizzard://tools?file=abc.pdf")).toBe(true);
+    expect(isDedicatedInternalRoute("vizzard://reader?file=notes.md")).toBe(true);
 
     // Leading garbage before %PDF- is cleanly stripped so universal PDFs open reliably
     const dir = makeTempDir();
@@ -120,7 +120,7 @@ describe("Browzzer PDF Studio (browzzer://tools) & Dedicated File Reader (browzz
       {
         name: "ppt/slides/slide1.xml",
         content: Buffer.from(
-          `<p:sld><a:p><a:r><a:t>Browzzer Launch</a:t></a:r></a:p><a:p><a:r><a:t>Fast Studio Workspace</a:t></a:r></a:p></p:sld>`,
+          `<p:sld><a:p><a:r><a:t>Vizzard Launch</a:t></a:r></a:p><a:p><a:r><a:t>Fast Studio Workspace</a:t></a:r></a:p></p:sld>`,
         ),
       },
       {
@@ -131,7 +131,7 @@ describe("Browzzer PDF Studio (browzzer://tools) & Dedicated File Reader (browzz
 
     const parsed = parsePptxBuffer(pptxBuf);
     expect(parsed.slides).toHaveLength(1);
-    expect(parsed.slides[0].title).toBe("Browzzer Launch");
+    expect(parsed.slides[0].title).toBe("Vizzard Launch");
     expect(parsed.slides[0].bullets).toEqual(["Fast Studio Workspace"]);
     expect(parsed.slides[0].notes).toBe("Demo PDF and PPTX annotations");
   });

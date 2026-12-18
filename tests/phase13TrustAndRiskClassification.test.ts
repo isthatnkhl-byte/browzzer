@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentRateLimiter } from "../electron/main/agent/rateLimiter";
 import { ToolExecutor } from "../electron/main/agent/toolExecutor";
 import { UserRequestsManager } from "../electron/main/agent/userRequests";
-import { openBrowzzerDatabase } from "../electron/main/storage/database";
+import { openVizzardDatabase } from "../electron/main/storage/database";
 import { ensureSqliteThread } from "../electron/main/storage/traces";
 import {
   recentOwnerWords,
@@ -46,8 +46,8 @@ afterEach(() => {
 
 describe("Phase 13: Prompt-Injection-Isolated TrustWords Gate & Asymmetric Risk Classification", () => {
   it("13.1 isolates TrustWords strictly to SQL role='user', filters withdrawn/approval/injected text, and enforces ownerStarted lineage", () => {
-    const dir = makeTempDir("bwz-p13-words-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "browzzer.db") });
+    const dir = makeTempDir("vz-p13-words-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "vizzard.db") });
     try {
       const ownerId = "owner-local";
       const threadId = "th-p13";
@@ -185,8 +185,8 @@ describe("Phase 13: Prompt-Injection-Isolated TrustWords Gate & Asymmetric Risk 
   });
 
   it("13.2 blocks ownSettings & opensContent from 'read', catches arg/rule mutation races, and stamps outside_action_at", async () => {
-    const dir = makeTempDir("bwz-p13-races-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "browzzer.db") });
+    const dir = makeTempDir("vz-p13-races-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "vizzard.db") });
     try {
       const ownerId = "owner-local";
       const threadId = "th-races";
@@ -432,8 +432,8 @@ describe("Phase 13: Prompt-Injection-Isolated TrustWords Gate & Asymmetric Risk 
   });
 
   it("13.4 enforces fail-closed TrustGate inside ToolExecutor against injected webpage commits", async () => {
-    const dir = makeTempDir("bwz-p13-exec-");
-    const db = openBrowzzerDatabase({ dbPath: path.join(dir, "browzzer.db") });
+    const dir = makeTempDir("vz-p13-exec-");
+    const db = openVizzardDatabase({ dbPath: path.join(dir, "vizzard.db") });
     try {
       const ownerId = "owner-local";
       const threadId = "th-exec";

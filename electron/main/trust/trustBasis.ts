@@ -22,7 +22,7 @@ export interface TrustWordsInput extends Omit<TrustWords, "scheduledInstructions
 }
 
 /**
- * Classifies Browzzer & legacy workspace/desktop content-opening tools that expose external
+ * Classifies Vizzard & legacy workspace/desktop content-opening tools that expose external
  * or local private data and therefore must never auto-authorize as `'read'`.
  */
 export function opensContent(action: string | undefined): boolean {
@@ -55,7 +55,7 @@ export const ownSettings = new Set<string>([
 ]);
 
 function canonicalSettingName(name: string): string {
-  return name.replace(/^(?:browzzer_|bwz_|NOD_)/i, "");
+  return name.replace(/^(?:vizzard_|vz_)/i, "");
 }
 
 export function isOwnSettingMutation(name: string): boolean {
@@ -76,12 +76,12 @@ export function isOpenAction(name: string, args: Record<string, unknown>): boole
   const canonical = canonicalSettingName(name);
   return (
     opensContent(name) ||
-    ["tab_request_sign_in", "tab_upload", "vault_allow", "sign_in", "NOD_sign_in", "NOD_vault_allow"].includes(
+    ["tab_request_sign_in", "tab_upload", "vault_allow", "sign_in", "vz_sign_in", "vz_vault_allow"].includes(
       name,
     ) ||
     ["sign_in", "vault_allow"].includes(canonical) ||
     (name === "tab_run" && args.step === "upload") ||
-    (["browzzer", "browser", "NOD_browser"].includes(name) &&
+    (["vizzard", "browser", "vz_browser"].includes(name) &&
       (args.step === "upload" ||
         (Boolean(command) &&
           typeof command === "object" &&

@@ -17,7 +17,7 @@ Thumbs.db
 *.pfx
 
 # Browser user profiles, sessions, cookies, cache & encrypted vaults
-browzzer-data/
+vizzard-data/
 user-data/
 Partitions/
 Session Storage/
@@ -27,21 +27,21 @@ Cache/
 Code Cache/
 GPUCache/
 /Network/
-browzzer-data/**/Network/
+vizzard-data/**/Network/
 Service Worker/
 Preferences
 Cookies*
-browzzer-store.json*
-browzzer-vault.json*
-browzzer-vpn-profiles.json*
-*.browzzer-vault
+vizzard-store.json*
+vizzard-vault.json*
+vizzard-vpn-profiles.json*
+*.vizzard-vault
 *.sqlite
 *.sqlite-*
 
 # Packaged archives / installers / extensions
 *.crx
-Browzzer-*.zip
-BrowzzerSetup*.exe
+Vizzard-*.zip
+VizzardSetup*.exe
 
 # Agent workspace configs (local preference)
 .agents/

@@ -195,7 +195,7 @@ export class SidecarInstaller {
   }
 
   private getAttestationPath(engineRoot: string): string {
-    return path.join(engineRoot, "browzzer-attestation.json");
+    return path.join(engineRoot, "vizzard-attestation.json");
   }
 
   private verifyAttestedBinary(engineRoot: string, relPath: string, fullPath: string): boolean {

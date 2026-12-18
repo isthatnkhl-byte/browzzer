@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { AiEffortLevel, CliAgentProviderKind } from "../../../shared/types";
 import type { AgentToolDefinition, ModelStreamEvent } from "../ports";
 import { toModelRequestError } from "./failureTaxonomy";
@@ -106,7 +107,7 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
           "--mcp-config",
           JSON.stringify({
             mcpServers: {
-              browzzer: opts.mcpServer,
+              vizzard: opts.mcpServer,
             },
           }),
         );
@@ -114,7 +115,7 @@ export const CLI_AGENT_PRESETS: Record<CliAgentProviderKind, CliAgentPreset> = {
       if (tools.length > 0 && (opts.mcpServer || opts.mcpConfigPath)) {
         args.push(
           "--allowedTools",
-          tools.map((t) => `mcp__browzzer__${t.name}`).join(","),
+          tools.map((t) => `mcp__vizzard__${t.name}`).join(","),
         );
       }
       args.push("-p");
@@ -198,16 +199,16 @@ export function resolveCliPreset(provider?: string): CliAgentPreset {
 }
 
 /**
- * Formats Browzzer's browser control tool list as an MCP tool policy & system appendix
+ * Formats Vizzard's browser control tool list as an MCP tool policy & system appendix
  * so local CLI subprocesses receive explicit MCP tool schemas cleanly without shell injection.
  */
-export function formatBrowzzerMcpToolAppendix(
+export function formatVizzardMcpToolAppendix(
   tools: readonly AgentToolDefinition[] = AGENT_TOOL_DEFINITIONS,
-  serverName = "browzzer",
+  serverName = "vizzard",
 ): string {
   const names = tools.map((t) => `mcp__${serverName}__${t.name}`).join(", ");
   return [
-    `<browzzer_mcp_tools server="${serverName}">`,
+    `<vizzard_mcp_tools server="${serverName}">`,
     `Allowed browser tools: ${names}`,
     JSON.stringify(
       tools.map((t) => ({
@@ -216,16 +217,16 @@ export function formatBrowzzerMcpToolAppendix(
         input_schema: t.parameters,
       })),
     ),
-    `</browzzer_mcp_tools>`,
+    `</vizzard_mcp_tools>`,
   ].join("\n");
 }
 
 /**
- * Formats Browzzer's browser control tool schemas cleanly for local CLI agent bots
- * so they invoke real Browzzer tab/browser/task tools across multi-step turns via
- * structured `browzzer_tool_call` blocks instead of claiming they lack tab access.
+ * Formats Vizzard's browser control tool schemas cleanly for local CLI agent bots
+ * so they invoke real Vizzard tab/browser/task tools across multi-step turns via
+ * structured `vizzard_tool_call` blocks instead of claiming they lack tab access.
  */
-export function formatBrowzzerCliToolsSection(
+export function formatVizzardCliToolsSection(
   tools: readonly AgentToolDefinition[] = [],
 ): string {
   if (!tools || tools.length === 0) return "";
@@ -235,20 +236,20 @@ export function formatBrowzzerCliToolsSection(
     parameters: t.parameters,
   }));
   return [
-    "<browzzer_cli_tools>",
-    "IMPORTANT: You are connected directly to Browzzer (a live desktop Chromium browser) and HAVE FULL LIVE CONTROL over browser tabs, pages, DOM elements, clicks, typing, scrolling, screenshots, and background tasks via the Browzzer tools listed below.",
+    "<vizzard_cli_tools>",
+    "IMPORTANT: You are connected directly to Vizzard (a live desktop Chromium browser) and HAVE FULL LIVE CONTROL over browser tabs, pages, DOM elements, clicks, typing, scrolling, screenshots, and background tasks via the Vizzard tools listed below.",
     "RULES:",
     "1. NEVER claim you do not have browser-tab tools or cannot inspect/open/control live tabs. You DO have them here.",
-    "2. Whenever a task requires opening a website, searching Google/Maps/web, reading the current page, clicking, typing, scrolling, waiting, or running multi-step page actions, ALWAYS call Browzzer tools below instead of guessing or substituting external shell/workspace tools.",
-    "3. To invoke one or more Browzzer tools, output a fenced block with tag `browzzer_tool_call` containing valid JSON `{ \"name\": \"<tool_name>\", \"input\": { ... } }` (or a JSON array of calls), and then STOP your message immediately so Browzzer executes them and returns `<browzzer_tool_result>` on the next turn:",
-    "```browzzer_tool_call",
+    "2. Whenever a task requires opening a website, searching Google/Maps/web, reading the current page, clicking, typing, scrolling, waiting, or running multi-step page actions, ALWAYS call Vizzard tools below instead of guessing or substituting external shell/workspace tools.",
+    "3. To invoke one or more Vizzard tools, output a fenced block with tag `vizzard_tool_call` containing valid JSON `{ \"name\": \"<tool_name>\", \"input\": { ... } }` (or a JSON array of calls), and then STOP your message immediately so Vizzard executes them and returns `<vizzard_tool_result>` on the next turn:",
+    "```vizzard_tool_call",
     '{"name": "tab_open", "input": {"url": "https://www.google.com"}}',
     "```",
-    "4. Only write your final user-facing answer once no further Browzzer tool calls are needed.",
+    "4. Only write your final user-facing answer once no further Vizzard tool calls are needed.",
     "",
-    "AVAILABLE BROWZZER TOOLS:",
+    "AVAILABLE VIZZARD TOOLS:",
     JSON.stringify(compactTools),
-    "</browzzer_cli_tools>",
+    "</vizzard_cli_tools>",
   ].join("\n");
 }
 
@@ -259,8 +260,8 @@ export interface ParsedCliToolCall {
 }
 
 /**
- * Extracts structured Browzzer tool calls emitted by CLI agents (`browzzer_tool_call`
- * code fences, `<browzzer_tool_call>` XML blocks, or `json` blocks referencing known tools)
+ * Extracts structured Vizzard tool calls emitted by CLI agents (`vizzard_tool_call`
+ * code fences, `<vizzard_tool_call>` XML blocks, or `json` blocks referencing known tools)
  * and strips those tool-call blocks cleanly from visible assistant prose.
  */
 export function parseCliToolCallsFromText(
@@ -325,7 +326,7 @@ export function parseCliToolCallsFromText(
   };
 
   let cleaned = rawText.replace(
-    /```(?:browzzer_tool_call|browzzer-tool-call|tool_call)\s*\r?\n([\s\S]*?)```/gi,
+    /```(?:vizzard_tool_call|vizzard-tool-call|tool_call)\s*\r?\n([\s\S]*?)```/gi,
     (full, body: string) => {
       const calls = tryParseJsonCalls(body);
       if (calls.length > 0) {
@@ -337,7 +338,7 @@ export function parseCliToolCallsFromText(
   );
 
   cleaned = cleaned.replace(
-    /<browzzer_tool_call>([\s\S]*?)<\/browzzer_tool_call>/gi,
+    /<vizzard_tool_call>([\s\S]*?)<\/vizzard_tool_call>/gi,
     (full, body: string) => {
       const calls = tryParseJsonCalls(body);
       if (calls.length > 0) {
@@ -396,7 +397,7 @@ export function extractCliStreamEvent(line: string): {
       part?: { type?: string; text?: unknown };
     };
 
-    // -1) Preserve single-line JSON tool-call payloads inside ```browzzer_tool_call blocks
+    // -1) Preserve single-line JSON tool-call payloads inside ```vizzard_tool_call blocks
     if (
       typeof ev.name === "string" &&
       ev.name.trim().length > 0 &&
@@ -416,6 +417,18 @@ export function extractCliStreamEvent(line: string): {
           ev.step_update.text_delta.length > 0
         ) {
           return { delta: ev.step_update.text_delta };
+        }
+        const rawUpdate = ev.step_update as
+          | { step_type?: string; text?: unknown; content?: unknown }
+          | undefined;
+        if (rawUpdate?.step_type === "agent_response") {
+          const full =
+            typeof rawUpdate.text === "string"
+              ? rawUpdate.text
+              : typeof rawUpdate.content === "string"
+                ? rawUpdate.content
+                : "";
+          if (full) return { finalResult: full };
         }
         return {};
       }
@@ -516,15 +529,15 @@ export class ClaudeAcpHost {
     let fullPrompt = opts.prompt;
     if (
       (opts.mcpServer || opts.mcpConfigPath) &&
-      !fullPrompt.includes("<browzzer_mcp_tools")
+      !fullPrompt.includes("<vizzard_mcp_tools")
     ) {
-      fullPrompt = `${formatBrowzzerMcpToolAppendix(opts.tools)}\n\n${fullPrompt}`;
+      fullPrompt = `${formatVizzardMcpToolAppendix(opts.tools)}\n\n${fullPrompt}`;
     } else if (
       opts.tools &&
       opts.tools.length > 0 &&
-      !fullPrompt.includes("<browzzer_cli_tools>")
+      !fullPrompt.includes("<vizzard_cli_tools>")
     ) {
-      fullPrompt = `${formatBrowzzerCliToolsSection(opts.tools)}\n\n${fullPrompt}`;
+      fullPrompt = `${formatVizzardCliToolsSection(opts.tools)}\n\n${fullPrompt}`;
     }
 
     return new Promise((resolve, reject) => {
@@ -551,6 +564,8 @@ export class ClaudeAcpHost {
       let streamResultError = "";
       let stderr = "";
       const parseNdjsonLines = Boolean(opts.streamEvents || preset.id === "antigravity-cli");
+      const stdoutDecoder = new StringDecoder("utf8");
+      const stderrDecoder = new StringDecoder("utf8");
       let silenceTimedOut = false;
       let silenceTimer: ReturnType<typeof setTimeout> | undefined;
       const timeoutMs = opts.silenceTimeoutMs ?? CLI_STREAM_SILENCE_MS;
@@ -587,18 +602,24 @@ export class ClaudeAcpHost {
           if (opts.streamEvents) opts.onDelta?.(parsed.delta);
         } else if (parsed.finalResult) {
           finalResultText = parsed.finalResult;
-          if (!streamedText && opts.streamEvents) {
-            streamedText = parsed.finalResult;
-            opts.onDelta?.(parsed.finalResult);
+          if (opts.streamEvents && parsed.finalResult.length > streamedText.length) {
+            if (!streamedText) {
+              streamedText = parsed.finalResult;
+              opts.onDelta?.(parsed.finalResult);
+            } else if (parsed.finalResult.startsWith(streamedText)) {
+              const tail = parsed.finalResult.slice(streamedText.length);
+              streamedText = parsed.finalResult;
+              if (tail) opts.onDelta?.(tail);
+            }
           }
         }
       };
 
       armSilence();
 
-      child.stdout.on("data", (d) => {
+      child.stdout.on("data", (d: Buffer | string) => {
         armSilence();
-        const chunk = d.toString();
+        const chunk = typeof d === "string" ? d : stdoutDecoder.write(d);
         stdout += chunk;
         if (!parseNdjsonLines) return;
         lineBuf += chunk;
@@ -609,9 +630,9 @@ export class ClaudeAcpHost {
         }
       });
 
-      child.stderr.on("data", (d) => {
+      child.stderr.on("data", (d: Buffer | string) => {
         armSilence();
-        stderr += d.toString();
+        stderr += typeof d === "string" ? d : stderrDecoder.write(d);
       });
 
       const onAbort = () => {
@@ -636,6 +657,15 @@ export class ClaudeAcpHost {
       child.on("close", (code) => {
         clearSilence();
         opts.signal?.removeEventListener("abort", onAbort);
+        const stdoutTail = stdoutDecoder.end();
+        const stderrTail = stderrDecoder.end();
+        if (stdoutTail) {
+          stdout += stdoutTail;
+          lineBuf += stdoutTail;
+        }
+        if (stderrTail) {
+          stderr += stderrTail;
+        }
         if (lineBuf.trim() && parseNdjsonLines) {
           processNdjsonLine(lineBuf);
         }
@@ -650,7 +680,9 @@ export class ClaudeAcpHost {
           return;
         }
         if (code === 0 && !streamResultError) {
-          const finalText = (streamedText || finalResultText || (parseNdjsonLines ? "" : stdout)).trim();
+          const preferred =
+            finalResultText.length > streamedText.length ? finalResultText : streamedText;
+          const finalText = (preferred || finalResultText || (parseNdjsonLines ? "" : stdout)).trim();
           resolve(finalText || `(Empty ${preset.label} response)`);
         } else {
           reject(
@@ -698,12 +730,12 @@ export class ClaudeAcpHost {
       fn?.();
     };
 
-    // Stream prose tokens live while suppressing raw ```browzzer_tool_call / <browzzer_tool_call> fences
+    // Stream prose tokens live while suppressing raw ```vizzard_tool_call / <vizzard_tool_call> fences
     const openMarkers = [
-      "```browzzer_tool_call",
-      "```browzzer-tool-call",
+      "```vizzard_tool_call",
+      "```vizzard-tool-call",
       "```tool_call",
-      "<browzzer_tool_call>",
+      "<vizzard_tool_call>",
     ];
     let rawAccum = "";
     let pending = "";
@@ -747,7 +779,7 @@ export class ClaudeAcpHost {
               pushProseDelta(pending.slice(0, earliestIdx));
             }
             inFence = true;
-            fenceEnd = matchedMarker.startsWith("<") ? "</browzzer_tool_call>" : "```";
+            fenceEnd = matchedMarker.startsWith("<") ? "</vizzard_tool_call>" : "```";
             pending = pending.slice(earliestIdx + matchedMarker.length);
             continue;
           }
@@ -789,7 +821,8 @@ export class ClaudeAcpHost {
     })
       .then((text) => {
         flushStreamingFilter(true);
-        queue.push({ type: "__end__", rawText: rawAccum || text });
+        const preferredRaw = text && text.length > rawAccum.length ? text : rawAccum || text;
+        queue.push({ type: "__end__", rawText: preferredRaw });
         wake();
       })
       .catch((error) => {
@@ -813,8 +846,12 @@ export class ClaudeAcpHost {
       if (next.type === "__end__") {
         const parsed = parseCliToolCallsFromText(next.rawText, allowedTools);
         parsedCalls = parsed.toolCalls;
-        if (emittedTextLen === 0 && parsed.cleanText) {
-          yield { type: "text_delta", textDelta: parsed.cleanText };
+        if (parsed.cleanText) {
+          if (emittedTextLen === 0) {
+            yield { type: "text_delta", textDelta: parsed.cleanText };
+          } else if (parsed.cleanText.length > rawAccum.length && parsed.cleanText.startsWith(rawAccum)) {
+            yield { type: "text_delta", textDelta: parsed.cleanText.slice(rawAccum.length) };
+          }
         }
         break;
       }

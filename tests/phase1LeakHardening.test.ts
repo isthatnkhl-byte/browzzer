@@ -41,7 +41,7 @@ import {
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-phase1-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-phase1-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -119,8 +119,8 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
       ["view-source:file://attacker.test/share"],
       // Whitespace / control char / malformed smuggling
       [" https://example.com"],
-      ["browzzer://settings\n"],
-      ["browzzer://newtab\t"],
+      ["vizzard://settings\n"],
+      ["vizzard://newtab\t"],
       ["about:blank\x00"],
       ["javascript:fetch('https://leak.test')"],
       [""],
@@ -132,15 +132,15 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
 
     // Permitted internal browser schemes
     const mustAllow: Array<[string, string?]> = [
-      ["browzzer://newtab"],
-      ["browzzer://settings"],
+      ["vizzard://newtab"],
+      ["vizzard://settings"],
       ["devtools://devtools/bundled/inspector.html"],
       ["chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"],
       ["about:blank"],
       ["data:text/html,<h1>Blocked</h1>"],
       ["blob:https://example.com/a1b2c3d4"],
       ["file:///C:/Users/demo/manual.html"],
-      ["view-source:browzzer://settings"],
+      ["view-source:vizzard://settings"],
     ];
 
     for (const [url, initiator] of mustAllow) {
@@ -220,7 +220,7 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
     expect(() => auth.register({ port: 70000, username: "u", password: "p" })).toThrow();
     expect(() => auth.register({ port: NaN, username: "u", password: "p" })).toThrow();
 
-    auth.register({ port: 51234, username: "bz_a", password: "pw_a", session: sesA });
+    auth.register({ port: 51234, username: "vz_a", password: "pw_a", session: sesA });
 
     // Authorized loopback hosts on matching session succeed
     for (const host of ["127.0.0.1", "localhost", "LOCALHOST", "::1", "[::1]"]) {
@@ -230,7 +230,7 @@ describe("Phase 1 Deep Audit: Kill Switch, Leak Guards, WebRTC & Session Boundar
         auth.handleAppLogin(ev, { isProxy: true, host, port: 51234 }, cb, sesA),
       ).toBe(true);
       expect(ev.preventDefault).toHaveBeenCalledTimes(1);
-      expect(cb).toHaveBeenCalledWith("bz_a", "pw_a");
+      expect(cb).toHaveBeenCalledWith("vz_a", "pw_a");
     }
 
     // Cross-workspace session, wrong ports, HTTP 401 non-proxy, and non-loopback hosts MUST FAIL

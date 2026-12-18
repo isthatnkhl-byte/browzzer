@@ -150,7 +150,7 @@ function renderInlineFormatting(line: string, keyPrefix: string): React.ReactNod
   return nodes;
 }
 
-export const AgentRichText: React.FC<{ text: string }> = ({ text }) => {
+export const AgentRichText: React.FC<{ text: string }> = React.memo(({ text }) => {
   const blocks = text.split(/```/);
   return (
     <div className="agent-rich-text">
@@ -191,7 +191,7 @@ export const AgentRichText: React.FC<{ text: string }> = ({ text }) => {
       })}
     </div>
   );
-};
+});
 
 export type ActionCategory =
   | "search"
@@ -294,15 +294,15 @@ function extractUrlFromTool(tc: ToolCallLog): string | undefined {
   if (typeof tc.output === "string") {
     try {
       const parsed = JSON.parse(tc.output) as { previewUrl?: string };
-      if (typeof parsed?.previewUrl === "string" && parsed.previewUrl.startsWith("browzzer://")) {
+      if (typeof parsed?.previewUrl === "string" && parsed.previewUrl.startsWith("vizzard://")) {
         return parsed.previewUrl;
       }
     } catch {
       // Not JSON
     }
     const cleaned = stripUntrustedEnvelope(tc.output);
-    const browzzerMatch = cleaned.match(/browzzer:\/\/(?:reader|tools)\?file=[^\s"'<>)]+/i);
-    if (browzzerMatch) return browzzerMatch[0];
+    const vizzardMatch = cleaned.match(/vizzard:\/\/(?:reader|tools)\?file=[^\s"'<>)]+/i);
+    if (vizzardMatch) return vizzardMatch[0];
     const match = cleaned.match(/https?:\/\/[^\s"'<>)]+/i);
     if (match) return match[0];
   }
@@ -1630,7 +1630,7 @@ export function collectMessageTabPreviews(message: ChatMessageView): LiveTabPrev
   const byKey = new Map<string, LiveTabPreview>();
   const addEntry = (entry?: LiveTabPreview) => {
     if (!entry) return;
-    if (entry.url && entry.url.startsWith("browzzer://")) return;
+    if (entry.url && entry.url.startsWith("vizzard://")) return;
     const key = entry.tabId || entry.url || "";
     if (!key) return;
     const existing = byKey.get(key);
@@ -1874,7 +1874,7 @@ export const AgentMessageCard: React.FC<{
   onFocusTab?: (tabId?: string, url?: string) => void;
   onCloseTab?: (tabId: string) => void;
   onStopSubagent?: (subagentId: string) => void;
-}> = ({ message, compact = false, tabs, onFocusTab, onCloseTab, onStopSubagent }) => {
+}> = React.memo(({ message, compact = false, tabs, onFocusTab, onCloseTab, onStopSubagent }) => {
   const [elapsedNow, setElapsedNow] = useState<number>(() => Date.now());
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [expandedRunKeys, setExpandedRunKeys] = useState<Record<string, boolean>>({});
@@ -1913,11 +1913,14 @@ export const AgentMessageCard: React.FC<{
   }
 
   if (message.role === "system") {
+    const isErr = /^(?:AI error:|Model|.*unavailable|.*failed|.*limit|.*HTTP\s+\d+)/i.test(
+      message.text.trim(),
+    );
     return (
       <div className="agent-msg-row system">
-        <div className="agent-system-pill">
+        <div className={`agent-system-pill ${isErr ? "is-error" : ""}`}>
           <IconShield size={12} />
-          <span>{message.text}</span>
+          <span className="agent-system-pill-text">{message.text}</span>
         </div>
       </div>
     );
@@ -2121,7 +2124,7 @@ export const AgentMessageCard: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 export const LiveTabPreviewDock: React.FC<{
   preview?: LiveTabPreview;

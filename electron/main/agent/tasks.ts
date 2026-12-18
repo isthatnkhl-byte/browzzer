@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { WorkAdmissionPort } from "../ports/locks";
 import type {
-  BrowzzerDatabasePort,
+  VizzardDatabasePort,
   DatabaseClientPort,
 } from "../ports/storage";
 import type {
@@ -540,7 +540,7 @@ function toTaskRecord(row: RawTaskRow): TaskRecord {
 // ---------- Persistent Background Task Coordinator ----------
 
 export interface TaskCoordinatorOptions {
-  database: BrowzzerDatabasePort;
+  database: VizzardDatabasePort;
   ownerId?: string;
   taskFilesRoot?: string;
   workAdmission?: WorkAdmissionPort;
@@ -557,7 +557,7 @@ export interface TaskCoordinatorOptions {
  * `turn_events` telemetry, fenced background worker draining, and auto-settle.
  */
 export class TaskCoordinator implements TaskPort {
-  private readonly db: BrowzzerDatabasePort;
+  private readonly db: VizzardDatabasePort;
   private readonly ownerId: string;
   private readonly taskFilesRoot?: string;
   private readonly workAdmission?: WorkAdmissionPort;

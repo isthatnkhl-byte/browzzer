@@ -127,7 +127,7 @@ import type { AdblockEngine } from "../electron/main/browser/adblockEngine";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browzzer-p2-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vizzard-p2-test-"));
   tempDirs.push(dir);
   return dir;
 }

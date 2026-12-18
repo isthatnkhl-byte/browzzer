@@ -4,7 +4,7 @@ import {
   type AgentSkillCategory,
   type AgentSkillItem,
 } from "../../../shared/agentSkills";
-import type { BrowzzerDatabasePort } from "../ports";
+import type { VizzardDatabasePort } from "../ports";
 
 export interface LearnedWorkflowScript {
   id: string;
@@ -66,12 +66,12 @@ export function normalizeDomainPattern(raw?: string): string {
 }
 
 export class WorkflowScriptsStore {
-  private readonly database?: BrowzzerDatabasePort;
+  private readonly database?: VizzardDatabasePort;
   private readonly ownerId: string;
   private readonly memoryFallback = new Map<string, LearnedWorkflowScript>();
   private readonly promptSkillMemoryFallback = new Map<string, StoredPromptSkill>();
 
-  constructor(opts: { database?: BrowzzerDatabasePort; ownerId?: string } = {}) {
+  constructor(opts: { database?: VizzardDatabasePort; ownerId?: string } = {}) {
     this.database = opts.database;
     this.ownerId = opts.ownerId ?? "owner-default";
   }
