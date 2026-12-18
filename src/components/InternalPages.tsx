@@ -62,7 +62,7 @@ import {
   IconUser,
   SiteLogo,
 } from "./Icons";
-import vizzardWordmark from "../assets/vizzard-wordmark.png";
+import browzzerWordmark from "../assets/browzzer-wordmark.png";
 import { AgentChatStage } from "./AgentChatStage";
 import { DocumentStudio } from "./DocumentStudio";
 import { FileReaderPreviewer } from "./FileReaderPreviewer";
@@ -4214,89 +4214,87 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
         )}
 
         <main className="uxp-main">
-          <div className="uxp-hero-cluster">
-            <ParticleWordmark
-              src={vizzardWordmark}
-              alt="Vizzard"
-              accentHex={ACCENTS.find((a) => a.id === settings.accentPreset)?.hex ?? "#10b981"}
-              theme={settings.theme}
-            />
+          <ParticleWordmark
+            src={browzzerWordmark}
+            alt="Browzzer"
+            accentHex={ACCENTS.find((a) => a.id === settings.accentPreset)?.hex ?? "#10b981"}
+            theme={settings.theme}
+          />
 
-            <div
-              className="uxp-search-wrap uxp-search-arched"
-              onPointerMove={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                e.currentTarget.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
-                e.currentTarget.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
-              }}
-            >
-              <div className="uxp-search-neon-ring">
-                <div className="uxp-search-cursor-glow" aria-hidden="true" />
-                <form
-                  className="uxp-search-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
-                      selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
-                    } else if (query.trim()) {
-                      onNavigate(query.trim());
-                    }
-                  }}
-                >
-                  <span className="uxp-search-icon">
-                    <IconSearch size={15} />
-                  </span>
-                  <div className="uxp-input-stage">
-                    <AnimatedTypewriterPlaceholder active={query.length === 0} />
-                    <input
-                      className={query.length === 0 ? "is-empty-placeholder" : ""}
-                      value={query}
-                      onFocus={() => setSearchFocused(true)}
-                      onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
-                      onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (newtabSuggestions.length === 0) return;
-                        if (e.key === "ArrowDown") {
-                          e.preventDefault();
-                          setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
-                        } else if (e.key === "ArrowUp") {
-                          e.preventDefault();
-                          setSelectedNewtabIdx((i) =>
-                            i <= 0 ? newtabSuggestions.length - 1 : i - 1,
-                          );
-                        } else if (e.key === "Escape") {
-                          setSearchFocused(false);
-                          setSelectedNewtabIdx(-1);
-                        }
-                      }}
-                      placeholder=""
-                      aria-label="Search the web or enter URL"
-                      autoFocus
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="uxp-kbd-btn"
-                    title="Open Command Palette (Ctrl+K)"
-                    onClick={() => api && void api.invoke("command-palette:open", {})}
-                  >
-                    {shortcutLabel}
-                  </button>
-                  <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
-                    <IconArrowRight size={14} />
-                  </button>
-                </form>
-              </div>
-              {newtabSuggestions.length > 0 && (
-                <div className="newtab-suggest-panel uxp-suggest-panel">
-                  <SuggestionList
-                    items={newtabSuggestions}
-                    selectedIndex={selectedNewtabIdx}
-                    onSelect={selectNewtabSuggestion}
+          <div
+            className="uxp-search-wrap"
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              e.currentTarget.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+              e.currentTarget.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+            }}
+          >
+            <div className="uxp-search-neon-ring">
+              <div className="uxp-search-cursor-glow" aria-hidden="true" />
+              <form
+                className="uxp-search-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (selectedNewtabIdx >= 0 && newtabSuggestions[selectedNewtabIdx]) {
+                    selectNewtabSuggestion(newtabSuggestions[selectedNewtabIdx]);
+                  } else if (query.trim()) {
+                    onNavigate(query.trim());
+                  }
+                }}
+              >
+                <span className="uxp-search-icon">
+                  <IconSearch size={15} />
+                </span>
+                <div className="uxp-input-stage">
+                  <AnimatedTypewriterPlaceholder active={query.length === 0} />
+                  <input
+                    className={query.length === 0 ? "is-empty-placeholder" : ""}
+                    value={query}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (newtabSuggestions.length === 0) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setSelectedNewtabIdx((i) => (i + 1) % newtabSuggestions.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setSelectedNewtabIdx((i) =>
+                          i <= 0 ? newtabSuggestions.length - 1 : i - 1,
+                        );
+                      } else if (e.key === "Escape") {
+                        setSearchFocused(false);
+                        setSelectedNewtabIdx(-1);
+                      }
+                    }}
+                    placeholder=""
+                    aria-label="Search the web or enter URL"
+                    autoFocus
                   />
                 </div>
-              )}
+                <button
+                  type="button"
+                  className="uxp-kbd-btn"
+                  title="Open Command Palette (Ctrl+K)"
+                  onClick={() => api && void api.invoke("command-palette:open", {})}
+                >
+                  {shortcutLabel}
+                </button>
+                <button type="submit" className="uxp-go-btn" aria-label="Search or Navigate">
+                  <IconArrowRight size={14} />
+                </button>
+              </form>
             </div>
+            {newtabSuggestions.length > 0 && (
+              <div className="newtab-suggest-panel uxp-suggest-panel">
+                <SuggestionList
+                  items={newtabSuggestions}
+                  selectedIndex={selectedNewtabIdx}
+                  onSelect={selectNewtabSuggestion}
+                />
+              </div>
+            )}
           </div>
 
           {newtabWidgets.pulse && (
@@ -4457,7 +4455,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
 
         <footer className="uxp-footer">
           <span>
-            {updateState?.currentVersion ? `vizzard v${updateState.currentVersion}` : "vizzard v1.5.3"}
+            {updateState?.currentVersion ? `vizzard v${updateState.currentVersion}` : "vizzard v1.5.4"}
           </span>
           <button
             type="button"

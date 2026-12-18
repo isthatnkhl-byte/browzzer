@@ -5503,25 +5503,17 @@ body.is-resizing-panes * {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 20px;
-  padding: 20px 0;
-}
-
-.uxp-hero-cluster {
-  position: relative;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  gap: 24px;
+  padding: 24px 0;
 }
 
 .uxp-logo-wrap {
-  width: min(92vw, 660px);
-  max-width: 660px;
+  width: min(92vw, 980px);
+  max-width: 980px;
   align-self: center;
-  margin: 0 auto;
-  aspect-ratio: 3.6 / 1;
-  max-height: 190px;
+  margin: 0 auto -4px;
+  aspect-ratio: 3.7 / 1;
+  max-height: 265px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5590,21 +5582,8 @@ body.is-resizing-panes * {
 .uxp-search-wrap {
   width: 100%;
   position: relative;
-  z-index: 6;
   --mx: 50%;
   --my: 50%;
-}
-
-.uxp-search-arched {
-  width: min(92%, 580px);
-  margin: 2px auto 0;
-}
-
-@media (max-width: 720px) {
-  .uxp-search-arched {
-    width: 100%;
-    margin: 4px auto 0;
-  }
 }
 
 .uxp-search-neon-ring {
@@ -5718,36 +5697,25 @@ body.is-resizing-panes * {
 }
 
 .uxp-typewriter-text {
-  color: color-mix(in srgb, var(--accent-secondary) 28%, var(--uxp-text-muted));
+  color: var(--uxp-text-muted);
   opacity: 0.72;
   letter-spacing: -0.005em;
 }
 
 .uxp-typewriter-caret {
   display: inline-block;
-  margin-left: 2px;
-  font-weight: 900;
-  font-size: 18px;
+  margin-left: 1px;
+  font-weight: 400;
+  font-size: 16px;
   line-height: 1;
-  background: linear-gradient(180deg, #a855f7 6%, #f5ebff 38%, #ffffff 50%, #e9d5ff 64%, #9333ea 94%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-stroke: 0.65px rgba(0, 0, 0, 0.94);
-  paint-order: stroke fill;
-  filter:
-    drop-shadow(1px 0 0 rgba(0, 0, 0, 0.95))
-    drop-shadow(-1px 0 0 rgba(0, 0, 0, 0.95))
-    drop-shadow(0 1px 0 rgba(0, 0, 0, 0.95))
-    drop-shadow(0 -1px 0 rgba(0, 0, 0, 0.95))
-    drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85))
-    drop-shadow(0 0 8px rgba(168, 85, 247, 0.92));
+  color: var(--uxp-text-muted);
+  opacity: 0.55;
   animation: uxpCaretBlink 1s steps(1, end) infinite;
 }
 
 @keyframes uxpCaretBlink {
   0%, 52% {
-    opacity: 1;
+    opacity: 0.55;
   }
   53%, 100% {
     opacity: 0;

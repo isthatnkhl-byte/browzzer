@@ -4,12 +4,12 @@
 
 ### Autonomous AI Desktop Browser Built on Electron, Chromium `WebContentsView`, CDP AgentDOM, WebMCP & Local-First Security
 
-[![Version](https://img.shields.io/badge/release-v1.5.3-8b5cf6?style=for-the-badge)](https://github.com/isthatnkhl-byte/vizzard-browser/releases)
+[![Version](https://img.shields.io/badge/release-v1.5.4-8b5cf6?style=for-the-badge)](https://github.com/isthatnkhl-byte/vizzard-browser/releases)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![WebMCP](https://img.shields.io/badge/WebMCP-W3C%20Bridge-10b981?style=for-the-badge)](#webmcp-and-model-context-protocol-mcp)
-[![Tests](https://img.shields.io/badge/Vitest-58%20Suites%20%7C%20301%20Tests-22c55e?style=for-the-badge)](#testing-and-verification)
+[![Tests](https://img.shields.io/badge/Vitest-58%20Suites%20%7C%20300%20Tests-22c55e?style=for-the-badge)](#testing-and-verification)
 
 [**Download Installer (`VizzardSetup.exe`)**](https://github.com/isthatnkhl-byte/vizzard-browser/releases/latest/download/VizzardSetup.exe) · [**Releases**](https://github.com/isthatnkhl-byte/vizzard-browser/releases/latest) · [**MCP Server Guide**](docs/browser-mcp.md) · [**Quick Start**](#quick-start)
 
@@ -21,10 +21,10 @@ Vizzard combines a Chromium multi-workspace desktop browser (`WebContentsView`),
 
 ---
 
-## Highlights in `v1.5.3`
+## Highlights in `v1.5.4`
 
 - **Floating Notch Workspace Chrome & Orbiting Search Pill**: Maximized content viewport with sleek top-edge floating notch overlays for the URL omnibox and browser tools ( GPU-composited slide transitions, center-out split pulse indicator, and orbiting theme neon border), plus left-middle icon bookmarks strips.
-- **Interactive Arched 3D Particle Wordmark**: Three.js volumetric stardust `VIZZARD` hero wordmark with concave center arch cradling an animated typewriter omnibox and blended purple-white glowing caret.
+- **Interactive 3D Particle Wordmark & Orbiting Search Pill**: Three.js volumetric stardust hero wordmark above an orbiting neon search omnibox with clean animated typewriter suggestions.
 - **Live Incremental `chat.delta` Streaming & Clean Error Handling**: Real-time token/thought delta streaming over Electron IPC without snap-lag or oversized raw error walls, paired with Gemini `maxOutputTokens` headroom and full UTF-8 CLI decoding.
 - **Windows Default Browser & File Handler Integration**: Registers HKCU `RegisteredApplications`, `StartMenuInternet\Vizzard\Capabilities`, and `.pdf` / `.md` / `.html` handlers cleanly in both main-process runtime and `VizzardSetup.exe`, plus resilient minimize/restore from HTML5 fullscreen.
 - **Full W3C / Chrome WebMCP Support**: Automatic main-world `document.modelContext` / `navigator.modelContext` API injection (across main frames and nested iframes) plus declarative HTML `<form toolname>` parsing, `SubmitEvent.agentInvoked` / `respondWith()`, `tab_webmcp_list`, and `tab_webmcp_call`.
@@ -216,7 +216,7 @@ End users can download **`VizzardSetup.exe`** directly from [**`VizzardSetup.exe
 
 ## Testing & Verification
 
-- **Automated Test Suite**: **58 Vitest test files / 301 passing tests** covering SQLite WAL concurrency & FTS5, AES-256 Vault + TOTP, WireGuard/WARP/Tor Kill Switch & SOCKS5 leak audits, CDP AgentDOM `@eN` refs, LCS `tab_diff`, isolated `tab_run` VM sandbox, MOTW download quarantine, DNS-rebinding SSRF & Keep-Out firewall, Trust verification, challenge handoff, MCP server/OAuth, WebMCP discovery & execution, floating notch overlays, and ordered UI batching.
+- **Automated Test Suite**: **58 Vitest test files / 300 passing tests** covering SQLite WAL concurrency & FTS5, AES-256 Vault + TOTP, WireGuard/WARP/Tor Kill Switch & SOCKS5 leak audits, CDP AgentDOM `@eN` refs, LCS `tab_diff`, isolated `tab_run` VM sandbox, MOTW download quarantine, DNS-rebinding SSRF & Keep-Out firewall, Trust verification, challenge handoff, MCP server/OAuth, WebMCP discovery & execution, floating notch overlays, and ordered UI batching.
 - **Strict Repository Hygiene**: Zero user profiles, `.env` secrets, SQLite stores, or vaults are committed to git (enforced by [`.gitignore`](.gitignore)).
 
 <div align="center">
